@@ -1,22 +1,24 @@
 ---
 name: zone-protocols
-description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, snapshots, crash recovery, leases, the zone map switch or the coordinator, in the code or in docs/architecture.md.
+description: Check the protocols between servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, snapshots, crash recovery, leases, the zone map switch, the coordinator, gateways, player connections, the order of input and states, intentions or their outcomes, in the code or in docs/architecture.md.
 ---
 
 # Zone protocols
 
-Three protocols can lose, duplicate or separate entities in ways a test rarely reaches. Each has a model in `proofs/`.
+Five protocols can lose, duplicate or separate entities, cut a player off, or carry out an intention twice, in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
+| `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
+| `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once | "Bus" and "Intentions" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # all, about three minutes
+proofs/check.sh            # all, about seven minutes
 proofs/check.sh handover   # one
 ```
 
@@ -41,4 +43,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 ## Coverage
 
-No code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
+| Model | Code | Compared at |
+|---|---|---|
+| `Intention.tla`, the module side | `world-messages/src/open_intentions.rs` | `76f7ee5` |
+
+No other code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

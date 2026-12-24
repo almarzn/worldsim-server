@@ -1,0 +1,15 @@
+# Times are in ticks, 20 per second. Positions are in meters from where the action starts:
+# away from the thing it is done to, then to the left with one's back to it.
+version = 1
+
+[[interaction.horse_theft.phase]]
+movement = "stirrup"
+give_up_after = 160
+
+[[interaction.horse_theft.phase]]
+action = "mount"
+
+[action.mount]
+duration = 30
+ends_at = [-0.4, 0.0]
+moments = { in_saddle = 22 }

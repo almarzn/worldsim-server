@@ -71,6 +71,29 @@ url = "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-she
 url_api = "https://api.github.com/repos/Boshen/cargo-shear/releases/assets/742156822"
 provenance = "github-attestations"
 
+[[tools.nats-server]]
+version = "2.15.4"
+backend = "github:nats-io/nats-server"
+specifiers = ["2.15.4"]
+
+[tools.nats-server."platforms.linux-arm64"]
+checksum = "sha256:8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93"
+checksum_source = "mise-versions"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505070"
+
+[tools.nats-server."platforms.linux-x64"]
+checksum = "sha256:f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85"
+checksum_source = "mise-versions"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505242"
+
+[tools.nats-server."platforms.macos-arm64"]
+checksum = "sha256:d66e8400b8451259f3908b7098e3df59942de32266503c71ae04132b381de783"
+checksum_source = "mise-versions"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885504958"
+
 [[tools.taplo]]
 version = "0.10.0"
 backend = "aqua:tamasfe/taplo"
