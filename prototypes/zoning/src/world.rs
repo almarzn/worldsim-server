@@ -247,7 +247,14 @@ const CROWD: [(Way, f32); 6] = [
 ];
 
 impl<'a> World<'a> {
-    pub fn new(map: &'a Map, destinations: &'a Destinations, mood: Mood, seed: u64) -> Self {
+    /// `large` is the number of players in the first fight, 0 for a usual one.
+    pub fn new(
+        map: &'a Map,
+        destinations: &'a Destinations,
+        mood: Mood,
+        seed: u64,
+        large: usize,
+    ) -> Self {
         let mut world = Self {
             map,
             destinations,
@@ -269,7 +276,7 @@ impl<'a> World<'a> {
             Mood::Calm => (100, 30),
             Mood::Wild => (400, 100),
         };
-        (0..wars).for_each(|_| world.add_war());
+        (0..wars).for_each(|i| world.add_war(if i == 0 { large } else { 0 }));
         (0..chases).for_each(|_| world.add_chase());
         let others = (PLAYERS - world.players.len()) as f32;
         for (way, share) in CROWD {
@@ -425,11 +432,15 @@ impl<'a> World<'a> {
     }
 
     /// Two sides, who drive to the same place and shoot from two buildings.
-    fn add_war(&mut self) {
+    fn add_war(&mut self, large: usize) {
         let place = self.spot();
         let size = self.headcount();
         // One fight in four is uneven by one.
         let other = size + (self.random.unit() < 0.25) as usize;
+        let (size, other) = match large {
+            0 => (size, other),
+            _ => (large / 2, large - large / 2),
+        };
         let gangs = [(Role::GangA, size), (Role::GangB, other)].map(|(role, count)| {
             let first = self.add_players(role, count, 2.0);
             let start = self.around(self.place(place), 400.0);
@@ -613,7 +624,7 @@ impl<'a> World<'a> {
         if war.ends == f32::INFINITY && war.gangs.iter().all(|g| g.stage == Stage::Fighting) {
             // A duel lasts about one minute, a large fight up to five.
             let size = war.gangs[0].fighters.len() as f32;
-            war.ends = self.time + self.random.between(40.0, 80.0) + 15.0 * size;
+            war.ends = self.time + self.random.between(40.0, 80.0) + (15.0 * size).min(220.0);
         }
         let back = |gang: &Gang| {
             let car = self.movers[gang.mover].at;

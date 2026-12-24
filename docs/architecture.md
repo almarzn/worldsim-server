@@ -221,6 +221,8 @@ Planes are the worst case. They use the same zones as everyone else for now, bec
 - **Until then, some members are outside their zone.** Their server also receives a ghost of everything within 300 m of them.
 - **To join, both groups must be on the same server.** The smaller one is handed over first. Until it arrives, shots cross the border as described above. So the first shot at a stranger can cross, and the next ones do not.
 - **A member who goes too far leaves the group.** Otherwise a group could stretch across the map.
+- **A passer-by is not in the group.** Another server may simulate them, but their ghost can be seen and hit. They join only if they shoot or get hit.
+- **Two fights side by side are two groups**, as long as nobody shoots from one into the other.
 
 **One write moves the whole group.** The snapshot store keeps two kinds of records:
 
@@ -245,6 +247,19 @@ Joining or leaving a group is one write in the record of the entity. The server 
 | A group that comes back replaces the old, frozen copy | An entity that left the group in the meantime is simulated twice |
 
 The model in `proofs/group` breaks as soon as one is removed.
+
+**How big a group can get.** A group cannot be cut, so one server must carry all of it. The limit is the smallest of four numbers:
+
+| What limits it | How to compute it | Today |
+| --- | --- | --- |
+| Balance between servers | A third of the average number of players per server | 208 with 16 servers, 104 with 32 |
+| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight, strangers included |
+| One handover is one message | 1 MB, the default limit of [NATS](https://docs.nats.io/running-a-nats-service/configuration), divided by the size of a saved entity | Unknown, the size is not set yet |
+| Tick time | The largest fight that a server carries on top of its usual load, with 99% of ticks under 35 ms | Unknown, the load bench measures it |
+
+**The limit starts at 100 members.** In the prototype, the largest group in a fight had 22. The third comes from the prototype too: up to there, one giant fight does not make the busiest server any busier.
+
+**When a group is full, nobody else joins.** A newcomer keeps their own group. If another server simulates them, their shots go through ghosts, as for any border. So the promise “never cut” holds up to the limit, and the fight goes on beyond it.
 
 ## When a zone server dies
 
@@ -519,8 +534,7 @@ They live in [rules.md](rules.md).
 ## To decide
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
-- [ ] **Bystanders of a fight.** The members of a group are never cut from each other, but a passer-by between them can belong to another server. Leading option: whoever comes within 100 m of a fight joins its group. The prototype reserved a circle around each fight, which has the same effect but needs a protocol of its own.
-- [ ] **Size of a group.** Ten fights in one square could chain into one huge group that no server can carry. A limit is needed, and a rule for what happens beyond it.
+- [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
-- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert.
+- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
 - [ ] **Name of the universe.** “Modern urban” is provisional.

@@ -3,6 +3,7 @@
 usage: report.py tune  TUNE.tsv[,MORE.tsv] TUNED.tsv     pick each layout's best settings, with the rule Together
        report.py score RUN.tsv                compare both handover rules, then rank the layouts
        report.py video RUN.tsv RESULTS.json   write the numbers that the video shows
+       report.py large RUN.tsv                show how one giant fight loads the busiest server
 """
 import csv
 import json
@@ -130,4 +131,13 @@ def video(path, out):
         json.dump(result, f, indent=1)
 
 
-{"tune": tune, "score": rank, "video": video}[sys.argv[1]](*sys.argv[2:])
+def large(path):
+    rows = load(path)
+    print(f"{rows[0]['servers']} servers\ngiant fight  busiest: mean     min     max   cut")
+    for (size,), g in sorted(grouped(rows, "large_fight").items(), key=lambda item: int(item[0][0])):
+        peaks = [float(r["peak_25"]) for r in g]
+        cut = sum(int(r[k + "_cut"]) for r in g for k in LINKS)
+        print(f"{size:>11} {mean(peaks):14.2f} {min(peaks):7.2f} {max(peaks):7.2f} {cut:5}")
+
+
+{"tune": tune, "score": rank, "video": video, "large": large}[sys.argv[1]](*sys.argv[2:])

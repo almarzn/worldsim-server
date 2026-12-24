@@ -1,9 +1,10 @@
 //! Compares zone layouts on identical simulated players.
 //!
-//! zoning-study run    MAP_DIR OUT.tsv SEEDS SERVERS MARGIN SETTINGS.tsv Alone,Together
+//! zoning-study run    MAP_DIR OUT.tsv SEEDS SERVERS MARGIN SETTINGS.tsv Alone,Together [SIZES]
 //! zoning-study record MAP_DIR OUT_DIR SEED Calm|Wild MARGIN SETTINGS.tsv
 //!
-//! Every layout sees the same players. `record` uses both handover rules.
+//! Every layout sees the same players. `record` uses both handover rules. With SIZES, such as
+//! `100,400`, each world runs once per size, and its first fight has that many players.
 
 mod layouts;
 mod map;
@@ -38,6 +39,7 @@ struct Entry {
 struct Job {
     mood: Mood,
     seed: u64,
+    large: usize,
 }
 
 fn observers(entries: &[Entry], counter: &Counter, world: &World) -> Vec<Observer> {
@@ -114,10 +116,11 @@ fn row(job: Job, entry: &Entry, observer: &Observer) -> String {
     cells.extend(numbers.iter().map(|n| format!("{n:.5}")));
     cells.extend((0..GHOST_COSTS.len()).map(|c| format!("{:.5}", t.peak(c, 0.95))));
     cells.extend(t.links.iter().flatten().map(u64::to_string));
+    cells.push(job.large.to_string());
     cells.join("\t")
 }
 
-const HEADER: &str = "mood\tseed\tlayout\trule\tborder\ttrigger\tservers\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tbounces\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100\tcompanions\tcompanions_cut\tchases\tchases_cut\tshots\tshots_cut";
+const HEADER: &str = "mood\tseed\tlayout\trule\tborder\ttrigger\tservers\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tbounces\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100\tcompanions\tcompanions_cut\tchases\tchases_cut\tshots\tshots_cut\tlarge_fight";
 
 fn compare(map: &Map, out: &str, jobs: &[Job], entries: &[Entry]) {
     let destinations = Destinations::new(map);
@@ -126,7 +129,7 @@ fn compare(map: &Map, out: &str, jobs: &[Job], entries: &[Entry]) {
         for _ in 0..4 {
             s.spawn(|| {
                 while let Some(&job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut world = World::new(map, &destinations, job.mood, job.seed);
+                    let mut world = World::new(map, &destinations, job.mood, job.seed, job.large);
                     let seen = simulate(&mut world, entries, GHOST_EVERY, |_, _, _, _| {});
                     let mut lines: Vec<String> = entries
                         .iter()
@@ -167,7 +170,7 @@ fn read_settings(path: &str) -> Vec<(Family, Tuning)> {
 /// Writes positions, owners, ghosts and maps twice per second for the video.
 fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     let destinations = Destinations::new(map);
-    let mut world = World::new(map, &destinations, job.mood, job.seed);
+    let mut world = World::new(map, &destinations, job.mood, job.seed, job.large);
     std::fs::create_dir_all(dir).expect("output directory");
     let file = |name: &str| BufWriter::new(File::create(dir.join(name)).expect(name));
     let (mut places, mut states, mut maps, mut series) = (
@@ -282,7 +285,17 @@ fn main() {
         RULES.into_iter().filter(named).flat_map(with).collect()
     };
     match args[..] {
-        ["run", map, out, seeds, servers, margin, settings, rules] => {
+        [
+            "run",
+            map,
+            out,
+            seeds,
+            servers,
+            margin,
+            settings,
+            rules,
+            ref sizes @ ..,
+        ] if sizes.len() < 2 => {
             let entries = entries(
                 settings,
                 servers.parse().expect("a number of servers"),
@@ -291,7 +304,15 @@ fn main() {
             );
             let seeds = seeds.split(',').map(|s| s.parse().expect("a seed"));
             let jobs: Vec<Job> = seeds
-                .flat_map(|seed| MOODS.map(|mood| Job { mood, seed }))
+                .flat_map(|seed| MOODS.map(|mood| (mood, seed)))
+                .flat_map(|(mood, seed)| {
+                    let sizes = sizes.first().unwrap_or(&"0").split(',');
+                    sizes.map(move |size| Job {
+                        mood,
+                        seed,
+                        large: size.parse().expect("a size"),
+                    })
+                })
                 .collect();
             compare(&Map::load(Path::new(map)), out, &jobs, &entries);
         }
@@ -303,6 +324,7 @@ fn main() {
             let job = Job {
                 mood,
                 seed: seed.parse().expect("a seed"),
+                large: 0,
             };
             let entries = entries(settings, 16, margin, "Alone,Together");
             record(&Map::load(Path::new(map)), Path::new(out), job, &entries);

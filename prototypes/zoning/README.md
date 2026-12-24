@@ -46,7 +46,36 @@ Mean of 10 runs per layout: 2 moods, 5 seeds.
 - **A fight keeps its ground.** The circle of 100 m around it belongs to one server until the fight ends. Fights whose circles overlap share one server. A new zone map moves them as a whole.
 - **The two sides join one group when they reach the fight**, before the first shot.
 
-**What a real server must add.** Here the groups are known in advance. In a game, a player can shoot a stranger across a border. That first shot crosses, then both sides can join one group. The move of a whole group is checked in `proofs/group`. The circle around a fight is not: `docs/architecture.md` lists it under "To decide".
+**What a real server must add.** Here the groups are known in advance. In a game, a player can shoot a stranger across a border. That first shot crosses, then both sides can join one group. The move of a whole group is checked in `proofs/group`. The circle around a fight belongs to the prototype only. A real server does not need it, because fighters stay together through their group.
+
+## How big a group can get
+
+**Who should join a group?** Three rules, on two recordings of 19 minutes, counting only the groups that hold a fighter:
+
+| Who joins | Largest group, `Calm` | Largest group, `Wild` |
+| --- | --- | --- |
+| **Only players who interact** | 10 | 22 |
+| Also the fights less than 200 m apart | 46 | 275 |
+| Also everyone within 100 m of a fight | 201 | 831 |
+
+In a city, bystanders link one fight to the next. So they must stay out of the group.
+
+**How many players can one group have?** One giant fight in the world, 100 m cells, 75 m margin. Busiest server, 1 is ideal, mean of 4 runs:
+
+| Players in the giant fight | 16 servers, 625 players each | 32 servers, 312 players each |
+| --- | --- | --- |
+| None | 1.56 | 1.89 |
+| 100 | 1.49 | 1.94 |
+| 200 | 1.58 | 2.12 |
+| 300 | 1.59 | 2.09 |
+| 400 | 1.60 | 2.37 |
+| 600 | 1.75 | 2.68 |
+| 800 | 1.94 | 3.24 |
+
+- **Up to a third of the average server, a giant fight changes nothing** beyond the spread between runs. That is 200 players with 16 servers, and 100 with 32.
+- **Runs differ a lot**, from 1.39 to 1.68 with 16 servers and no giant fight. So the exact point where it starts to hurt is not known. A third is on the safe side.
+- **No interaction is cut**, whatever the size.
+- **With 32 servers, one run out of four is already above 2 with no giant fight.** For 10,000 players on this map, zones are getting small.
 
 ## What was simulated
 
@@ -79,6 +108,6 @@ A separate layer for planes removed 31% of the handovers in the first study, whe
 
 ## Run it again
 
-`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. `wider-margins.tsv` has the runs with 75 m and 100 m, which `run.sh` does not repeat. The map changes every week, so a new download gives slightly different numbers.
+`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. `wider-margins.tsv` has the runs with 75 m and 100 m, which `run.sh` does not repeat. `large-fight-*.tsv` have the runs with a giant fight. The map changes every week, so a new download gives slightly different numbers.
 
 Map data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
