@@ -1,0 +1,47 @@
+[settings]
+lockfile = true
+
+[tools]
+cargo-nextest = "0.9.154"
+cargo-deny = "0.22.3"
+"github:Boshen/cargo-shear" = "1.14.1"
+typos = "1.53.0"
+taplo = "0.10.0"
+
+[tasks.check]
+description = "Check everything"
+# --continue-on-error: one failure must not hide the others.
+run = "mise run --continue-on-error check:fmt ::: check:toml ::: check:clippy ::: check:test ::: check:deny ::: check:shear ::: check:typos"
+
+[tasks."check:fmt"]
+run = "cargo fmt --all --check"
+
+[tasks."check:toml"]
+run = "taplo fmt --check"
+
+[tasks."check:clippy"]
+run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
+
+[tasks."check:test"]
+run = "cargo nextest run --workspace --locked"
+
+[tasks."check:deny"]
+run = "cargo deny --locked check"
+
+[tasks."check:shear"]
+run = "cargo shear"
+
+[tasks."check:typos"]
+run = "typos"
+
+[tasks.fix]
+description = "Fix formatting and typos"
+run = ["cargo fmt --all", "taplo fmt", "typos --write-changes"]
+
+[tasks.proofs]
+description = "Check the protocol models"
+run = "proofs/check.sh"
+
+[tasks.setup]
+description = "Turn on the pre-commit hook"
+run = "git config core.hooksPath .githooks"
