@@ -28,6 +28,8 @@ pub struct Run {
     pub(crate) since: Tick,
     /// The states of the path that finished at the last step, from the root down.
     pub(crate) finished: Vec<(usize, Status)>,
+    /// Depths of the states a transition chose. Scores do not compare them away.
+    pub(crate) held: Vec<usize>,
     /// False until `Tasks` has been told about the path, as after a restore.
     pub(crate) entered: bool,
 }
@@ -53,6 +55,7 @@ impl Run {
                 .collect(),
             since: self.since,
             finished: self.finished.clone(),
+            held: self.held.clone(),
         }
     }
 
@@ -72,7 +75,9 @@ impl Run {
         if !tree.has_path(&path) {
             return Err(refused());
         }
-        let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0);
+        let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0)
+            && saved.held.windows(2).all(|w| w[0] < w[1]);
+        let holds_fit = saved.held.iter().all(|&depth| depth < path.len());
         let results_fit = saved
             .finished
             .iter()
@@ -82,13 +87,14 @@ impl Run {
             matches!(tree.get(end).kind, Kind::Leaf)
                 || saved.finished.last() == Some(&(path.len() - 1, Status::Failed))
         });
-        if !(depths_in_order && results_fit && end_fits) {
+        if !(depths_in_order && holds_fit && results_fit && end_fits) {
             return Err(refused());
         }
         Ok(Run {
             path,
             since: saved.since,
             finished: saved.finished.clone(),
+            held: saved.held.clone(),
             entered: false,
         })
     }
@@ -101,6 +107,8 @@ pub struct Saved {
     pub since: Tick,
     /// Results not yet acted on, each with the depth of its state.
     pub finished: Vec<(usize, Status)>,
+    /// Depths of the states a transition chose.
+    pub held: Vec<usize>,
 }
 
 /// The saved states that this tree cannot resume.
@@ -113,6 +121,20 @@ pub struct RestoreError {
 struct Change {
     path: Vec<StateId>,
     keep: usize,
+    held: Vec<usize>,
+}
+
+impl Change {
+    /// Holds the states entered down to `target`, on top of those that stay active.
+    fn to_target(run: &Run, path: Vec<StateId>, target: StateId, keep: usize) -> Self {
+        let end = path.iter().position(|&s| s == target).map_or(0, |d| d + 1);
+        let held = held_above(run, keep).chain(keep..end).collect();
+        Change { path, keep, held }
+    }
+}
+
+fn held_above(run: &Run, keep: usize) -> impl Iterator<Item = usize> {
+    run.held.iter().copied().filter(move |&depth| depth < keep)
 }
 
 fn common(a: &[StateId], b: &[StateId]) -> usize {
@@ -127,7 +149,12 @@ impl Ai for Tree {
         }
         if run.path.is_empty() {
             let path = self.descend(vec![Tree::ROOT], input.facts);
-            self.apply(run, Change { path, keep: 0 }, input.now, tasks);
+            let change = Change {
+                path,
+                keep: 0,
+                held: Vec::new(),
+            };
+            self.apply(run, change, input.now, tasks);
             run.entered = true;
         } else {
             if !run.entered {
@@ -138,7 +165,7 @@ impl Ai for Tree {
             }
             let change = self
                 .transition(run, input)
-                .or_else(|| self.compare(&run.path, input.facts));
+                .or_else(|| self.compare(run, input.facts));
             if let Some(change) = change {
                 self.apply(run, change, input.now, tasks);
             }
@@ -230,7 +257,7 @@ impl Tree {
                 };
                 if fires && let Some(path) = self.path_to(transition.to, facts) {
                     let keep = common(&run.path, &path);
-                    return Some(Change { path, keep });
+                    return Some(Change::to_target(run, path, transition.to, keep));
                 }
             }
         }
@@ -245,7 +272,7 @@ impl Tree {
                     );
                     if fires && let Some(path) = self.path_to(transition.to, facts) {
                         let keep = common(&run.path, &path).min(depth);
-                        return Some(Change { path, keep });
+                        return Some(Change::to_target(run, path, transition.to, keep));
                     }
                 }
             }
@@ -254,11 +281,17 @@ impl Tree {
         let &(depth, _) = run.finished.first()?;
         let path = self.descend(vec![Tree::ROOT], facts);
         let keep = common(&run.path, &path).min(depth);
-        Some(Change { path, keep })
+        Some(Change {
+            path,
+            keep,
+            held: Vec::new(),
+        })
     }
 
     /// Leaves a closed state, or moves to a child that beats the active one and its bonus.
-    fn compare(&self, path: &[StateId], facts: &dyn Facts) -> Option<Change> {
+    /// A state a transition chose only leaves this way when it closes.
+    fn compare(&self, run: &Run, facts: &dyn Facts) -> Option<Change> {
+        let path = &run.path;
         for depth in 1..path.len() {
             let (parent, active) = (path[depth - 1], path[depth]);
             let moves = if !self.open(active, facts) {
@@ -267,6 +300,7 @@ impl Tree {
                 pick: Pick::Best { keep_bonus },
                 ..
             } = self.get(parent).kind
+                && !run.held.contains(&depth)
             {
                 self.choose(parent, facts).is_some_and(|best| {
                     self.score(best, facts).get()
@@ -277,7 +311,12 @@ impl Tree {
             };
             if moves {
                 let path = self.descend(path[..depth].to_vec(), facts);
-                return Some(Change { path, keep: depth });
+                let held = held_above(run, depth).collect();
+                return Some(Change {
+                    path,
+                    keep: depth,
+                    held,
+                });
             }
         }
         None
@@ -290,7 +329,8 @@ impl Tree {
     }
 
     fn apply(&self, run: &mut Run, change: Change, now: Tick, tasks: &mut dyn Tasks) {
-        let Change { path, keep } = change;
+        let Change { path, keep, held } = change;
+        run.held = held;
         if keep == run.path.len() && keep == path.len() {
             return;
         }

@@ -94,6 +94,7 @@ fn an_unknown_path_is_refused() {
         states: states.iter().map(|s| s.to_string()).collect(),
         since: Default::default(),
         finished: finished.to_vec(),
+        held: Vec::new(),
     };
     for bad in [
         saved(&["root", "g", "gone"], &[]),
@@ -113,6 +114,40 @@ fn an_unknown_path_is_refused() {
             "{bad:?}"
         );
     }
+    let mut held_too_deep = saved(&["root", "c"], &[]);
+    held_too_deep.held = vec![2];
+    assert!(Run::restore(&tree, &held_too_deep).is_err());
     assert!(Run::restore(&tree, &saved(&["root", "g"], &[(1, Status::Failed)])).is_ok());
     assert!(Run::restore(&tree, &saved(&[], &[])).is_ok());
+}
+
+#[test]
+fn a_state_reached_by_a_transition_stays_after_a_restore() {
+    let names = names(&["a", "b"]);
+    let root = StateDef::group(
+        "root",
+        Pick::Best {
+            keep_bonus: Score::ZERO,
+        },
+        [
+            StateDef::leaf("a")
+                .task("a")
+                .utility(scored_by("x"))
+                .on_event("go", "b"),
+            StateDef::leaf("b").task("b").utility(scored_by("y")),
+        ],
+    );
+    let tree = TreeBuilder::new(&names, root).build().unwrap();
+    let mut original = Character::new(&names);
+    let mut restored = Character::new(&names);
+    for c in [&mut original, &mut restored] {
+        c.set("x", 0.9);
+        c.set("y", 0.3);
+    }
+    original.step(&tree);
+    assert_eq!(original.step_with(&tree, &["go"]), "-a +b");
+
+    restored.run = Run::restore(&tree, &original.run.save(&tree)).unwrap();
+    assert_eq!(restored.step(&tree), "+b");
+    assert_eq!(restored.step(&tree), "");
 }

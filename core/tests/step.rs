@@ -2,7 +2,9 @@ mod common;
 
 use common::{Character, high, names, scored_by};
 use worldsim_core::Tick;
-use worldsim_core::ai::{Pick, Run, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary};
+use worldsim_core::ai::{
+    Pick, Run, Score, StateDef, Status, Tree, TreeBuilder, Utility, Vocabulary,
+};
 
 /// A state with one task of the same name.
 fn leaf(name: &str) -> StateDef {
@@ -286,4 +288,124 @@ fn a_run_of_another_tree_starts_over() {
     let mut c = Character::new(&names);
     c.step(&deep);
     assert_eq!(c.step(&shallow), "+b");
+}
+
+#[test]
+fn scores_do_not_undo_a_transition() {
+    let names = names(&["root", "a", "b"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(0.1),
+            [
+                leaf("a").utility(scored_by("x")).on_done("b"),
+                leaf("b").utility(scored_by("y")).on_done("a"),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.9);
+    c.set("y", 0.3);
+    c.result("a", Status::Done);
+    assert_eq!(c.step(&tree), "+root +a");
+    assert_eq!(c.step(&tree), "-a +b");
+    assert_eq!(c.step(&tree), "");
+    assert_eq!(c.step(&tree), "");
+    c.result("b", Status::Done);
+    assert_eq!(c.step(&tree), "");
+    assert_eq!(c.step(&tree), "-b +a");
+}
+
+#[test]
+fn a_transition_into_another_group_reaches_the_state_it_names() {
+    let names = names(&["root", "a", "g", "b", "c"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(0.1),
+            [
+                leaf("a").on_event("go", "c"),
+                group(
+                    "g",
+                    best(0.1),
+                    [
+                        leaf("b").utility(scored_by("y")),
+                        leaf("c").utility(scored_by("z")),
+                    ],
+                )
+                .utility(scored_by("x")),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.2);
+    c.set("y", 0.9);
+    c.set("z", 0.3);
+    assert_eq!(c.step(&tree), "+root +a");
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +g +c");
+    assert_eq!(c.step(&tree), "");
+}
+
+#[test]
+fn a_state_reached_by_a_transition_yields_to_a_veto_and_to_a_better_group() {
+    let names = names(&["root", "g", "a", "b", "c"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(0.1),
+            [
+                group(
+                    "g",
+                    best(0.1),
+                    [
+                        leaf("a").on_event("go", "b"),
+                        leaf("b").utility(scored_by("y")),
+                    ],
+                )
+                .utility(Utility::<&str>::new(Score::new(0.5), Vec::new())),
+                leaf("c").utility(scored_by("x")),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("y", 0.3);
+    assert_eq!(c.step(&tree), "+root +g +a");
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +b");
+    c.set("y", 0.0);
+    assert_eq!(c.step(&tree), "-b +a");
+
+    c.set("y", 0.3);
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +b");
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "-b -g +c");
+}
+
+#[test]
+fn scores_decide_again_once_a_finished_state_starts_over() {
+    let names = names(&["root", "a", "b"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(0.1),
+            [
+                leaf("a").utility(scored_by("x")).on_event("go", "b"),
+                leaf("b").utility(scored_by("y")),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.6);
+    c.set("y", 0.5);
+    assert_eq!(c.step(&tree), "+root +a");
+    c.result("b", Status::Done);
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +b");
+    c.set("y", 0.7);
+    c.result("b", Status::Running);
+    assert_eq!(c.step(&tree), "-b +b");
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "-b +a");
 }
