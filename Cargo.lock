@@ -2351,6 +2351,7 @@ dependencies = [
  "serde",
  "worldsim-core",
  "worldsim-navigation",
+ "worldsim-network",
 ]
 
 [[package]]
