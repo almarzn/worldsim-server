@@ -1,8 +1,38 @@
 //! Checks on Protobuf schemas, for the `world` messages and for the bodies that modules declare.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeSet, error::Error, fmt};
 
 use prost_types::{DescriptorProto, EnumDescriptorProto, FileDescriptorSet};
+
+/// A schema that the checks can read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Schema(FileDescriptorSet);
+
+impl Schema {
+    /// Refuses a file that is not proto3. In proto2, a default, a required field or an extension can break a reader too.
+    pub fn new(files: FileDescriptorSet) -> Result<Self, NotProto3> {
+        match files.file.iter().find(|file| file.syntax() != "proto3") {
+            Some(file) => Err(NotProto3(file.name().to_owned())),
+            None => Ok(Self(files)),
+        }
+    }
+}
+
+/// The name of the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotProto3(pub String);
+
+impl fmt::Display for NotProto3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "`{}` is not proto3. Start it with `syntax = \"proto3\";`.",
+            self.0
+        )
+    }
+}
+
+impl Error for NotProto3 {}
 
 /// Something of a released schema that the new one lost or changed. A new type of event is the way out (rule 15).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,23 +56,24 @@ impl fmt::Display for Break {
 }
 
 /// Every way `current` would break a reader of `released`.
-pub fn breaks(released: &FileDescriptorSet, current: &FileDescriptorSet) -> Vec<Break> {
+pub fn breaks(released: &Schema, current: &Schema) -> Vec<Break> {
     let current = outline(current);
     outline(released)
         .into_iter()
-        .filter_map(|(path, released)| {
-            let current = current.get(&path);
-            (current != Some(&released)).then(|| Break {
-                path,
-                released,
-                current: current.cloned(),
-            })
+        .filter(|part| !current.contains(part))
+        .map(|(path, released)| Break {
+            current: current
+                .iter()
+                .find(|(other, _)| *other == path)
+                .map(|(_, current)| current.clone()),
+            path,
+            released,
         })
         .collect()
 }
 
 /// The fields that would tell a module how the world is split (rule 6), as `package.Message.field`.
-pub fn zone_fields(schema: &FileDescriptorSet) -> Vec<String> {
+pub fn zone_fields(schema: &Schema) -> Vec<String> {
     let mut found = Vec::new();
     walk(schema, |path, item| {
         if let Item::Message(message) = item {
@@ -58,18 +89,18 @@ pub fn zone_fields(schema: &FileDescriptorSet) -> Vec<String> {
     found
 }
 
-/// What each message, field, enum and value is, by its path.
-fn outline(schema: &FileDescriptorSet) -> BTreeMap<String, String> {
-    let mut outline = BTreeMap::new();
+/// The path of each message, field, enum and value, with what it is. Two names of one enum value share a path.
+fn outline(schema: &Schema) -> BTreeSet<(String, String)> {
+    let mut outline = BTreeSet::new();
     walk(schema, |path, item| match item {
         Item::Message(message) => {
-            outline.insert(path.to_owned(), "message".to_owned());
+            outline.insert((path.to_owned(), "message".to_owned()));
             for field in &message.field {
                 let oneof = field
                     .oneof_index
                     .and_then(|index| message.oneof_decl.get(usize::try_from(index).ok()?))
                     .map_or("", |oneof| oneof.name());
-                outline.insert(
+                outline.insert((
                     format!("{path}#{}", field.number()),
                     [
                         field.label().as_str_name(),
@@ -82,16 +113,16 @@ fn outline(schema: &FileDescriptorSet) -> BTreeMap<String, String> {
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
                     .join(" "),
-                );
+                ));
             }
         }
         Item::Enum(declaration) => {
-            outline.insert(path.to_owned(), "enum".to_owned());
+            outline.insert((path.to_owned(), "enum".to_owned()));
             for value in &declaration.value {
-                outline.insert(
+                outline.insert((
                     format!("{path}#{}", value.number()),
                     value.name().to_owned(),
-                );
+                ));
             }
         }
     });
@@ -104,7 +135,7 @@ enum Item<'a> {
 }
 
 /// Visits every message and enum, nested ones included, with its full name.
-fn walk(schema: &FileDescriptorSet, mut visit: impl FnMut(&str, Item<'_>)) {
+fn walk(Schema(schema): &Schema, mut visit: impl FnMut(&str, Item<'_>)) {
     for file in &schema.file {
         let package = file.package();
         for declaration in &file.enum_type {
