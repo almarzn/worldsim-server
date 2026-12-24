@@ -1,1 +1,25 @@
 //! The player network: gateways, states out, input in.
+//!
+//! Everything that crosses UDP, and nothing about what the world does. A player talks to a gateway with
+//! [`FromClient`] and [`ToClient`], a gateway to a zone server with [`ToZone`] and [`FromZone`]. Programs send and
+//! receive through [`Datagrams`], so that tests can run them on a network that goes wrong.
+
+mod codec;
+mod datagrams;
+mod message;
+
+/// The generated protobuf types.
+#[expect(clippy::pedantic, reason = "generated code")]
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/worldsim.network.v1.rs"));
+}
+
+pub use codec::{DecodeError, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK};
+pub use datagrams::{Datagrams, Udp};
+pub use message::{
+    ConnectionId, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone, VERSION,
+    ZoneEntity,
+};
+
+/// No datagram is longer. It fits in one packet on any network that we expect.
+pub const MAX_DATAGRAM: usize = 1200;

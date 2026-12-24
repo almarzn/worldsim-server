@@ -1,0 +1,45 @@
+// Between a gateway and a zone server, over UDP. One datagram holds one ToZone or one FromZone.
+syntax = "proto3";
+
+package worldsim.network.v1;
+
+import "worldsim/network/v1/client.proto";
+
+message ToZone {
+  oneof message {
+    Listen listen = 1;
+    ZoneInput input = 2;
+  }
+}
+
+message Listen {}
+
+message ZoneInput {
+  uint64 entity = 1;
+  uint64 connection = 2;
+  uint32 sequence = 3;
+  uint64 seen = 4;
+  sint32 east = 5;
+  sint32 north = 6;
+}
+
+message FromZone {
+  oneof message {
+    States states = 1;
+  }
+}
+
+message States {
+  uint64 tick = 1;
+  repeated ZoneEntity entities = 2;
+}
+
+message ZoneEntity {
+  Entity state = 1;
+  Controlled controlled = 2;
+}
+
+message Controlled {
+  uint64 connection = 1;
+  uint32 sequence = 2;
+}

@@ -1,0 +1,531 @@
+//! What goes on the wire comes back, stays small, and nothing else gets out of a decoder.
+
+use std::f32::consts::TAU;
+
+use prost::Message;
+use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_network::{
+    ConnectionId, DecodeError, FromClient, FromZone, HELLO_SIZE, MAX_COORDINATE, MAX_DATAGRAM,
+    MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence, Session, ToClient, ToZone,
+    ZoneEntity,
+};
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        usize::try_from(self.next() % limit as u64).unwrap_or(0)
+    }
+
+    /// Between `-most` and `most`.
+    #[expect(clippy::cast_precision_loss, reason = "test values")]
+    fn within(&mut self, most: f32) -> f32 {
+        ((self.next() % 2_000_001) as f32 / 1_000_000.0 - 1.0) * most
+    }
+
+    fn entity(&mut self) -> EntityState {
+        EntityState {
+            id: EntityId(self.next()),
+            position: Vec3::new(
+                self.within(10_000.0),
+                self.within(10_000.0),
+                self.within(100.0),
+            ),
+            velocity: Vec3::new(
+                self.within(MAX_SPEED),
+                self.within(MAX_SPEED),
+                self.within(MAX_SPEED),
+            ),
+            heading: self.within(10.0),
+        }
+    }
+}
+
+/// The largest entity that the codec writes.
+fn largest() -> EntityState {
+    let far = -MAX_COORDINATE;
+    let fast = -MAX_SPEED;
+    EntityState {
+        id: EntityId(u64::MAX),
+        position: Vec3::new(far, far, far),
+        velocity: Vec3::new(fast, fast, fast),
+        heading: -0.001,
+    }
+}
+
+fn assert_close(sent: &EntityState, got: &EntityState) {
+    assert_eq!(sent.id, got.id);
+    for (sent, got) in [(sent.position, got.position), (sent.velocity, got.velocity)] {
+        for (sent, got) in [(sent.x, got.x), (sent.y, got.y), (sent.z, got.z)] {
+            // Half a centimeter, plus what an f32 loses at 10 km.
+            assert!((sent - got).abs() <= 0.006, "{sent} came back as {got}");
+        }
+    }
+    let turned = (sent.heading - got.heading).rem_euclid(TAU);
+    assert!(
+        turned.min(TAU - turned) <= TAU / 16384.0,
+        "{sent:?} {got:?}"
+    );
+    assert!((0.0..TAU).contains(&got.heading));
+}
+
+#[test]
+fn what_a_player_says_comes_back() {
+    let wish = Wish::new(0.6, -0.8).unwrap();
+    let messages = [
+        FromClient::Hello {
+            version: 1,
+            nonce: u64::MAX,
+            entity: EntityId(u64::MAX),
+            cookie: Some(u64::MAX),
+        },
+        FromClient::Hello {
+            version: 0,
+            nonce: 0,
+            entity: EntityId(0),
+            cookie: None,
+        },
+        FromClient::Input {
+            session: Session(7),
+            sequence: Sequence(u32::MAX),
+            seen: MAX_TICK,
+            wish,
+        },
+        FromClient::Input {
+            session: Session(7),
+            sequence: Sequence(1),
+            seen: Tick(0),
+            wish: Wish::STAY,
+        },
+        FromClient::Bye {
+            session: Session(u64::MAX),
+        },
+    ];
+    for message in messages {
+        assert_eq!(FromClient::decode(&message.encode()), Ok(message));
+    }
+}
+
+#[test]
+fn what_a_gateway_says_comes_back() {
+    let messages = [
+        ToClient::Challenge {
+            nonce: 1,
+            cookie: u64::MAX,
+        },
+        ToClient::Welcome {
+            nonce: 2,
+            session: Session(3),
+        },
+        ToClient::Refused {
+            nonce: 4,
+            reason: Refusal::Version,
+        },
+        ToClient::Refused {
+            nonce: 4,
+            reason: Refusal::Full,
+        },
+        ToClient::State {
+            tick: Tick(9),
+            applied: None,
+            entities: Vec::new(),
+        },
+        ToClient::State {
+            tick: Tick(9),
+            applied: Some(Sequence(0)),
+            entities: Vec::new(),
+        },
+        ToClient::Alive,
+        ToClient::Gone {
+            session: Session(5),
+        },
+    ];
+    for message in messages {
+        let datagrams = message.encode();
+        assert_eq!(datagrams.len(), 1);
+        assert_eq!(ToClient::decode(&datagrams[0]), Ok(message));
+    }
+}
+
+#[test]
+fn what_a_gateway_and_a_zone_say_comes_back() {
+    for message in [
+        ToZone::Listen,
+        ToZone::Input {
+            entity: EntityId(1),
+            connection: ConnectionId(u64::MAX),
+            sequence: Sequence(2),
+            seen: Tick(3),
+            wish: Wish::new(1.0, 0.0).unwrap(),
+        },
+    ] {
+        assert_eq!(ToZone::decode(&message.encode()), Ok(message));
+    }
+    let still = EntityState {
+        id: EntityId(4),
+        position: Vec3::new(1.25, -3.5, 0.0),
+        velocity: Vec3::default(),
+        heading: 0.0,
+    };
+    let message = FromZone::States {
+        tick: Tick(8),
+        states: vec![
+            ZoneEntity {
+                state: still,
+                controlled: None,
+            },
+            ZoneEntity {
+                state: still,
+                controlled: Some((ConnectionId(0), Sequence(0))),
+            },
+        ],
+    };
+    let datagrams = message.encode();
+    assert_eq!(datagrams.len(), 1);
+    assert_eq!(FromZone::decode(&datagrams[0]), Ok(message));
+}
+
+#[test]
+fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
+    let mut random = Random(1);
+    for count in [0, 1, 27, 28, 29, 100, 1000, 5000] {
+        for typical in [false, true] {
+            let sent: Vec<EntityState> = (0..count)
+                .map(|_| if typical { random.entity() } else { largest() })
+                .collect();
+            let tick = if typical { Tick(1) } else { MAX_TICK };
+            let applied = Some(Sequence(u32::MAX));
+            let to_client = ToClient::State {
+                tick,
+                applied,
+                entities: sent.clone(),
+            }
+            .encode();
+            let from_zone = FromZone::States {
+                tick,
+                states: sent
+                    .iter()
+                    .map(|&state| ZoneEntity {
+                        state,
+                        controlled: Some((ConnectionId(u64::MAX), Sequence(u32::MAX))),
+                    })
+                    .collect(),
+            }
+            .encode();
+            let mut got = Vec::new();
+            for datagram in &to_client {
+                assert!(datagram.len() <= MAX_DATAGRAM, "{}", datagram.len());
+                let Ok(ToClient::State {
+                    tick: got_tick,
+                    applied: got_applied,
+                    entities,
+                }) = ToClient::decode(datagram)
+                else {
+                    panic!("not a state");
+                };
+                assert_eq!((got_tick, got_applied), (tick, applied));
+                got.extend(entities);
+            }
+            let mut zone = Vec::new();
+            for datagram in &from_zone {
+                assert!(datagram.len() <= MAX_DATAGRAM, "{}", datagram.len());
+                let Ok(FromZone::States { states, .. }) = FromZone::decode(datagram) else {
+                    panic!("not states");
+                };
+                zone.extend(states.into_iter().map(|entity| entity.state));
+            }
+            assert_eq!(got.len(), sent.len());
+            assert_eq!(zone, got);
+            for (sent, got) in sent.iter().zip(&got) {
+                assert_close(sent, got);
+            }
+        }
+    }
+}
+
+#[test]
+fn one_entity_adds_at_most_the_stated_bytes() {
+    let length = |count: usize, entity: EntityState| {
+        let state = ToClient::State {
+            tick: Tick(1),
+            applied: None,
+            entities: vec![entity; count],
+        };
+        state.encode()[0].len()
+    };
+    // Past the length of the outer message, which takes one more byte from 128 on.
+    assert_eq!(
+        length(11, largest()) - length(10, largest()),
+        MAX_ENTITY_BYTES
+    );
+    let typical = EntityState {
+        id: EntityId(100_000),
+        position: Vec3::new(3_000.0, -2_000.0, 30.0),
+        velocity: Vec3::new(1.0, -1.0, 0.0),
+        heading: 2.0,
+    };
+    assert_eq!(length(11, typical) - length(10, typical), 26);
+}
+
+#[test]
+fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
+    let wild = EntityState {
+        id: EntityId(1),
+        position: Vec3::new(f32::NAN, f32::INFINITY, -1e30),
+        velocity: Vec3::new(f32::NEG_INFINITY, f32::MAX, f32::NAN),
+        heading: f32::NAN,
+    };
+    let datagrams = ToClient::State {
+        tick: Tick(u64::MAX),
+        applied: None,
+        entities: vec![wild],
+    }
+    .encode();
+    assert_eq!(
+        ToClient::decode(&datagrams[0]),
+        Ok(ToClient::State {
+            tick: MAX_TICK,
+            applied: None,
+            entities: vec![EntityState {
+                id: EntityId(1),
+                position: Vec3::new(0.0, MAX_COORDINATE, -MAX_COORDINATE),
+                velocity: Vec3::new(-MAX_SPEED, MAX_SPEED, 0.0),
+                heading: 0.0,
+            }],
+        })
+    );
+}
+
+/// The schema again, to write what our encoder never writes.
+#[derive(Clone, PartialEq, Message)]
+struct RawEntity {
+    #[prost(sint32, tag = "2")]
+    x_cm: i32,
+    #[prost(sint32, tag = "5")]
+    east_cm_s: i32,
+    #[prost(uint32, tag = "8")]
+    heading: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawState {
+    #[prost(uint64, tag = "1")]
+    tick: u64,
+    #[prost(message, repeated, tag = "3")]
+    entities: Vec<RawEntity>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawToClient {
+    #[prost(message, optional, tag = "4")]
+    state: Option<RawState>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawInput {
+    #[prost(uint64, tag = "3")]
+    seen: u64,
+    #[prost(sint32, tag = "4")]
+    east: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawFromClient {
+    #[prost(message, optional, tag = "2")]
+    input: Option<RawInput>,
+}
+
+#[test]
+fn a_decoder_refuses_absurd_values() {
+    let state = |tick, entity| {
+        RawToClient {
+            state: Some(RawState {
+                tick,
+                entities: vec![entity],
+            }),
+        }
+        .encode_to_vec()
+    };
+    let fine = RawEntity::default();
+    assert!(ToClient::decode(&state(MAX_TICK.0, fine.clone())).is_ok());
+    for bytes in [
+        state(MAX_TICK.0 + 1, fine.clone()),
+        state(
+            1,
+            RawEntity {
+                x_cm: i32::MAX,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                x_cm: -10_000_001,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                east_cm_s: 20_001,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                heading: 16384,
+                ..fine.clone()
+            },
+        ),
+    ] {
+        assert_eq!(ToClient::decode(&bytes), Err(DecodeError::Invalid));
+    }
+    for input in [
+        RawInput {
+            seen: 0,
+            east: 1001,
+        },
+        RawInput {
+            seen: u64::MAX,
+            east: 0,
+        },
+    ] {
+        let bytes = RawFromClient { input: Some(input) }.encode_to_vec();
+        assert_eq!(FromClient::decode(&bytes), Err(DecodeError::Invalid));
+    }
+}
+
+fn hello(cookie: Option<u64>) -> Vec<u8> {
+    FromClient::Hello {
+        version: u32::MAX,
+        nonce: u64::MAX,
+        entity: EntityId(u64::MAX),
+        cookie,
+    }
+    .encode()
+}
+
+#[test]
+fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
+    #[derive(Clone, PartialEq, Message)]
+    struct Empty {}
+    #[derive(Clone, PartialEq, Message)]
+    struct Bare {
+        #[prost(message, optional, tag = "1")]
+        hello: Option<Empty>,
+    }
+
+    let short = Bare {
+        hello: Some(Empty {}),
+    }
+    .encode_to_vec();
+    assert_eq!(FromClient::decode(&short), Err(DecodeError::ShortHello));
+
+    for cookie in [None, Some(0), Some(u64::MAX)] {
+        assert_eq!(hello(cookie).len(), HELLO_SIZE);
+    }
+    for answer in [
+        ToClient::Challenge {
+            nonce: u64::MAX,
+            cookie: u64::MAX,
+        },
+        ToClient::Welcome {
+            nonce: u64::MAX,
+            session: Session(u64::MAX),
+        },
+        ToClient::Refused {
+            nonce: u64::MAX,
+            reason: Refusal::Full,
+        },
+    ] {
+        assert!(answer.encode()[0].len() <= HELLO_SIZE);
+    }
+
+    // An input with a session that nobody gave gets `Gone`.
+    for session in [Session(0), Session(1), Session(u64::MAX)] {
+        let input = FromClient::Input {
+            session,
+            sequence: Sequence(0),
+            seen: Tick(0),
+            wish: Wish::STAY,
+        };
+        let gone = ToClient::Gone { session };
+        assert!(gone.encode()[0].len() <= input.encode().len());
+    }
+}
+
+#[test]
+fn any_bytes_give_a_value_or_an_error() {
+    let too_long = vec![0; MAX_DATAGRAM + 1];
+    assert_eq!(FromClient::decode(&too_long), Err(DecodeError::TooLong));
+    assert_eq!(ToClient::decode(&too_long), Err(DecodeError::TooLong));
+    assert_eq!(ToZone::decode(&too_long), Err(DecodeError::TooLong));
+    assert_eq!(FromZone::decode(&too_long), Err(DecodeError::TooLong));
+
+    let mut random = Random(2);
+    let entities: Vec<EntityState> = (0..20).map(|_| random.entity()).collect();
+    let mut valid = vec![hello(Some(1))];
+    valid.extend(
+        ToClient::State {
+            tick: Tick(5),
+            applied: Some(Sequence(1)),
+            entities: entities.clone(),
+        }
+        .encode(),
+    );
+    valid.extend(
+        FromZone::States {
+            tick: Tick(5),
+            states: entities
+                .iter()
+                .map(|&state| ZoneEntity {
+                    state,
+                    controlled: Some((ConnectionId(1), Sequence(1))),
+                })
+                .collect(),
+        }
+        .encode(),
+    );
+    valid.push(
+        ToZone::Input {
+            entity: EntityId(1),
+            connection: ConnectionId(2),
+            sequence: Sequence(3),
+            seen: Tick(4),
+            wish: Wish::STAY,
+        }
+        .encode(),
+    );
+
+    let decode_all = |bytes: &[u8]| {
+        FromClient::decode(bytes).ok();
+        ToClient::decode(bytes).ok();
+        ToZone::decode(bytes).ok();
+        FromZone::decode(bytes).ok();
+    };
+    for _ in 0..50_000 {
+        // Noise.
+        let length = random.below(MAX_DATAGRAM + 1);
+        let noise: Vec<u8> = (0..length)
+            .map(|_| random.next().to_le_bytes()[0])
+            .collect();
+        decode_all(&noise);
+        // A real message, broken: some bytes changed, then cut anywhere.
+        let mut broken = valid[random.below(valid.len())].clone();
+        for _ in 0..=random.below(4) {
+            let at = random.below(broken.len());
+            broken[at] = random.next().to_le_bytes()[0];
+        }
+        broken.truncate(1 + random.below(broken.len()));
+        decode_all(&broken);
+    }
+}
