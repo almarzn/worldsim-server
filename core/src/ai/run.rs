@@ -127,7 +127,7 @@ impl Change {
 enum Rule {
     /// To a state, by this path.
     Leads(StateId, Vec<StateId>),
-    /// Stay. Scores leave this many of the first states alone, because a condition names them.
+    /// Stay in this many of the first states, because a condition names the last of them.
     Keeps(usize),
 }
 
@@ -319,12 +319,9 @@ impl Tree {
             Rule::Keeps(keeps) => keeps,
         };
 
-        let result = run
-            .finished
-            .first()
-            .map(|&(depth, status)| self.replace(run, depth, status, held.clone(), facts));
-        let below = result.as_ref().map_or(run.path.len(), |change| change.keep);
-        let beaten = (1..run.path.len().min(below)).find(|&depth| {
+        let first = run.finished.first();
+        let below = first.map_or(run.path.len(), |&(depth, _)| depth);
+        let beaten = (1..below).find(|&depth| {
             let compared = depth >= keeps && !held.contains(&depth);
             self.beaten(run, depth, compared, facts)
         });
@@ -332,11 +329,12 @@ impl Tree {
             let path = self.descend(run.path[..keep].to_vec(), facts);
             return Change::by_scores(path, keep, held);
         }
-        result.unwrap_or_else(|| {
-            // The path only grows for a new character, or for one that found nothing open.
-            let path = self.descend(run.path.clone(), facts);
-            Change::by_scores(path, run.path.len(), held)
-        })
+        if let Some(&(depth, status)) = first {
+            return self.replace(run, depth, status, keeps, held, facts);
+        }
+        // The path only grows for a new character, or for one that found nothing open.
+        let path = self.descend(run.path.clone(), facts);
+        Change::by_scores(path, run.path.len(), held)
     }
 
     /// The states that scores still leave alone. A state is held until it finishes. A group
@@ -363,7 +361,8 @@ impl Tree {
     }
 
     /// Where an event leads, with the path down from there. The deepest state that handles an
-    /// event decides alone. If it names an active state, it only holds that state.
+    /// event decides alone. If it names an active state, it only holds that state. A closed target
+    /// counts for nothing, active or not.
     fn event(
         &self,
         run: &Run,
@@ -380,13 +379,15 @@ impl Tree {
                     continue;
                 }
                 let target = transition.to;
-                if let Some(depth) = run.path.iter().position(|&s| s == target) {
-                    handled.push(event);
-                    if run.finished.iter().all(|&(finished, _)| finished != depth) {
-                        hold(held, depth);
-                    }
-                } else if let Some(path) = self.path_to(target, input.facts) {
+                let Some(path) = self.path_to(target, input.facts) else {
+                    continue;
+                };
+                let Some(depth) = run.path.iter().position(|&s| s == target) else {
                     return Some((target, path));
+                };
+                handled.push(event);
+                if run.finished.iter().all(|&(finished, _)| finished != depth) {
+                    hold(held, depth);
                 }
             }
         }
@@ -394,7 +395,7 @@ impl Tree {
     }
 
     /// Where a condition leads. The one nearest to the root wins as long as it holds. Once its
-    /// target is active, the others can only lead inside that target, and scores leave it alone.
+    /// target is active, the others can only lead inside that target, and only an event leaves it.
     fn condition(&self, run: &Run, facts: &dyn Facts) -> Rule {
         let mut keep = 0;
         for &state in Tree::active(run) {
@@ -406,11 +407,12 @@ impl Tree {
                     continue;
                 }
                 let target = transition.to;
+                let Some(path) = self.path_to(target, facts) else {
+                    continue;
+                };
                 if let Some(depth) = run.path.iter().position(|&s| s == target) {
                     keep = keep.max(depth + 1);
-                } else if let Some(path) = self.path_to(target, facts)
-                    && path.starts_with(&run.path[..keep])
-                {
+                } else if path.starts_with(&run.path[..keep]) {
                     return Rule::Leads(target, path);
                 }
             }
@@ -418,13 +420,15 @@ impl Tree {
         Rule::Keeps(keep)
     }
 
-    /// Replaces a finished state: by its transition, else by the best state under its parent. It
-    /// starts over with everything under it, even if chosen again.
+    /// Replaces a finished state: by its transition or that of the nearest group around it, else by
+    /// the best state under its parent. It starts over with everything under it, even if chosen
+    /// again. Either way, the character ends up in the first `keeps` states.
     fn replace(
         &self,
         run: &Run,
         depth: usize,
         status: Status,
+        keeps: usize,
         held: Vec<usize>,
         facts: &dyn Facts,
     ) -> Change {
@@ -439,13 +443,20 @@ impl Tree {
                     (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
                 )
             })
-            .find_map(|transition| Some((transition.to, self.path_to(transition.to, facts)?)));
+            .find_map(|transition| {
+                let target = transition.to;
+                let path = self.path_to(target, facts)?;
+                // A state around the last one to keep does not count, even if it leads back there.
+                let around = run.path[..keeps.saturating_sub(1)].contains(&target);
+                let stays = path.starts_with(&run.path[..keeps]) && !around;
+                stays.then_some((target, path))
+            });
         if let Some((target, path)) = found {
             let keep = common(&run.path, &path).min(depth);
             return Change::by_transition(path, target, keep, held);
         }
         // Nothing replaces the root, so it only starts over.
-        let path = self.descend(run.path[..depth.max(1)].to_vec(), facts);
+        let path = self.descend(run.path[..depth.max(keeps).max(1)].to_vec(), facts);
         Change::by_scores(path, depth, held)
     }
 

@@ -10,6 +10,7 @@ mod common;
 mod determinism;
 mod exhaustive;
 mod memory;
+mod oracle;
 mod random_trees;
 mod restore;
 mod scores;

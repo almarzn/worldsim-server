@@ -762,3 +762,69 @@ fn a_transition_inside_a_group_keeps_the_transition_to_that_group() {
     assert_eq!(c.step_with(&tree, &["jump"]), "-b1 +b2");
     assert_eq!(c.step(&tree), "");
 }
+
+#[test]
+fn a_condition_keeps_its_target_when_the_task_there_finishes() {
+    let names = names(&["fight", "flee", "calm"]);
+    let root = StateDef::group(
+        "root",
+        best(0.0),
+        [
+            leaf("fight").utility(scored_by("x")),
+            leaf("flee").utility(scored_by("y")).on_done("calm"),
+            leaf("calm").utility(scored_by("y")),
+        ],
+    )
+    .on_when([high("z")], "flee");
+    let tree = build(&names, root);
+    let mut c = Character::new(&names);
+    c.set("x", 0.9);
+    c.set("y", 0.3);
+    assert_eq!(c.step(&tree), "+fight");
+    c.set("z", 1.0);
+    assert_eq!(c.step(&tree), "-fight +flee");
+    c.result("flee", Status::Done);
+    assert_eq!(c.step(&tree), "");
+    // The threat is still there, so the character flees again.
+    assert_eq!(c.step(&tree), "-flee +flee");
+    c.set("z", 0.0);
+    assert_eq!(c.step(&tree), "-flee +calm");
+}
+
+#[test]
+fn a_better_state_near_the_root_comes_before_the_transition_of_a_result() {
+    let names = names(&["idle", "flee", "shoot"]);
+    let fight = StateDef::group("fight", Pick::First, [leaf("shoot").on_done("idle")]);
+    let root = StateDef::group(
+        "root",
+        best(0.0),
+        [
+            leaf("idle").utility(scored_by("x")),
+            leaf("flee").utility(scored_by("y")),
+            fight.utility(scored_by("z")),
+        ],
+    );
+    let tree = build(&names, root);
+    let mut c = Character::new(&names);
+    c.set("x", 0.1);
+    c.set("z", 0.4);
+    assert_eq!(c.step(&tree), "+shoot");
+    c.result("shoot", Status::Done);
+    assert_eq!(c.step(&tree), "");
+    c.set("y", 1.0);
+    assert_eq!(c.step(&tree), "-shoot +flee");
+}
+
+#[test]
+fn an_event_whose_target_has_closed_goes_up_to_the_parent() {
+    let names = names(&["guard", "idle", "alarm"]);
+    let guard = leaf("guard").when(high("x")).on_event("go", "guard");
+    let root = StateDef::group("root", Pick::First, [guard, leaf("idle"), leaf("alarm")])
+        .on_event("go", "alarm");
+    let tree = build(&names, root);
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "+guard");
+    c.set("x", 0.0);
+    assert_eq!(c.step_with(&tree, &["go"]), "-guard +alarm");
+}

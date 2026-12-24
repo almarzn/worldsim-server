@@ -335,7 +335,7 @@ fn check(
         !inputs.open(active)
             || !safe.contains(&depth) && Some(active) != inputs.pick(before.above(depth))
     });
-    // A better state above comes before the transition of a result.
+    // A better state above the finished one comes before its transition.
     let to_target = |target: Name| {
         let path = path_to(target);
         let limit = match first {
@@ -355,7 +355,7 @@ fn check(
     } else {
         handled
             .map(to_target)
-            .filter(|&(_, _, from)| lost.is_none_or(|lost| from <= lost))
+            .filter(|_| lost.is_none_or(|lost| first.is_some_and(|first| first <= lost)))
     };
 
     if let Some((depth, full, expected)) = transition {

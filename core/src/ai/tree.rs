@@ -254,15 +254,16 @@ impl StateDef {
         self.on(Trigger::Event(event.into()), to)
     }
 
-    /// While all the conditions hold, leads to `to`, and scores do not take the character out of it.
+    /// While all the conditions hold, leads to `to`, and only an event takes the character out of it.
     /// The one nearest to the root wins, then the first one written. The others can then only lead
     /// inside `to`.
     ///
     /// Two states that lead to each other this way take turns while both conditions hold. To put one
     /// before the other, write both on the group around them.
     ///
-    /// Like after any transition, scores leave `to` alone until it finishes or closes. If its tasks
-    /// never finish, only another transition or its own conditions end it.
+    /// Once the conditions stop holding, `to` is like after any transition: scores leave it alone
+    /// until it finishes or closes. If its tasks never finish, only another transition or its own
+    /// conditions end it.
     pub fn on_when<S: Into<String>>(
         self,
         conditions: impl IntoIterator<Item = Condition<S>>,

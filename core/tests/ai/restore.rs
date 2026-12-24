@@ -127,6 +127,8 @@ fn an_unknown_path_is_refused() {
     let mut held_too_deep = saved(&["root", "c"], &[]);
     held_too_deep.held = vec![2];
     assert!(tree.restore(&held_too_deep).is_err());
+    held_too_deep.held = vec![1, 0];
+    assert!(tree.restore(&held_too_deep).is_err(), "out of order");
     assert!(tree.restore(&saved(&["root"], &[])).is_ok());
     assert!(tree.restore(&saved(&[], &[])).is_ok());
 }
