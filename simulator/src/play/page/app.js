@@ -1,0 +1,589 @@
+"use strict";
+
+// The server decides where everyone is. The page only draws it: the others a little in the past, between two
+// states, and the player ahead of its state by the wishes that the state cannot hold yet.
+
+const TICK_MS = 50;
+// The others are shown this far behind the newest state, so that there is one on each side.
+const BEHIND_MS = 100;
+// Past the newest state, another player goes on at its velocity for this long at most.
+const EXTRAPOLATE_MS = 100;
+// The player is never ahead of its state by more than this.
+const MOST_AHEAD_MS = 600;
+// A correction fades with this time constant. A larger one than SNAP_M is shown at once.
+const FADE_MS = 100;
+const SNAP_M = 4;
+const RADIUS_M = 0.4;
+const REPEAT_WISH_MS = 200;
+const RETRY_MS = 1000;
+
+const canvas = document.getElementById("view");
+const context = canvas.getContext("2d");
+const light = document.getElementById("light");
+const line = document.getElementById("line");
+const notice = document.getElementById("notice");
+const message = document.getElementById("message");
+const hint = document.getElementById("hint");
+const stick = document.getElementById("stick");
+const knob = document.getElementById("knob");
+const take = document.getElementById("take");
+
+let colors = {};
+let ratio = 1;
+let width = 0;
+let height = 0;
+let zoom = Math.min(innerWidth, innerHeight) < 600 ? 7 : 9; // pixels per meter
+const camera = { x: 0, y: 0 };
+
+// ---- The map ----
+
+const CELL_M = 128;
+const map = { ground: new Path2D(), cells: new Map(), segments: new Float32Array(0), reach: 0, loaded: false };
+
+async function loadMap() {
+  const response = await fetch("/map");
+  if (!response.ok) throw new Error(response.statusText);
+  const data = new DataView(await response.arrayBuffer());
+  let at = 0;
+  const number = () => {
+    const value = data.getUint32(at, true);
+    at += 4;
+    return value;
+  };
+  const coordinate = () => {
+    const value = data.getFloat32(at, true);
+    at += 4;
+    return value;
+  };
+  const segments = [];
+  for (const layer of ["ground", "obstacles"]) {
+    for (let loops = number(); loops > 0; loops -= 1) {
+      const points = [];
+      for (let count = number(); count > 0; count -= 1) points.push([coordinate(), coordinate()]);
+      let path = map.ground;
+      if (layer === "obstacles") {
+        const [x, y] = points[0];
+        const key = `${Math.floor(x / CELL_M)},${Math.floor(y / CELL_M)}`;
+        if (!map.cells.has(key)) map.cells.set(key, new Path2D());
+        path = map.cells.get(key);
+      }
+      points.forEach(([x, y], index) => {
+        if (index === 0) path.moveTo(x, y);
+        else path.lineTo(x, y);
+        const [nextX, nextY] = points[(index + 1) % points.length];
+        segments.push(x, y, nextX, nextY);
+        if (layer === "obstacles") {
+          map.reach = Math.max(map.reach, Math.abs(x - points[0][0]), Math.abs(y - points[0][1]));
+        }
+      });
+      path.closePath();
+    }
+  }
+  map.segments = Float32Array.from(segments);
+  map.loaded = true;
+  nearby.x = Infinity;
+  layer.zoom = 0;
+}
+
+// Drawing the whole city 60 times a second is too slow: it is drawn once on a canvas larger than the view,
+// which is then only moved.
+const MARGIN = 0.35;
+const layer = { canvas: document.createElement("canvas"), x: 0, y: 0, zoom: 0, at: 0 };
+
+function drawLayer(now) {
+  const spanX = width * (1 + 2 * MARGIN);
+  const spanY = height * (1 + 2 * MARGIN);
+  const scale = layer.zoom / zoom;
+  const moved =
+    Math.abs(camera.x - layer.x) * zoom > width * MARGIN * 0.8 ||
+    Math.abs(camera.y - layer.y) * zoom > height * MARGIN * 0.8;
+  // While a zoom goes on, the picture is stretched, and drawn again at most 10 times a second.
+  const rescaled = layer.zoom !== zoom && (now - layer.at > 100 || scale > 1.3 || scale < 0.77);
+  if (layer.zoom === 0 || rescaled || (layer.zoom === zoom && moved)) {
+    layer.canvas.width = Math.ceil(spanX * ratio);
+    layer.canvas.height = Math.ceil(spanY * ratio);
+    Object.assign(layer, { x: camera.x, y: camera.y, zoom, at: now });
+    paint(layer.canvas.getContext("2d"), spanX, spanY);
+  }
+  const stretch = zoom / layer.zoom;
+  const w = (layer.canvas.width / ratio) * stretch;
+  const h = (layer.canvas.height / ratio) * stretch;
+  const left = width / 2 + (layer.x - camera.x) * zoom - w / 2;
+  const top = height / 2 - (layer.y - camera.y) * zoom - h / 2;
+  context.fillStyle = colors.water;
+  context.fillRect(0, 0, width, height);
+  context.drawImage(layer.canvas, left, top, w, h);
+}
+
+function paint(target, spanX, spanY) {
+  target.fillStyle = colors.water;
+  target.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
+  const scale = layer.zoom * ratio;
+  target.setTransform(
+    scale, 0, 0, -scale,
+    (spanX / 2) * ratio - layer.x * scale,
+    (spanY / 2) * ratio + layer.y * scale,
+  );
+  target.fillStyle = colors.ground;
+  target.fill(map.ground, "nonzero");
+  target.fillStyle = colors.building;
+  target.strokeStyle = colors.edge;
+  target.lineWidth = 1 / layer.zoom;
+  const halfX = spanX / 2 / layer.zoom + map.reach;
+  const halfY = spanY / 2 / layer.zoom + map.reach;
+  const draw = (path) => {
+    target.fill(path, "nonzero");
+    if (layer.zoom >= 2) target.stroke(path);
+  };
+  const [west, east] = [layer.x - halfX, layer.x + halfX].map((x) => Math.floor(x / CELL_M));
+  const [south, north] = [layer.y - halfY, layer.y + halfY].map((y) => Math.floor(y / CELL_M));
+  for (let column = west; column <= east; column += 1) {
+    for (let row = south; row <= north; row += 1) {
+      const path = map.cells.get(`${column},${row}`);
+      if (path) draw(path);
+    }
+  }
+}
+
+// ---- Walls, for the guess of the player's own position ----
+
+const NEARBY_M = 60;
+const nearby = { x: Infinity, y: Infinity, segments: [] };
+
+function wallsAround(x, y) {
+  if (Math.hypot(x - nearby.x, y - nearby.y) < NEARBY_M / 2) return nearby.segments;
+  Object.assign(nearby, { x, y, segments: [] });
+  const all = map.segments;
+  for (let i = 0; i < all.length; i += 4) {
+    if (distance(x, y, all[i], all[i + 1], all[i + 2], all[i + 3]).far < NEARBY_M) {
+      nearby.segments.push([all[i], all[i + 1], all[i + 2], all[i + 3]]);
+    }
+  }
+  return nearby.segments;
+}
+
+function distance(x, y, ax, ay, bx, by) {
+  const [dx, dy] = [bx - ax, by - ay];
+  const along = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+  const [px, py] = [ax + along * dx, ay + along * dy];
+  return { far: Math.hypot(x - px, y - py), px, py };
+}
+
+// A short walk that slides along walls, as the server's does.
+function walk(from, dx, dy) {
+  const steps = Math.ceil(Math.hypot(dx, dy) / (RADIUS_M / 2));
+  const walls = wallsAround(from.x, from.y);
+  let { x, y } = from;
+  for (let step = 0; step < steps; step += 1) {
+    x += dx / steps;
+    y += dy / steps;
+    for (const [ax, ay, bx, by] of walls) {
+      if (Math.min(ax, bx) > x + RADIUS_M || Math.max(ax, bx) < x - RADIUS_M) continue;
+      if (Math.min(ay, by) > y + RADIUS_M || Math.max(ay, by) < y - RADIUS_M) continue;
+      const { far, px, py } = distance(x, y, ax, ay, bx, by);
+      if (far < RADIUS_M && far > 0) {
+        x = px + ((x - px) / far) * RADIUS_M;
+        y = py + ((y - py) / far) * RADIUS_M;
+      }
+    }
+  }
+  return { x, y };
+}
+
+// ---- Wishes ----
+
+// Every change of wish with its time, to replay those that a state does not hold yet.
+let wishes = [{ at: 0, east: 0, north: 0 }];
+const held = new Set();
+let touch = { east: 0, north: 0 };
+
+const KEYS = {
+  ArrowUp: [0, 1], KeyW: [0, 1],
+  ArrowDown: [0, -1], KeyS: [0, -1],
+  ArrowLeft: [-1, 0], KeyA: [-1, 0],
+  ArrowRight: [1, 0], KeyD: [1, 0],
+};
+
+function wish() {
+  let east = touch.east;
+  let north = touch.north;
+  for (const code of held) {
+    east += KEYS[code][0];
+    north += KEYS[code][1];
+  }
+  const length = Math.max(1, Math.hypot(east, north));
+  return { east: east / length, north: north / length };
+}
+
+function wished() {
+  const next = wish();
+  const last = wishes[wishes.length - 1];
+  if (next.east === last.east && next.north === last.north) return;
+  wishes.push({ at: performance.now(), ...next });
+  send(next);
+}
+
+function send(value) {
+  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
+}
+
+setInterval(() => {
+  const now = wish();
+  if (now.east !== 0 || now.north !== 0) send(now);
+}, REPEAT_WISH_MS);
+
+function release() {
+  held.clear();
+  lift();
+  wished();
+}
+
+// `code` names a key by its place on the keyboard: WASD there is ZQSD on a French one.
+addEventListener("keydown", (event) => {
+  if (!(event.code in KEYS) || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  held.add(event.code);
+  hint.hidden = true;
+  wished();
+});
+take.addEventListener("click", () => {
+  send({ take_back: true });
+  take.blur();
+});
+
+addEventListener("keyup", (event) => {
+  if (held.delete(event.code)) wished();
+});
+addEventListener("blur", release);
+addEventListener("pagehide", release);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) release();
+});
+
+// ---- Touch and zoom ----
+
+const STICK_M = 46;
+const fingers = new Map();
+let stickFinger = null;
+let pinch = 0;
+
+function setZoom(value) {
+  zoom = Math.max(0.5, Math.min(48, value));
+}
+
+addEventListener("wheel", (event) => {
+  event.preventDefault();
+  const pixels = event.deltaMode === 1 ? event.deltaY * 30 : event.deltaY;
+  setZoom(zoom * Math.exp(-pixels * (event.ctrlKey ? 0.01 : 0.0015)));
+}, { passive: false });
+
+function lift() {
+  stickFinger = null;
+  touch = { east: 0, north: 0 };
+  stick.classList.remove("held");
+  stick.style.left = "";
+  stick.style.top = "";
+  stick.style.bottom = "";
+  knob.style.translate = "";
+}
+
+function spread() {
+  const [a, b] = [...fingers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "mouse") return;
+  canvas.setPointerCapture(event.pointerId);
+  fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (fingers.size === 1) {
+    // The stick comes under the finger, wherever it lands.
+    stickFinger = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    stick.classList.add("held");
+    stick.style.left = `${event.clientX - 60}px`;
+    stick.style.top = `${event.clientY - 60}px`;
+    stick.style.bottom = "auto";
+  } else if (fingers.size === 2) {
+    // A second finger far from the first one zooms. The player stops.
+    lift();
+    wished();
+    pinch = spread();
+  }
+});
+
+canvas.addEventListener("pointermove", (event) => {
+  const finger = fingers.get(event.pointerId);
+  if (!finger) return;
+  finger.x = event.clientX;
+  finger.y = event.clientY;
+  if (fingers.size === 2) {
+    const now = spread();
+    if (pinch > 0) setZoom(zoom * (now / pinch));
+    pinch = now;
+  } else if (stickFinger && stickFinger.id === event.pointerId) {
+    let dx = event.clientX - stickFinger.x;
+    let dy = event.clientY - stickFinger.y;
+    const far = Math.hypot(dx, dy);
+    if (far > STICK_M) {
+      dx *= STICK_M / far;
+      dy *= STICK_M / far;
+    }
+    knob.style.translate = `${dx}px ${dy}px`;
+    // A small dead zone, so that a resting finger does not walk.
+    touch = far < 8 ? { east: 0, north: 0 } : { east: dx / STICK_M, north: -dy / STICK_M };
+    wished();
+  }
+});
+
+for (const end of ["pointerup", "pointercancel"]) {
+  canvas.addEventListener(end, (event) => {
+    fingers.delete(event.pointerId);
+    pinch = 0;
+    if (stickFinger && stickFinger.id === event.pointerId) {
+      lift();
+      wished();
+    }
+  });
+}
+
+// ---- States ----
+
+let socket = null;
+let state = null; // the last message, with the time it came
+let everConnected = false;
+let speed = 4; // meters per second: what a zone server gives a walker, then the fastest velocity seen
+let clock = null; // server milliseconds less page milliseconds
+const others = new Map();
+const newStates = []; // when each newer tick came, over the last second
+const own = { offsetX: 0, offsetY: 0, x: 0, y: 0, heading: Math.PI / 2, seen: false };
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onmessage = (event) => hear(JSON.parse(event.data));
+  socket.onopen = () => send(wish());
+  socket.onclose = () => {
+    state = null;
+    others.clear();
+    clock = null;
+    setTimeout(connect, RETRY_MS);
+  };
+}
+
+// Where the state puts the player, moved by what was wished after what the state holds.
+function guess(now) {
+  if (!state || !state.own) return null;
+  const [x, y] = state.own;
+  let at = { x, y };
+  if (state.age === null || state.silent > MOST_AHEAD_MS) return at;
+  let from = Math.max(state.came - state.age, now - MOST_AHEAD_MS);
+  for (let i = 0; i < wishes.length; i += 1) {
+    const end = i + 1 < wishes.length ? wishes[i + 1].at : now;
+    if (end <= from) continue;
+    const seconds = (Math.min(end, now) - from) / 1000;
+    const { east, north } = wishes[i];
+    if (seconds > 0 && (east !== 0 || north !== 0)) {
+      at = walk(at, east * speed * seconds, north * speed * seconds);
+    }
+    from = end;
+  }
+  return at;
+}
+
+function hear(next) {
+  const now = performance.now();
+  next.came = now;
+  if (next.link === "connected") everConnected = true;
+  const newer = !state || next.tick > state.tick;
+  if (newer && next.link === "connected") newStates.push(now);
+  if (newer) {
+    const offset = next.tick * TICK_MS - now;
+    if (clock === null || offset > clock || clock - offset > 1000) clock = offset;
+    else clock += (offset - clock) * 0.05;
+  }
+  const before = guess(now);
+  state = next;
+  if (next.own) speed = Math.max(speed, Math.hypot(next.own[2], next.own[3]));
+  const after = guess(now);
+  if (before && after) {
+    own.offsetX += before.x - after.x;
+    own.offsetY += before.y - after.y;
+    if (Math.hypot(own.offsetX, own.offsetY) > SNAP_M) own.offsetX = own.offsetY = 0;
+  }
+  // Wishes that no guess can need any more.
+  while (wishes.length > 1 && wishes[1].at < now - 2 * MOST_AHEAD_MS) wishes.shift();
+
+  const present = new Set();
+  for (const [id, tick, x, y, east, north, heading] of next.others) {
+    present.add(id);
+    speed = Math.max(speed, Math.hypot(east, north));
+    if (!others.has(id)) others.set(id, []);
+    const samples = others.get(id);
+    const at = tick * TICK_MS;
+    if (samples.length === 0 || samples[samples.length - 1].at < at) {
+      samples.push({ at, x, y, east, north, heading });
+      if (samples.length > 8) samples.shift();
+    }
+  }
+  for (const id of others.keys()) if (!present.has(id)) others.delete(id);
+}
+
+function between(samples, at) {
+  const newest = samples[samples.length - 1];
+  if (at >= newest.at) {
+    const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;
+    return { x: newest.x + newest.east * seconds, y: newest.y + newest.north * seconds, heading: newest.heading };
+  }
+  for (let i = samples.length - 2; i >= 0; i -= 1) {
+    const a = samples[i];
+    if (a.at <= at) {
+      const b = samples[i + 1];
+      const share = (at - a.at) / (b.at - a.at);
+      const turn = Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading));
+      return { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, heading: a.heading + turn * share };
+    }
+  }
+  return samples[0];
+}
+
+// ---- Pictures ----
+
+function marker(x, y, heading, radius, color) {
+  const sx = width / 2 + (x - camera.x) * zoom;
+  const sy = height / 2 - (y - camera.y) * zoom;
+  if (sx < -20 || sy < -20 || sx > width + 20 || sy > height + 20) return;
+  context.save();
+  context.translate(sx, sy);
+  context.rotate(-heading);
+  context.fillStyle = color;
+  context.strokeStyle = colors.ring;
+  context.lineWidth = 1.5;
+  // A drop whose point shows where the player looks.
+  context.beginPath();
+  context.arc(0, 0, radius, 0.7, 2 * Math.PI - 0.7);
+  context.lineTo(radius * 1.85, 0);
+  context.closePath();
+  context.fill();
+  context.stroke();
+  context.restore();
+}
+
+let lastFrame = performance.now();
+let frames = 0;
+let written = 0;
+
+function frame(now) {
+  const elapsed = Math.min(100, Math.max(0, now - lastFrame));
+  lastFrame = now;
+  frames += 1;
+  const time = performance.now();
+
+  const target = guess(time);
+  const fade = Math.exp(-elapsed / FADE_MS);
+  own.offsetX *= fade;
+  own.offsetY *= fade;
+  if (target) {
+    own.x = target.x + own.offsetX;
+    own.y = target.y + own.offsetY;
+    const { east, north } = wishes[wishes.length - 1];
+    own.heading = east !== 0 || north !== 0 ? Math.atan2(north, east) : state.own[4];
+    own.seen = true;
+    camera.x = own.x;
+    camera.y = own.y;
+  }
+
+  drawLayer(time);
+  const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
+  if (clock !== null) {
+    const at = time + clock - BEHIND_MS;
+    for (const samples of others.values()) {
+      const { x, y, heading } = between(samples, at);
+      marker(x, y, heading, small, colors.other);
+    }
+  }
+  if (own.seen && state && state.own) {
+    context.beginPath();
+    context.arc(width / 2, height / 2, small + 9, 0, 2 * Math.PI);
+    context.fillStyle = colors.own;
+    context.globalAlpha = 0.18;
+    context.fill();
+    context.globalAlpha = 1;
+    marker(own.x, own.y, own.heading, small + 2, colors.own);
+  }
+  if (time - written > 250) {
+    written = time;
+    write(time);
+  }
+  requestAnimationFrame(frame);
+}
+
+function write(now) {
+  while (newStates.length > 0 && now - newStates[0] > 1000) newStates.shift();
+  const connected = state !== null && state.link === "connected";
+  light.classList.toggle("on", connected && state.silent < 1000);
+  if (connected) {
+    const seen = state.others.length;
+    const parts = ["Connecté"];
+    if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
+    parts.push(`${seen} ${seen > 1 ? "joueurs" : "joueur"} en vue`, `${newStates.length} états/s`);
+    line.textContent = parts.join(" · ");
+  } else {
+    line.textContent = "Déconnecté";
+  }
+  let trouble = "";
+  if (state === null) {
+    trouble = everConnected ? "Le programme ne répond plus. Nouvel essai…" : "";
+  } else if (state.link === "replaced") {
+    trouble = "Un autre appareil a pris ce personnage.";
+  } else if (state.link === "version") {
+    trouble = "Le serveur a une autre version. Relancez tout.";
+  } else if (state.link === "full") {
+    trouble = "Le serveur est plein. Nouvel essai…";
+  } else if (state.link === "connecting") {
+    trouble = everConnected ? "Connexion perdue. Nouvel essai…" : "Connexion au serveur…";
+  } else if (state.silent >= 1000) {
+    trouble = "Le monde ne répond pas. Patientez…";
+  }
+  message.textContent = trouble;
+  notice.hidden = trouble === "";
+  take.hidden = !(state && state.link === "replaced");
+}
+
+function fit() {
+  ratio = devicePixelRatio || 1;
+  width = innerWidth;
+  height = innerHeight;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  layer.zoom = 0;
+}
+
+function theme() {
+  const style = getComputedStyle(document.documentElement);
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "ring"]) {
+    colors[name] = style.getPropertyValue(`--${name}`).trim();
+  }
+  layer.zoom = 0;
+}
+
+addEventListener("resize", fit);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", theme);
+
+// For the tools that drive the page.
+window.probe = () => ({
+  own: own.seen ? { x: own.x, y: own.y } : null,
+  server: state && state.own ? { x: state.own[0], y: state.own[1] } : null,
+  others: others.size,
+  frames,
+  zoom,
+  speed,
+});
+
+theme();
+fit();
+loadMap().catch(() => {
+  message.textContent = "La carte ne se charge pas. Rechargez la page.";
+  notice.hidden = false;
+});
+connect();
+requestAnimationFrame(frame);

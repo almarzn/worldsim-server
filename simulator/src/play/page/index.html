@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Montpellier</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="view" aria-label="Carte vue du dessus"></canvas>
+<div id="status" class="card" role="status"><span id="light"></span><span id="line">Connexion…</span></div>
+<div id="notice" class="card" role="alert" hidden><span id="message"></span><button id="take" type="button" hidden>Reprendre</button></div>
+<div id="hint" class="card">Flèches ou ZQSD pour marcher · molette pour zoomer</div>
+<div id="stick" aria-hidden="true"><div id="knob"></div></div>
+<div id="credit">© OpenStreetMap contributors</div>
+<script src="/app.js"></script>
+</body>
+</html>

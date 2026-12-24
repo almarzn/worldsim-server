@@ -1,7 +1,7 @@
 //! Many players in one process.
 //!
 //! ```text
-//! bots [--gateway 127.0.0.1:7000]... [--count 50] [--seconds 0] [--seed 1] [--radius 80]
+//! bots [--gateway 127.0.0.1:7400]... [--count 50] [--seconds 0] [--seed 1] [--radius 80]
 //!      [--first-entity 1000] [--per-second 500] [--threads 2] [--every 5]
 //! ```
 //!
@@ -65,7 +65,7 @@ fn options(mut arguments: impl Iterator<Item = String>) -> Result<Options, Box<d
         }
     }
     if options.settings.gateways.is_empty() {
-        options.settings.gateways.push(address("127.0.0.1:7000")?);
+        options.settings.gateways.push(address("127.0.0.1:7400")?);
     }
     Ok(options)
 }
