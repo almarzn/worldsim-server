@@ -42,6 +42,11 @@ check() {
   if [ -z "$expected" ]; then
     grep -q 'No error has been found' "$run/log" && verdict=ok || verdict=FAILED
     detail=$(grep -Eo '[0-9,]+ distinct states found' "$run/log" | tail -1 || true)
+    # A test of the code compares its own count with this line.
+    count=$(sed -n '1s/^\\\* situations: //p' "$cfg")
+    if [ -n "$count" ] && [ "$detail" != "$count distinct states found" ]; then
+      verdict=FAILED; detail="$detail, but the first line of $variant.cfg says $count"
+    fi
   else
     grep -Eq "Invariant $expected is violated|Temporal properties were violated" "$run/log" && verdict=ok || verdict=FAILED
     detail="breaks $expected in $(grep -c '^State [0-9]*:' "$run/log" || true) states, as it should"

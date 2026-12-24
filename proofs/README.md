@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about a minute and a half. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes between two and three minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Designs, with TLA+
 
@@ -17,6 +17,8 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about a mi
 | `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, none is skipped, and its AI goes on like that of a twin who never moved and paused for as long. What it does to others counts once, until a crash | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | `hit/` | A shot never counts twice, even when messages are lost or repeated, when the target changes zone or when its server crashes. Until a crash, a shot always counts | 2 shots, 2 moves, 1 crash |
 | `state-tree/` | States sit inside each other. Scores never undo a transition while it is protected, and a state that still runs does not start over. A result counts at the next step, unless an event leads elsewhere. The best state wins at once, unless a transition leads elsewhere | Every situation of a tree with two groups, one inside the other |
+| `hit/` | A shot never counts twice, even when messages are lost or repeated, when the target changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good | 2 shots, 1 move, 1 crash on each side, 1 removal |
+| `state-tree/` | A transition leads where it says, and scores never undo it while it is protected. A state that still runs does not start over. A result counts at the next step, unless an event leads elsewhere. A better state wins at once. The character always does something if anything is open, and settles while nothing changes around it | A tree with two groups that take the best score, one inside the other. 11 sets of closed states, one event at a time, up to three conditions |
 | `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, and none is skipped. Its AI goes on like that of a twin who only paused since the save. When the AI has changed, both start again from the top, which counts as a new start | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
@@ -59,13 +61,19 @@ Each variant removes one precaution:
 | `broken-from-the-root` | A finished state is replaced under its parent | The end of a state inside a group undoes the transition to that group |
 | `broken-running-restarted` | The same precaution | A group that still runs starts over |
 | `broken-inner-first` | A better state above comes before the finished one | A group whose child finishes at every tick is never left |
-| `broken-group-restarts` | A group with nothing open inside goes on | It starts over at every tick |
+| `broken-event-ignored`, `broken-result-not-followed` | An event, or the end of a state, leads where its transition says | The character goes elsewhere |
+| `broken-empty-group` | A group with nothing open inside is closed | The character does nothing beside a state that is open |
+| `broken-flicker` | The condition nearest to the root wins as long as it holds | Two conditions pull the character back and forth at every tick |
+| `broken-condition-unprotected` | Scores leave alone the state that a condition names | The character leaves it, then comes back |
 | `broken-start-again-on-others` | A new server resumes the active task | Another entity receives an action twice |
 | `broken-send-once` | A hit is sent again until the acknowledgment | A lost message loses the shot |
 | `broken-frozen-answers` | A zone does not answer a hit on a frozen target | The hit counts on the copy that is thrown away |
 | `broken-no-list` | A target remembers the shots it took | A repeated message counts twice |
 | `broken-list-left-behind` | The list goes with the target in the handover | A shot counts once in each zone |
 | `broken-list-not-saved` | The list is in the record of the target | After a crash, a repeated message counts twice |
+| `broken-forgets-too-early` | The target refuses a number older than its list | A late copy of a forgotten shot counts again |
+| `broken-same-numbers` | A zone that restarts takes new numbers | A new shot is taken for an old one, and is lost |
+| `broken-nobody-answers` | Any zone answers for a removed entity | The shooter’s zone sends the hit for ever |
 | `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
 | `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
 | `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
@@ -93,10 +101,14 @@ The handover model takes two things for granted, and the code must provide them:
 
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
-- After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for a hit that was acknowledged after the last save.
+- After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
-A target keeps the identifier of a shot for as long as it can be sent again: the `hit` model never forgets one, and the code must choose that time.
+The `hit` model takes for granted that a removed entity leaves a marker that every zone can read. A target that comes back from a crash only after a long time is not lost, but the shooter’s zone sends until then.
+
+All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet.
+
+The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. Neither covers two states whose conditions lead to each other, nor a group that takes the first open state. Tests cover the latter.
 
 Two larger runs of `ai-save` also pass, and are not part of the check: 2 moves and 2 crashes in about three minutes (11.6 million states), and a change of AI with 4 ticks in 40 seconds. Change the `.cfg` files to repeat them.
 
@@ -108,7 +120,8 @@ To see a failure step by step, or a chart of the states, use `/pstack:statechart
 
 These tests play the models on the real code:
 
-- `core/tests/ai/choices.rs` plays `state-tree` with the same tree, inputs and promises. It must reach as many situations as the model.
+- `core/tests/ai/choices.rs` plays `state-tree` with the same tree and inputs. It works out what each step must do by itself, and must reach as many situations as the first line of `design.cfg` says. It leaves out the conditions that lead somewhere.
+- `core/tests/ai/settles.rs` covers those, on 20,000 random trees up to 8 levels deep.
 - `core/tests/ai/exhaustive.rs` plays `ai-save` in every sequence of 4 ticks, with a save, a move, a crash or nothing before each one. The AI is a flat tree of two states, or a list of tasks.
 - `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI.
 - `core/tests/ai/memory.rs` learns a fixed set of traces in every order.

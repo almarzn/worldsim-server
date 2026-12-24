@@ -14,18 +14,24 @@
 (* switches are all TRUE in the design.                                     *)
 (*                                                                         *)
 (* The design keeps its own list of the states to protect from scores,      *)
-(* `held`. A witness, `chosen`, notes what transitions really chose. The    *)
-(* promises only trust the witness.                                         *)
+(* `held`. A witness, `chosen`, works out what transitions chose from the   *)
+(* inputs alone. The promises have their own definitions, further down, and *)
+(* never use those of the design. From the design they only read what a     *)
+(* universe can see: the new path, and the first state that ended.          *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
+    FollowEvents,    \* an event leads where it says
+    FollowResults,   \* a finished state leads where its transition says
     ReplaceFinished, \* a finished state is replaced even when it has no transition
-    ChooseBelow,     \* a finished state is replaced under its parent. FALSE: from the root
+    ChooseBelow,     \* ... under its parent. FALSE: from the root
     LookAbove,       \* ... unless a state above it is beaten, which comes first
     HoldTransitions, \* scores leave a state alone when a transition chose it
     RecordHold,      \* the design notes which states a transition chose
     ReleaseEmpty,    \* a group without a task is only protected until what is inside it finishes
-    KeepGroup        \* a group with nothing open inside looks again, and does not start over
+    CloseEmpty,      \* a group with nothing open inside is closed
+    RulesFromRoot,   \* the condition nearest to the root wins as long as it holds
+    RulesHold        \* a condition that names an active state protects it while it holds
 
 VARIABLES
     path,            \* the active states below the root, from the top down
@@ -41,13 +47,13 @@ PathTo == [a |-> <<"a">>, g |-> <<"g">>, b |-> <<"g", "b">>, h |-> <<"g", "h">>,
            c |-> <<"g", "h", "c">>, d |-> <<"g", "h", "d">>]
 States == DOMAIN PathTo
 Groups == {"g", "h"}
-Depths == 1..3
 None   == "none"
 
 Kids(group) == CASE group = "root" -> {"a", "g"} [] group = "g" -> {"b", "h"}
                  [] group = "h" -> {"c", "d"} [] OTHER -> {}
 
-Promises == {"TransitionKept", "RunningKept", "ResultsCount", "BetterWins"}
+Promises == {"TransitionFollowed", "TransitionKept", "RunningKept", "ResultsCount",
+             "BetterWins", "NeverEmpty"}
 
 TypeOK ==
     /\ path \in {PathTo[s] : s \in States} \cup {<<>>}
@@ -60,28 +66,32 @@ Init ==
     /\ path = <<>> /\ finished = {} /\ held = {} /\ chosen = {} /\ broken = {}
     /\ empty \in SUBSET Groups
 
------------------------------------------------------------------------------
 \* What one step is given. `best` is the best state of each group, by more than
 \* the bonus of the active one. `shut` holds the closed states. `after` is where
 \* the transition of the finished state leads.
 Bests == [root : Kids("root"), g : Kids("g"), h : Kids("h")]
-\* A closed state is never the best, unless its whole group is closed.
-Fits(best, shut) == \A p \in DOMAIN best :
-    IF Kids(p) \subseteq shut THEN best[p] = CHOOSE s \in Kids(p) : TRUE ELSE best[p] \notin shut
-Shuts == {{}} \cup {{s} : s \in States} \cup {{"c", "d"}, {"b", "h"}, {"a", "g"}}
+Shuts == {{}} \cup {{s} : s \in States} \cup {{"c", "d"}, {"b", "h"}, {"a", "g"}, {"b", "c", "d"}}
 
-End(p)     == IF p = <<>> THEN "root" ELSE p[Len(p)]
+End(p)      == IF p = <<>> THEN "root" ELSE p[Len(p)]
 Above(p, d) == IF d = 1 THEN "root" ELSE p[d - 1]
-Top(p, d)  == SubSeq(p, 1, d)
-Least(s)   == CHOOSE x \in s : \A y \in s : x <= y
+Top(p, d)   == SubSeq(p, 1, d)
+Least(s)    == CHOOSE x \in s : \A y \in s : x <= y
+Active(p, target) == Len(PathTo[target]) <= Len(p) /\ p[Len(PathTo[target])] = target
 
 \* The first depth where two paths differ. Past both of them, when they do not.
 Never      == 9
 Fork(p, q) == IF p = q THEN Never
               ELSE Least({d \in 1..4 : d > Len(p) \/ d > Len(q) \/ (d <= Len(p) /\ d <= Len(q) /\ p[d] # q[d])})
 
+-----------------------------------------------------------------------------
+\* The design
+
+RECURSIVE Open(_, _)
+Open(s, shut) ==
+    s \notin shut /\ (s \in Groups /\ CloseEmpty => \E k \in Kids(s) : Open(k, shut))
+
 Pick(group, best, shut) ==
-    LET open == Kids(group) \ shut
+    LET open == {s \in Kids(group) : Open(s, shut)}
     IN IF open = {} THEN None ELSE IF best[group] \in open THEN best[group] ELSE CHOOSE s \in open : TRUE
 
 RECURSIVE Descend(_, _, _)
@@ -89,123 +99,188 @@ Descend(p, best, shut) ==
     IF End(p) \notin Groups \cup {"root"} \/ Pick(End(p), best, shut) = None THEN p
     ELSE Descend(Append(p, Pick(End(p), best, shut)), best, shut)
 
-Opens(target, shut)  == \A d \in DOMAIN PathTo[target] : PathTo[target][d] \notin shut
-Active(target)       == Len(PathTo[target]) <= Len(path) /\ path[Len(PathTo[target])] = target
-
-\* A group with nothing open inside fails.
-Childless(p) == End(p) \in Groups
+Opens(target, shut) == \A d \in DOMAIN PathTo[target] : Open(PathTo[target][d], shut)
 
 \* The groups without a task around a finished state, up to the first one that has a task.
 Released == {d \in DOMAIN path : path[d] \in empty
                 /\ \E f \in finished : f > d /\ \A e \in (d + 1)..(f - 1) : path[e] \in empty}
 
------------------------------------------------------------------------------
-\* The design
+\* A held state is only beaten when it closes.
+Beaten(p, d, holds, best, shut) ==
+    \/ ~Open(p[d], shut)
+    \/ d \notin holds /\ p[d] # Pick(Above(p, d), best, shut)
 
-Beaten(d, holds, best, shut) ==
-    \/ path[d] \in shut
-    \/ d \notin holds /\ path[d] # Pick(Above(path, d), best, shut)
-
-\* A step that a transition causes protects the states it enters, and the one it names.
-Jump(target, limit, best, shut) ==
+\* `from` is the first depth that ends or starts over. A step that a transition causes
+\* protects the states it enters, and the one it names.
+Jump(p, target, limit, best, shut) ==
     LET to   == Descend(PathTo[target], best, shut)
-        fork == Fork(path, to)
+        fork == Fork(p, to)
         from == IF fork < limit THEN fork ELSE limit
-    IN [to |-> to, from |-> from, cause |-> "transition",
-        new |-> (from..Len(PathTo[target])) \cup {Len(PathTo[target])}]
+    IN [to |-> to, from |-> from, new |-> (from..Len(PathTo[target])) \cup {Len(PathTo[target])}]
 
-Choice(to, from) == [to |-> to, from |-> from, cause |-> "scores", new |-> {}]
+Choice(to, from) == [to |-> to, from |-> from, new |-> {}]
 
-\* The finished state nearest to the root is replaced: by its transition, or by scores. A
-\* group that only fails because nothing opens inside goes on when its replacement is itself.
-Result(after, best, shut) ==
-    LET first == Least(finished)
-        goes  == KeepGroup /\ Childless(path) /\ first = Len(path)
+\* The finished state nearest to the root is replaced: by its transition, or by scores.
+Result(p, ends, after, best, shut) ==
+    LET first == Least(ends)
         base  == IF ChooseBelow THEN first ELSE 1
-        again == Descend(Top(path, base - 1), best, shut)
-    IN IF after # None /\ Opens(after, shut)
-       THEN Jump(after, IF goes THEN Never ELSE first, best, shut)
-       ELSE IF ~ReplaceFinished THEN Choice(path, Never)
-       ELSE Choice(again, IF goes THEN Fork(path, again) ELSE base)
+    IN IF after # None /\ Opens(after, shut) /\ FollowResults THEN Jump(p, after, first, best, shut)
+       ELSE IF ReplaceFinished THEN Choice(Descend(Top(p, base - 1), best, shut), base)
+       ELSE Choice(p, Never)
 
-Decide(holds, event, after, best, shut) ==
-    IF event # None /\ Opens(event, shut) /\ ~Active(event) THEN Jump(event, Never, best, shut)
-    ELSE LET result == IF path = <<>> THEN Choice(Descend(<<>>, best, shut), 1)
-                       ELSE IF finished = {} THEN Choice(path, Never)
-                       ELSE Result(after, best, shut)
-             beaten == IF LookAbove \/ finished = {}
-                       THEN {d \in DOMAIN path : d < result.from /\ Beaten(d, holds, best, shut)} ELSE {}
+\* `leads` is where an event or a condition leads, or None.
+Decide(p, ends, holds, leads, after, best, shut) ==
+    IF leads # None THEN Jump(p, leads, Never, best, shut)
+    ELSE LET result == IF ends # {} THEN Result(p, ends, after, best, shut)
+                       ELSE Choice(Descend(p, best, shut), Never)
+             beaten == IF LookAbove \/ ends = {}
+                       THEN {d \in DOMAIN p : d < result.from /\ Beaten(p, d, holds, best, shut)} ELSE {}
          IN IF beaten = {} THEN result
-            ELSE Choice(Descend(Top(path, Least(beaten) - 1), best, shut), Least(beaten))
+            ELSE Choice(Descend(Top(p, Least(beaten) - 1), best, shut), Least(beaten))
+
+\* Where the conditions lead, when they hold: `r1` then `r2` are on the root, `r3` is on "g".
+\* The one nearest to the root wins. Once its target is active, the others can only lead
+\* inside that target. Those that come before it and name active states protect
+\* them, and the groups around them, for this step.
+Rule(p, r1, r2, r3, shut) ==
+    LET rules     == <<r1, r2, IF Active(p, "g") THEN r3 ELSE None>>
+        on(i)     == rules[i] # None /\ Active(p, rules[i])
+        inside(i) == \A j \in 1..(i - 1) :
+                        RulesFromRoot /\ on(j) => Active(PathTo[rules[i]], rules[j])
+        fires     == {i \in 1..3 : rules[i] # None /\ Opens(rules[i], shut) /\ ~on(i) /\ inside(i)}
+    IN [leads |-> IF fires = {} THEN None ELSE rules[Least(fires)],
+        holds |-> IF RulesHold
+                  THEN UNION {DOMAIN PathTo[rules[j]] : j \in {j \in 1..3 : on(j) /\ inside(j)}}
+                  ELSE {}]
 
 -----------------------------------------------------------------------------
-\* The promises, for one step. `safe` is what the witness protects at this step.
+\* The promises, in their own words
 
-\* Scores never replace a state that a transition chose, unless it is closed.
-KeepsTransition(step, safe, shut) ==
-    step.cause = "scores" /\ step.from \in safe => path[step.from] \in shut
+CanOpen(s, shut) ==
+    /\ s \notin shut
+    /\ s = "h" => ~({"c", "d"} \subseteq shut)
+    /\ s = "g" => "b" \notin shut \/ ("h" \notin shut /\ ~({"c", "d"} \subseteq shut))
 
-\* A state that still runs does not start over.
-KeepsRunning(step) ==
-    LET ended == IF Childless(path) THEN finished \ {Len(path)} ELSE finished
-    IN step.from \in DOMAIN path \ ended /\ step.from \in DOMAIN step.to
-          => step.to[step.from] # path[step.from]
+Reachable(target, shut) == \A d \in DOMAIN PathTo[target] : CanOpen(PathTo[target][d], shut)
 
-\* A result counts at once, unless an event leads elsewhere. A group with nothing open
-\* inside takes the first state that opens.
-UsesResults(step, jumps, best, shut) ==
-    ~jumps /\ finished # {} =>
-        IF Childless(path) /\ Least(finished) = Len(path)
-        THEN step.to = path => Pick(End(path), best, shut) = None
-        ELSE step.from <= Least(finished)
+BestOpen(group, best, shut) ==
+    IF \E s \in Kids(group) : CanOpen(s, shut)
+    THEN CHOOSE s \in Kids(group) : CanOpen(s, shut) /\
+            (s = best[group] \/ ~CanOpen(best[group], shut))
+    ELSE None
 
-\* The first state from the root that is closed, or beaten and not protected, is replaced at
-\* once by the best one, unless a transition leads elsewhere.
-TakesBetter(step, jumps, safe, best, shut) ==
-    LET lost == {d \in DOMAIN path : Beaten(d, safe, best, shut)}
-    IN ~jumps /\ lost # {} =>
-          \/ step.cause = "transition" /\ step.from <= Least(lost)
-          \/ step.cause = "scores" /\ step.from < Least(lost) /\ step.from \in finished
-          \/ step.cause = "scores" /\ step.from = Least(lost)
-                /\ LET best1 == Pick(Above(path, Least(lost)), best, shut)
-                   IN IF best1 = None THEN Len(step.to) < Least(lost)
-                      ELSE step.from \in DOMAIN step.to /\ step.to[step.from] = best1
+\* The path to a state, with the best states below it.
+Whole(target, best, shut) ==
+    LET h == <<"g", "h", BestOpen("h", best, shut)>>
+    IN CASE target = "h" -> h
+         [] target = "g" -> IF BestOpen("g", best, shut) = "h" THEN h ELSE <<"g", "b">>
+         [] OTHER -> PathTo[target]
+
+\* A closed state is never the best, unless its whole group is closed. Other inputs repeat these.
+Fits(best, shut) == \A p \in DOMAIN best :
+    IF \E s \in Kids(p) : CanOpen(s, shut) THEN CanOpen(best[p], shut)
+    ELSE best[p] = CHOOSE s \in Kids(p) : TRUE
+
+\* A protection ends when the state finishes. A group without a task never does: its protection
+\* ends when something inside it finishes, with only groups like it in between.
+StillChosen(d) ==
+    /\ d \in chosen /\ d \notin finished
+    /\ path[d] \in empty => ~\E f \in finished : f > d /\ ({path[e] : e \in d..(f - 1)} \subseteq empty)
+
+Checks(event, after, best, shut, to, from) ==
+    LET named  == event # None /\ Reachable(event, shut) /\ Active(path, event)
+        jumps  == event # None /\ Reachable(event, shut) /\ ~Active(path, event)
+        safe   == {d \in DOMAIN path : StillChosen(d)
+                        \/ (named /\ d = Len(PathTo[event]) /\ d \notin finished)}
+        lost   == {d \in DOMAIN path : \/ ~CanOpen(path[d], shut)
+                                       \/ d \notin safe /\ path[d] # BestOpen(Above(path, d), best, shut)}
+        first  == IF finished = {} THEN Never ELSE Least(finished)
+        \* The result has a transition, which leaves the states above `limit` alone.
+        leads  == ~jumps /\ finished # {} /\ after # None /\ Reachable(after, shut)
+        fork   == Fork(path, Whole(after, best, shut))
+        limit  == IF fork < first THEN fork ELSE first
+        \* A better state above comes before it.
+        moves  == jumps \/ (leads /\ \A d \in lost : d >= limit)
+        target == IF jumps THEN event ELSE after
+        scores == ~moves
+    IN [ chosen |-> {d \in safe : d < from} \cup
+                    (IF moves THEN {d \in DOMAIN PathTo[target] : d >= from \/ PathTo[target][d] = target}
+                     ELSE {}),
+         broken |->
+            \* A transition leads where it says, and to the best states below.
+            (IF moves => to = Whole(target, best, shut) THEN {} ELSE {"TransitionFollowed"}) \cup
+            \* Scores never end a state that a transition chose, unless it is closed.
+            (IF scores /\ from \in safe => ~CanOpen(path[from], shut) THEN {} ELSE {"TransitionKept"}) \cup
+            \* A state that still runs does not start over.
+            (IF from \in DOMAIN path \ finished /\ from \in DOMAIN to => to[from] # path[from]
+             THEN {} ELSE {"RunningKept"}) \cup
+            \* A finished state ends at once, unless an event leads elsewhere.
+            (IF ~jumps /\ finished # {} => from <= first THEN {} ELSE {"ResultsCount"}) \cup
+            \* The first state from the root that is closed, or beaten and not protected, is
+            \* replaced at once by the best one, unless one above it finished.
+            (IF scores /\ lost # {} /\ ~(from < Least(lost) /\ from \in finished) =>
+                    /\ from = Least(lost)
+                    /\ LET first_best == BestOpen(Above(path, from), best, shut)
+                       IN IF first_best = None THEN Len(to) < from
+                          ELSE from \in DOMAIN to /\ to[from] = first_best
+             THEN {} ELSE {"BetterWins"}) \cup
+            \* The character always does something, unless nothing at all is open.
+            (IF \/ to # <<>> /\ to[Len(to)] \notin Groups
+                \/ to = <<>> /\ BestOpen("root", best, shut) = None
+             THEN {} ELSE {"NeverEmpty"}) ]
 
 Next ==
     \E best \in Bests, shut \in Shuts, event \in States \cup {None} :
     \E after \in IF finished = {} THEN {None} ELSE States \cup {None} :
         /\ Fits(best, shut)
-        /\ (event # None /\ Opens(event, shut) /\ ~Active(event)) => after = None
-        /\ LET stays == event # None /\ Opens(event, shut) /\ Active(event)
-                jumps == event # None /\ Opens(event, shut) /\ ~Active(event)
-                named == IF stays THEN {Len(PathTo[event])} ELSE {}
-                holds == IF HoldTransitions
-                         THEN ((held \ IF ReleaseEmpty THEN Released ELSE {}) \cup named) \ finished
-                         ELSE {}
-                safe  == ((chosen \ Released) \cup named) \ finished
-                step  == Decide(holds, event, after, best, shut)
-                stay  == {d \in finished : d < step.from /\ ~(Childless(path) /\ d = Len(path))}
-                bad   == {p \in Promises :
-                  ~CASE p = "TransitionKept" -> KeepsTransition(step, safe, shut)
-                     [] p = "RunningKept"    -> KeepsRunning(step)
-                     [] p = "ResultsCount"   -> UsesResults(step, jumps, best, shut)
-                     [] p = "BetterWins"     -> TakesBetter(step, jumps, safe, best, shut)}
-            IN
-            /\ path' = step.to
-            /\ held' = IF RecordHold THEN {d \in holds : d < step.from} \cup step.new ELSE {}
-            /\ chosen' = {d \in safe : d < step.from} \cup step.new
-            /\ broken' = bad
-            \* A state that stays active keeps its result. A group without a task has none.
-            /\ \E ends \in SUBSET {d \in DOMAIN step.to : step.to[d] \notin empty} :
-                  /\ stay \subseteq ends
-                  /\ finished' = IF Childless(step.to) THEN ends \cup {Len(step.to)} ELSE ends
-            /\ UNCHANGED empty
+        /\ event # None /\ Reachable(event, shut) /\ ~Active(path, event) => after = None
+        /\ LET goes  == event # None /\ Opens(event, shut)
+               named == IF goes /\ Active(path, event) THEN {Len(PathTo[event])} ELSE {}
+               leads == IF goes /\ ~Active(path, event) /\ FollowEvents THEN event ELSE None
+               holds == IF HoldTransitions
+                        THEN ((held \ IF ReleaseEmpty THEN Released ELSE {}) \cup named) \ finished
+                        ELSE {}
+               step  == Decide(path, finished, holds, leads, after, best, shut)
+               seen  == Checks(event, after, best, shut, step.to, step.from)
+           IN
+           /\ path' = step.to
+           /\ held' = IF RecordHold THEN {d \in holds : d < step.from} \cup step.new ELSE {}
+           /\ chosen' = seen.chosen \cap DOMAIN step.to
+           /\ broken' = seen.broken
+           \* A state that stays active keeps its result. A group without a task has none.
+           /\ \E ends \in SUBSET {d \in DOMAIN step.to : step.to[d] \notin empty} :
+                 /\ {d \in finished : d < step.from} \subseteq ends
+                 /\ finished' = ends
+           /\ UNCHANGED empty
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-TransitionKept == "TransitionKept" \notin broken
-RunningKept    == "RunningKept" \notin broken
-ResultsCount   == "ResultsCount" \notin broken
-BetterWins     == "BetterWins" \notin broken
+TransitionFollowed == "TransitionFollowed" \notin broken
+TransitionKept     == "TransitionKept" \notin broken
+RunningKept        == "RunningKept" \notin broken
+ResultsCount       == "ResultsCount" \notin broken
+BetterWins         == "BetterWins" \notin broken
+NeverEmpty         == "NeverEmpty" \notin broken
+
+\* While nothing changes around the character, it settles: with any two conditions on the root
+\* and one on "g", no state keeps ending and starting. Two groups or states whose conditions lead
+\* to each other are not covered: they do take turns.
+Quiet(now, r1, r2, r3, best, shut) ==
+    LET rule  == Rule(now.path, r1, r2, r3, shut)
+        step  == Decide(now.path, {}, now.held \cup rule.holds, rule.leads, None, best, shut)
+    IN [path |-> step.to, held |-> {d \in now.held : d < step.from} \cup step.new]
+
+\* A state that already is where the conditions lead never ends, so three steps are enough: one
+\* for each condition.
+Settles ==
+    finished = {} /\ empty = {} =>
+        \A best \in Bests, shut \in Shuts :
+            Fits(best, shut) =>
+                \A r1, r2, r3 \in States \cup {None} :
+                    LET one   == Quiet([path |-> path, held |-> held], r1, r2, r3, best, shut)
+                        two   == Quiet(one, r1, r2, r3, best, shut)
+                        three == Quiet(two, r1, r2, r3, best, shut)
+                        four  == Quiet(three, r1, r2, r3, best, shut)
+                    IN four.path = three.path
 =============================================================================
