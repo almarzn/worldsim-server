@@ -46,8 +46,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Last compared |
 |---|---|---|
-| `state-tree` | `step`, `transition`, `choose_again` and `beaten` in `core/src/ai/run.rs`. `core/tests/ai/choices.rs` checks the same promises | @@SHA@@ |
-| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | @@SHA@@ |
+| `state-tree` | `step`, `transition`, `choose_again` and `beaten` in `core/src/ai/run.rs`. `core/tests/ai/choices.rs` checks the same promises | `6628c9e` |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `6628c9e` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `e8f2536` |
 
 No code implements the handover or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
