@@ -72,8 +72,10 @@ pub fn breaks(released: &Schema, current: &Schema) -> Vec<Break> {
         .collect()
 }
 
-/// The fields that would tell a module how the world is split (rule 6), as `package.Message.field`.
+/// The fields that would tell a module how the world is split (rule 6), as `package.Message.field`. A field counts when
+/// its name or its type contains "zone", so a time zone needs another name.
 pub fn zone_fields(schema: &Schema) -> Vec<String> {
+    let names_a_zone = |name: &str| name.to_ascii_lowercase().contains("zone");
     let mut found = Vec::new();
     walk(schema, |path, item| {
         if let Item::Message(message) = item {
@@ -81,7 +83,7 @@ pub fn zone_fields(schema: &Schema) -> Vec<String> {
                 message
                     .field
                     .iter()
-                    .filter(|field| field.name().split('_').any(|word| word.starts_with("zone")))
+                    .filter(|field| names_a_zone(field.name()) || names_a_zone(field.type_name()))
                     .map(|field| format!("{path}.{}", field.name())),
             );
         }

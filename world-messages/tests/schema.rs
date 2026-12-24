@@ -143,16 +143,35 @@ fn only_proto3_is_checked() {
 #[test]
 fn no_message_names_a_zone() {
     assert_eq!(zone_fields(&current()), [""; 0]);
-    for field in ["zone", "zone_id", "from_zone", "zones"] {
-        let leaky = changed(
-            "bytes body = 3;",
-            &format!("bytes body = 3; uint32 {field} = 4;"),
-        );
+    let leaks = |field_type: &str, field: &str| {
+        zone_fields(&changed(
+            "message Outcome {",
+            &format!("message ZoneId {{}} message Outcome {{ {field_type} {field} = 4;"),
+        ))
+    };
+    for field in [
+        "zone",
+        "zone_id",
+        "from_zone",
+        "zones",
+        "zoneId",
+        "fromZone",
+        "subzone",
+        "ZONE",
+    ] {
         assert_eq!(
-            zone_fields(&leaky),
-            [format!("worldsim.world.v1.Event.{field}")]
+            leaks("uint32", field),
+            [format!("worldsim.world.v1.Outcome.{field}")]
         );
     }
+    assert_eq!(
+        leaks("ZoneId", "owner"),
+        ["worldsim.world.v1.Outcome.owner"]
+    );
+    assert_eq!(
+        leaks("map<uint32, ZoneId>", "owners"),
+        ["worldsim.world.v1.Outcome.OwnersEntry.value"]
+    );
 }
 
 #[test]
