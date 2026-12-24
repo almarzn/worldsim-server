@@ -4,6 +4,7 @@
 //! [`FromClient`] and [`ToClient`], a gateway to a zone server with [`ToZone`] and [`FromZone`]. Programs send and
 //! receive through [`Datagrams`], so that tests can run them on a network that goes wrong.
 
+mod client;
 mod codec;
 mod datagrams;
 mod memory;
@@ -16,6 +17,7 @@ mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.network.v1.rs"));
 }
 
+pub use client::{Client, Connection, Sighting, View};
 pub use codec::{DecodeError, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK};
 pub use datagrams::{Datagrams, Udp};
 pub use memory::{Faults, MemoryNetwork, MemorySocket};

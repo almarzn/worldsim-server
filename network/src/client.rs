@@ -1,0 +1,352 @@
+//! The player's side: a state machine without sockets or clock. It is the client of `proofs/gateway`.
+
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+
+use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Wish};
+
+use crate::{Datagrams, FromClient, Refusal, Sequence, Session, ToClient, VERSION, random::Random};
+
+/// Between two inputs.
+const INPUT_EVERY: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
+/// Between two hellos without an answer. Both steps of the handshake have ten tries before [`SILENCE`] ends.
+const HELLO_EVERY: Duration = Duration::from_millis(100);
+/// A client that hears nothing at all for this long takes another gateway.
+const SILENCE: Duration = Duration::from_secs(1);
+/// An entity not heard of for this long leaves the view.
+const FORGET_AFTER: Duration = Duration::from_millis(500);
+/// A state this many ticks behind the newest one is not shown. It bounds what the client remembers.
+const TOO_OLD: u64 = TICKS_PER_SECOND;
+/// The most datagrams that one update reads, so that a flood cannot hold it.
+const MOST_PER_UPDATE: usize = 1024;
+
+/// Where the client stands with a gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Connection {
+    #[default]
+    Connecting,
+    Connected,
+    /// The last answer to a hello. The client keeps trying.
+    Refused(Refusal),
+}
+
+/// An entity as the newest state of it says.
+#[derive(Clone, Copy, Debug)]
+pub struct Sighting {
+    pub state: EntityState,
+    pub tick: Tick,
+    heard: Duration,
+}
+
+/// What the player sees. The state of an entity never goes back in time.
+#[derive(Debug)]
+pub struct View {
+    own: EntityId,
+    connection: Connection,
+    tick: Tick,
+    applied: Option<Sequence>,
+    entities: BTreeMap<EntityId, Sighting>,
+}
+
+impl View {
+    pub fn connection(&self) -> Connection {
+        self.connection
+    }
+
+    /// The newest tick heard of.
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
+
+    /// The newest input of this client that a zone says it has applied.
+    pub fn applied(&self) -> Option<Sequence> {
+        self.applied
+    }
+
+    /// The player's own entity, if a state of it was heard lately.
+    pub fn own(&self) -> Option<&Sighting> {
+        self.entities.get(&self.own)
+    }
+
+    /// The other entities, by their ID.
+    pub fn others(&self) -> impl Iterator<Item = &Sighting> {
+        self.entities
+            .values()
+            .filter(|sighting| sighting.state.id != self.own)
+    }
+}
+
+/// Toward the current gateway.
+#[derive(Debug)]
+enum Link {
+    Greeting {
+        nonce: u64,
+        cookie: Option<u64>,
+        next_hello: Duration,
+    },
+    Connected {
+        session: Session,
+        next_input: Duration,
+    },
+}
+
+#[derive(Debug)]
+pub struct Client {
+    gateways: Vec<SocketAddr>,
+    /// The index of the current one in `gateways`.
+    current: usize,
+    random: Random,
+    link: Link,
+    wish: Wish,
+    /// Of the last input. It goes on from one session to the next.
+    sequence: Sequence,
+    /// When the current gateway was last heard, or taken. `None` before the first update.
+    heard: Option<Duration>,
+    view: View,
+    /// The entities that left the view, with the tick they were last shown at. Kept while an older state of them
+    /// could still be taken for new.
+    left: BTreeMap<EntityId, Tick>,
+}
+
+impl Client {
+    /// Starts with the first of `gateways`. With none, it stays connecting. `seed` sets the nonces.
+    pub fn new(entity: EntityId, gateways: Vec<SocketAddr>, seed: u64) -> Self {
+        let mut random = Random(seed);
+        Self {
+            gateways,
+            current: 0,
+            link: greeting(&mut random, Duration::ZERO),
+            random,
+            wish: Wish::STAY,
+            sequence: Sequence(0),
+            heard: None,
+            view: View {
+                own: entity,
+                connection: Connection::Connecting,
+                tick: Tick(0),
+                applied: None,
+                entities: BTreeMap::new(),
+            },
+            left: BTreeMap::new(),
+        }
+    }
+
+    /// Where the player wants to go from now on.
+    pub fn wish(&mut self, wish: Wish) {
+        self.wish = wish;
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// The gateway in use.
+    pub fn gateway(&self) -> Option<SocketAddr> {
+        self.gateways.get(self.current).copied()
+    }
+
+    /// Call often, with a time that never goes back. It reads what came, says hello, sends input 20 times per second,
+    /// and takes another gateway when it has heard nothing at all for 1 s.
+    pub fn update(&mut self, now: Duration, net: &mut impl Datagrams) {
+        let Some(mut gateway) = self.gateway() else {
+            return;
+        };
+        self.heard.get_or_insert(now);
+        for _ in 0..MOST_PER_UPDATE {
+            let Some((from, bytes)) = net.receive() else {
+                break;
+            };
+            if from == gateway
+                && let Ok(message) = ToClient::decode(&bytes)
+            {
+                self.hear(now, message);
+            }
+        }
+        if self.heard.is_some_and(|heard| now >= heard + SILENCE) {
+            self.current = (self.current + 1) % self.gateways.len();
+            gateway = self.gateways[self.current];
+            self.heard = Some(now);
+            self.greet(now);
+        }
+        self.speak(now, gateway, net);
+        self.expire(now);
+    }
+
+    /// Tells the gateway that the player is leaving. It may not arrive; the gateway then forgets the client by itself.
+    pub fn leave(self, net: &mut impl Datagrams) {
+        if let (Some(gateway), Link::Connected { session, .. }) = (self.gateway(), &self.link) {
+            net.send(gateway, &FromClient::Bye { session: *session }.encode());
+        }
+    }
+
+    fn greet(&mut self, now: Duration) {
+        self.link = greeting(&mut self.random, now);
+        if self.view.connection == Connection::Connected {
+            self.view.connection = Connection::Connecting;
+        }
+    }
+
+    /// A datagram from the current gateway. An answer to anything but the current hello or session changes nothing.
+    fn hear(&mut self, now: Duration, message: ToClient) {
+        match (&mut self.link, message) {
+            (
+                Link::Greeting {
+                    nonce,
+                    cookie,
+                    next_hello,
+                },
+                ToClient::Challenge {
+                    nonce: answered,
+                    cookie: given,
+                },
+            ) if answered == *nonce => {
+                if *cookie != Some(given) {
+                    *cookie = Some(given);
+                    *next_hello = now;
+                }
+            }
+            (
+                Link::Greeting { nonce, .. },
+                ToClient::Welcome {
+                    nonce: answered,
+                    session,
+                },
+            ) if answered == *nonce => {
+                self.link = Link::Connected {
+                    session,
+                    next_input: now,
+                };
+                self.view.connection = Connection::Connected;
+            }
+            (
+                Link::Greeting { nonce, .. },
+                ToClient::Refused {
+                    nonce: answered,
+                    reason,
+                },
+            ) if answered == *nonce => {
+                self.view.connection = Connection::Refused(reason);
+                // Not a sign to stay: another gateway may have room.
+                return;
+            }
+            (
+                Link::Connected { .. },
+                ToClient::State {
+                    tick,
+                    applied,
+                    entities,
+                },
+            ) => self.show(now, tick, applied, entities),
+            (Link::Connected { .. }, ToClient::Alive) => {}
+            (Link::Connected { session, .. }, ToClient::Gone { session: gone })
+                if gone == *session =>
+            {
+                self.greet(now);
+            }
+            (
+                Link::Greeting { .. } | Link::Connected { .. },
+                ToClient::Challenge { .. }
+                | ToClient::Welcome { .. }
+                | ToClient::Refused { .. }
+                | ToClient::State { .. }
+                | ToClient::Alive
+                | ToClient::Gone { .. },
+            ) => return,
+        }
+        self.heard = Some(now);
+    }
+
+    fn speak(&mut self, now: Duration, gateway: SocketAddr, net: &mut impl Datagrams) {
+        match &mut self.link {
+            Link::Greeting {
+                nonce,
+                cookie,
+                next_hello,
+            } => {
+                if now >= *next_hello {
+                    *next_hello = now + HELLO_EVERY;
+                    let hello = FromClient::Hello {
+                        version: VERSION,
+                        nonce: *nonce,
+                        entity: self.view.own,
+                        cookie: *cookie,
+                    };
+                    net.send(gateway, &hello.encode());
+                }
+            }
+            Link::Connected {
+                session,
+                next_input,
+            } => {
+                if now >= *next_input {
+                    // A late update sends one input, not all those it missed.
+                    *next_input += INPUT_EVERY;
+                    if *next_input <= now {
+                        *next_input = now + INPUT_EVERY;
+                    }
+                    self.sequence.0 = self.sequence.0.saturating_add(1);
+                    let input = FromClient::Input {
+                        session: *session,
+                        sequence: self.sequence,
+                        seen: self.view.tick,
+                        wish: self.wish,
+                    };
+                    net.send(gateway, &input.encode());
+                }
+            }
+        }
+    }
+
+    /// Takes the states that are newer than what was shown of each entity.
+    fn show(
+        &mut self,
+        now: Duration,
+        tick: Tick,
+        applied: Option<Sequence>,
+        entities: Vec<EntityState>,
+    ) {
+        let view = &mut self.view;
+        view.tick = view.tick.max(tick);
+        view.applied = view.applied.max(applied);
+        if tick.0 + TOO_OLD <= view.tick.0 {
+            return;
+        }
+        for state in entities {
+            let shown = view
+                .entities
+                .get(&state.id)
+                .map(|sighting| sighting.tick)
+                .or_else(|| self.left.get(&state.id).copied());
+            if shown.is_none_or(|shown| tick > shown) {
+                self.left.remove(&state.id);
+                let sighting = Sighting {
+                    state,
+                    tick,
+                    heard: now,
+                };
+                view.entities.insert(state.id, sighting);
+            }
+        }
+    }
+
+    fn expire(&mut self, now: Duration) {
+        let left = &mut self.left;
+        self.view.entities.retain(|&id, sighting| {
+            let stays = now < sighting.heard + FORGET_AFTER;
+            if !stays {
+                left.insert(id, sighting.tick);
+            }
+            stays
+        });
+        // `show` refuses every state this old, so nothing needs to be remembered about it.
+        let newest = self.view.tick.0;
+        left.retain(|_, tick| tick.0 + TOO_OLD > newest);
+    }
+}
+
+fn greeting(random: &mut Random, now: Duration) -> Link {
+    Link::Greeting {
+        nonce: random.next(),
+        cookie: None,
+        next_hello: now,
+    }
+}
