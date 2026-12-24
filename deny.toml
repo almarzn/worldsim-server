@@ -15,6 +15,8 @@ exceptions = [
   { crate = "foldhash", allow = ["Zlib"] },
   # Recast.
   { crate = "slotmap", allow = ["Zlib"] },
+  # Triangles of the map importer.
+  { crate = "earcut", allow = ["ISC"] },
 ]
 
 [bans]
