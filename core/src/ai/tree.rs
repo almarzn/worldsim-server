@@ -155,7 +155,7 @@ impl Tree {
     }
 
     /// Each child of `group` with its score, without any keep bonus. A child whose conditions
-    /// do not hold scores 0. Empty when `group` is not a group of this tree.
+    /// do not hold scores 0, and so does a group with nothing open inside. Empty when `group` is not a group of this tree.
     pub fn scores(&self, group: StateId, facts: &dyn Facts) -> Vec<(StateId, Score)> {
         let Some(State {
             kind: Kind::Group { children, .. },
@@ -175,9 +175,8 @@ impl Tree {
     }
 
     pub(crate) fn score(&self, state: StateId, facts: &dyn Facts) -> Score {
-        let state = self.get(state);
-        if all_hold(&state.conditions, facts) {
-            state.utility.score(facts)
+        if self.can_enter(state, facts) {
+            self.get(state).utility.score(facts)
         } else {
             Score::ZERO
         }
@@ -249,11 +248,18 @@ impl StateDef {
         self.on(Trigger::Failed, to)
     }
 
+    /// The deepest active state that handles an event decides. If `to` is already active, the event
+    /// only protects it from scores.
     pub fn on_event(self, event: impl Into<String>, to: impl Into<String>) -> Self {
         self.on(Trigger::Event(event.into()), to)
     }
 
-    /// Fires while all the conditions hold, unless `to` is already active.
+    /// While all the conditions hold, leads to `to`, and scores do not take the character out of it.
+    /// The one nearest to the root wins, then the first one written. The others can then only lead
+    /// inside `to`.
+    ///
+    /// Two states that lead to each other this way take turns while both conditions hold. To put one
+    /// before the other, write both on the group around them.
     ///
     /// Like after any transition, scores leave `to` alone until it finishes or closes. If its tasks
     /// never finish, only another transition or its own conditions end it.

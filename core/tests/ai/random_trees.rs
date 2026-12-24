@@ -79,7 +79,8 @@ fn describe(shape: &Shape, state: usize, random: &mut Random, second: bool) -> S
         def = def.on_failed(target(random));
     }
     if random.chance(35) {
-        def = def.on_event("go", target(random));
+        let event = random.pick(&["go", "jump"]);
+        def = def.on_event(event, target(random));
     }
     if random.chance(20) {
         def = def.on_when([condition(random)], target(random));
@@ -194,7 +195,7 @@ fn play(seed: u64, count: &mut Count) {
     let shape = shape(&mut random);
     let mut names = Vocabulary::default();
     let facts = FACTS.map(|f| names.facts.declare(f).unwrap());
-    let go = [names.events.declare("go").unwrap()];
+    let events = ["go", "jump"].map(|event| names.events.declare(event).unwrap());
     names.tasks.declare("new").unwrap();
     for state in 0..shape.children.len() {
         for task in ["one", "two"] {
@@ -244,7 +245,7 @@ fn play(seed: u64, count: &mut Count) {
         let input = Input {
             now: Tick(tick),
             facts: &sheet,
-            events: if random.chance(20) { &go } else { &[] },
+            events: random.pick(&[&events[..], &events[..1], &events[1..], &[], &[], &[]]),
         };
         let answers = random.next();
         for Life { run, active, did } in [&mut life, &mut twin] {

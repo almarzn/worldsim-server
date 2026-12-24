@@ -14,12 +14,12 @@ use worldsim_core::ai::{
 
 type Name = &'static str;
 
-/// The number of situations that TLC finds for `design.cfg`.
-const SITUATIONS_OF_THE_MODEL: usize = 388;
+/// Its first line says how many situations the model reaches. `proofs/check.sh` checks it.
+const DESIGN: &str = include_str!("../../../proofs/state-tree/design.cfg");
 
 const STATES: [Name; 6] = ["a", "g", "b", "h", "c", "d"];
 const GROUPS: [(Name, [Name; 2]); 3] = [("root", ["a", "g"]), ("g", ["b", "h"]), ("h", ["c", "d"])];
-const SHUT: [&[Name]; 10] = [
+const SHUT: [&[Name]; 11] = [
     &[],
     &["a"],
     &["g"],
@@ -30,6 +30,7 @@ const SHUT: [&[Name]; 10] = [
     &["c", "d"],
     &["b", "h"],
     &["a", "g"],
+    &["b", "c", "d"],
 ];
 
 fn children(group: Name) -> Option<[Name; 2]> {
@@ -91,15 +92,6 @@ impl Situation {
         self.path.iter().position(|&s| s == state).map(|d| d + 1)
     }
 
-    fn end(&self) -> Name {
-        self.path.last().copied().unwrap_or("root")
-    }
-
-    /// Ends on a group with nothing open inside, which counts as failed.
-    fn childless(&self) -> bool {
-        !self.path.is_empty() && children(self.end()).is_some()
-    }
-
     fn above(&self, depth: usize) -> Name {
         if depth == 1 {
             "root"
@@ -132,15 +124,22 @@ struct Inputs {
 }
 
 impl Inputs {
+    /// A group with nothing open inside is closed.
+    fn open(&self, state: Name) -> bool {
+        let inside = children(state).is_none_or(|inside| inside.iter().any(|s| self.open(s)));
+        inside && !self.shut.contains(&state)
+    }
+
     fn pick(&self, group: Name) -> Option<Name> {
         let index = GROUPS.iter().position(|(name, _)| *name == group)?;
-        let open = |state: &Name| !self.shut.contains(state);
         let [one, other] = GROUPS[index].1;
-        [self.best[index], one, other].into_iter().find(open)
+        [self.best[index], one, other]
+            .into_iter()
+            .find(|state| self.open(state))
     }
 
     fn opens(&self, target: Name) -> bool {
-        path_to(target).iter().all(|s| !self.shut.contains(s))
+        path_to(target).iter().all(|state| self.open(state))
     }
 }
 
@@ -261,8 +260,7 @@ impl World {
         let tree = &self.trees[&inputs.after];
         let mut run = tree.restore(saved).unwrap();
         let events: Vec<_> = inputs.event.iter().map(|e| self.events[e]).collect();
-        let end = before.childless().then_some(before.path.len());
-        let finished = before.finished.iter().filter(|&&d| Some(d) != end);
+        let finished = before.finished.iter();
         let mut universe = Universe {
             names: &self.names,
             ends,
@@ -331,19 +329,17 @@ fn check(
     let safe: BTreeSet<_> = safe.difference(&before.finished).copied().collect();
 
     let first = before.finished.first().copied();
-    // A group with nothing open inside counts as failed, but it goes on.
-    let goes_on = |depth: usize| before.childless() && depth == before.path.len();
     let handled = first.and(inputs.after).filter(|&after| inputs.opens(after));
     let lost = (1..=before.path.len()).find(|&depth| {
         let active = before.path[depth - 1];
-        inputs.shut.contains(&active)
+        !inputs.open(active)
             || !safe.contains(&depth) && Some(active) != inputs.pick(before.above(depth))
     });
     // A better state above comes before the transition of a result.
     let to_target = |target: Name| {
         let path = path_to(target);
         let limit = match first {
-            Some(first) if !jumps && !goes_on(first) => first,
+            Some(first) if !jumps => first,
             _ => never,
         };
         let mut full = path.clone();
@@ -364,17 +360,24 @@ fn check(
 
     if let Some((depth, full, expected)) = transition {
         assert_eq!(after, full, "the transition leads elsewhere: {}", context());
+        assert!(
+            from >= expected,
+            "a state that runs starts over: {}",
+            context()
+        );
         let mut chosen: BTreeSet<_> = safe.into_iter().filter(|&d| d < expected).collect();
         chosen.extend(expected..=depth);
         chosen.insert(depth);
         return chosen;
     }
+    let ends_on_a_leaf = after.last().is_some_and(|end| children(end).is_none());
+    let waits = after.is_empty() && inputs.pick("root").is_none();
+    assert!(ends_on_a_leaf || waits, "nothing to do: {}", context());
     if from <= before.path.len() && safe.contains(&from) {
-        let closed = inputs.shut.contains(&before.path[from - 1]);
+        let closed = !inputs.open(before.path[from - 1]);
         assert!(closed, "a transition is undone: {}", context());
     }
-    let ended = |depth: usize| before.finished.contains(&depth) && !goes_on(depth);
-    if from <= before.path.len() && !ended(from) {
+    if from <= before.path.len() && !before.finished.contains(&from) {
         assert_ne!(
             before.path.get(from - 1),
             after.get(from - 1),
@@ -383,12 +386,7 @@ fn check(
         );
     }
     if let Some(first) = first {
-        if goes_on(first) {
-            let stuck = after == before.path && inputs.pick(before.end()).is_some();
-            assert!(!stuck, "an open state is ignored: {}", context());
-        } else if !world.empty.contains(&before.path[first - 1]) {
-            assert!(from <= first, "a result is ignored: {}", context());
-        }
+        assert!(from <= first, "a result is ignored: {}", context());
     }
     if let Some(lost) = lost {
         let restarted = from < lost && before.finished.contains(&from);
@@ -407,9 +405,15 @@ fn all_inputs(finished: bool) -> Vec<Inputs> {
             for h in ["c", "d"] {
                 for shut in SHUT {
                     let best = [root, g, h];
+                    let inputs = Inputs {
+                        best,
+                        shut,
+                        event: None,
+                        after: None,
+                    };
                     // A closed state is never the best, so this is another input under a new name.
                     let fits = best.iter().zip(GROUPS).all(|(best, (_, inside))| {
-                        !shut.contains(best) || inside.iter().all(|s| shut.contains(s))
+                        inputs.open(best) || !inside.iter().any(|state| inputs.open(state))
                     });
                     for event in any().filter(|_| fits) {
                         for after in any().filter(|after| finished || after.is_none()) {
@@ -484,10 +488,13 @@ fn explore(empty: Vec<Name>) -> usize {
 
 #[test]
 fn every_choice_keeps_the_promises_of_the_model() {
+    let first_line = DESIGN.lines().next().unwrap();
+    let count = first_line.strip_prefix(r"\* situations: ").unwrap();
+    let of_the_model: usize = count.parse().unwrap();
     let found = std::thread::scope(|scope| {
         let runs = [vec![], vec!["g"], vec!["h"], vec!["g", "h"]]
             .map(|empty| scope.spawn(|| explore(empty)));
         runs.map(|run| run.join().unwrap())
     });
-    assert_eq!(found.iter().sum::<usize>(), SITUATIONS_OF_THE_MODEL);
+    assert_eq!(found.iter().sum::<usize>(), of_the_model);
 }

@@ -13,5 +13,6 @@ mod memory;
 mod random_trees;
 mod restore;
 mod scores;
+mod settles;
 mod step;
 mod tree;

@@ -123,6 +123,14 @@ impl Change {
     }
 }
 
+/// What a transition says at one step.
+enum Rule {
+    /// To a state, by this path.
+    Leads(StateId, Vec<StateId>),
+    /// Stay. Scores leave this many of the first states alone, because a condition names them.
+    Keeps(usize),
+}
+
 fn hold(held: &mut Vec<usize>, depth: usize) {
     if let Err(index) = held.binary_search(&depth) {
         held.insert(index, depth);
@@ -141,24 +149,14 @@ impl Ai for Tree {
         }
         if run.path.is_empty() {
             tasks.forget_all();
-            let path = self.descend(vec![Tree::ROOT], input.facts);
-            let change = Change {
-                path,
-                keep: 0,
-                held: Vec::new(),
-            };
-            self.apply(run, change, input.now, tasks);
-            run.entered = true;
-        } else {
-            if !run.entered {
-                for task in run.path.iter().flat_map(|&s| &self.get(s).tasks) {
-                    tasks.resume(task.id);
-                }
-                run.entered = true;
+        } else if !run.entered {
+            for task in run.path.iter().flat_map(|&s| &self.get(s).tasks) {
+                tasks.resume(task.id);
             }
-            let change = self.change(run, input);
-            self.apply(run, change, input.now, tasks);
         }
+        run.entered = true;
+        let change = self.change(run, input);
+        self.apply(run, change, input.now, tasks);
         self.tick(run, tasks);
     }
 
@@ -199,11 +197,8 @@ impl Ai for Tree {
             .finished
             .iter()
             .all(|&(depth, status)| depth < path.len() && status != Status::Running);
-        // A path only stops at a group when that group found no child, which failed it.
-        let end_fits = path.last().is_none_or(|&end| {
-            matches!(self.get(end).kind, Kind::Leaf)
-                || saved.finished.last() == Some(&(path.len() - 1, Status::Failed))
-        });
+        // Only the root stays active with nothing open inside.
+        let end_fits = path.len() <= 1 || matches!(self.get(path[path.len() - 1]).kind, Kind::Leaf);
         if !(depths_in_order && holds_fit && results_fit && end_fits) {
             return Err(refused());
         }
@@ -240,7 +235,8 @@ impl Tree {
         })
     }
 
-    /// Whether a state may be active: its conditions hold, and no veto rules it out.
+    /// Whether a state may be active: its conditions hold, no veto rules it out, and a group has
+    /// something open inside.
     fn open(&self, state: StateId, facts: &dyn Facts) -> bool {
         let found = self.get(state);
         let scored = found.parent.is_some_and(|parent| {
@@ -252,8 +248,18 @@ impl Tree {
                 }
             )
         });
+        if scored {
+            self.score(state, facts) > super::Score::ZERO
+        } else {
+            self.can_enter(state, facts)
+        }
+    }
+
+    /// Whether its conditions hold and, for a group, whether something inside it is open.
+    pub(super) fn can_enter(&self, state: StateId, facts: &dyn Facts) -> bool {
+        let found = self.get(state);
         all_hold(&found.conditions, facts)
-            && (!scored || self.score(state, facts) > super::Score::ZERO)
+            && (matches!(found.kind, Kind::Leaf) || self.choose(state, facts).is_some())
     }
 
     fn choose(&self, group: StateId, facts: &dyn Facts) -> Option<StateId> {
@@ -270,8 +276,11 @@ impl Tree {
         }
     }
 
-    /// Extends a path downwards until a leaf, or a group with no child to choose.
+    /// Extends a path downwards to a leaf. It stops at the root when nothing is open.
     fn descend(&self, mut path: Vec<StateId>, facts: &dyn Facts) -> Vec<StateId> {
+        if path.is_empty() {
+            path.push(Tree::ROOT);
+        }
         while let Some(child) = path.last().and_then(|&end| self.choose(end, facts)) {
             path.push(child);
         }
@@ -292,33 +301,42 @@ impl Tree {
             .then(|| self.descend(path, facts))
     }
 
-    /// What one step changes. An event comes first. Then the state nearest to the root that
-    /// finished, or that a better one beats, is replaced, and the states above it stay.
+    /// What one step changes. An event comes first, then a condition that leads elsewhere. Then the
+    /// state nearest to the root that finished, or that a better one beats, is replaced, and the
+    /// states above it stay.
     fn change(&self, run: &Run, input: &Input) -> Change {
         let facts = input.facts;
         let mut held = self.still_held(run);
-        if let Some((target, path)) = self.event(run, input) {
-            let Some(depth) = run.path.iter().position(|&s| s == target) else {
+        let rule = match self.event(run, input, &mut held) {
+            Some((target, path)) => Rule::Leads(target, path),
+            None => self.condition(run, facts),
+        };
+        let keeps = match rule {
+            Rule::Leads(target, path) => {
                 let keep = common(&run.path, &path);
                 return Change::by_transition(path, target, keep, held);
-            };
-            if run.finished.iter().all(|&(finished, _)| finished != depth) {
-                hold(&mut held, depth);
             }
-        }
+            Rule::Keeps(keeps) => keeps,
+        };
 
         let result = run
             .finished
             .first()
             .map(|&(depth, status)| self.replace(run, depth, status, held.clone(), facts));
         let below = result.as_ref().map_or(run.path.len(), |change| change.keep);
-        let beaten =
-            (1..run.path.len().min(below)).find(|&depth| self.beaten(run, &held, depth, facts));
+        let beaten = (1..run.path.len().min(below)).find(|&depth| {
+            let compared = depth >= keeps && !held.contains(&depth);
+            self.beaten(run, depth, compared, facts)
+        });
         if let Some(keep) = beaten {
             let path = self.descend(run.path[..keep].to_vec(), facts);
             return Change::by_scores(path, keep, held);
         }
-        result.unwrap_or_else(|| Change::by_scores(run.path.clone(), run.path.len(), held))
+        result.unwrap_or_else(|| {
+            // The path only grows for a new character, or for one that found nothing open.
+            let path = self.descend(run.path.clone(), facts);
+            Change::by_scores(path, run.path.len(), held)
+        })
     }
 
     /// The states that scores still leave alone. A state is held until it finishes. A group
@@ -335,23 +353,69 @@ impl Tree {
         held
     }
 
-    /// Where an event or a condition leads, with the path down from there. The deepest active
-    /// state that handles one decides.
-    fn event(&self, run: &Run, input: &Input) -> Option<(StateId, Vec<StateId>)> {
-        let transitions = run
-            .path
-            .iter()
-            .rev()
-            .flat_map(|&s| &self.get(s).transitions);
-        transitions
-            .filter(|transition| match &transition.on {
-                Trigger::Event(event) => input.events.contains(event),
-                Trigger::When(all) => {
-                    !run.path.contains(&transition.to) && all_hold(all, input.facts)
+    /// The active states, from the root down. A new character only has the root.
+    fn active(run: &Run) -> &[StateId] {
+        if run.path.is_empty() {
+            &[Tree::ROOT]
+        } else {
+            &run.path
+        }
+    }
+
+    /// Where an event leads, with the path down from there. The deepest state that handles an
+    /// event decides alone. If it names an active state, it only holds that state.
+    fn event(
+        &self,
+        run: &Run,
+        input: &Input,
+        held: &mut Vec<usize>,
+    ) -> Option<(StateId, Vec<StateId>)> {
+        let mut handled = Vec::new();
+        for &state in Tree::active(run).iter().rev() {
+            for transition in &self.get(state).transitions {
+                let Trigger::Event(event) = &transition.on else {
+                    continue;
+                };
+                if !input.events.contains(event) || handled.contains(&event) {
+                    continue;
                 }
-                Trigger::Done | Trigger::Failed => false,
-            })
-            .find_map(|transition| Some((transition.to, self.path_to(transition.to, input.facts)?)))
+                let target = transition.to;
+                if let Some(depth) = run.path.iter().position(|&s| s == target) {
+                    handled.push(event);
+                    if run.finished.iter().all(|&(finished, _)| finished != depth) {
+                        hold(held, depth);
+                    }
+                } else if let Some(path) = self.path_to(target, input.facts) {
+                    return Some((target, path));
+                }
+            }
+        }
+        None
+    }
+
+    /// Where a condition leads. The one nearest to the root wins as long as it holds. Once its
+    /// target is active, the others can only lead inside that target, and scores leave it alone.
+    fn condition(&self, run: &Run, facts: &dyn Facts) -> Rule {
+        let mut keep = 0;
+        for &state in Tree::active(run) {
+            for transition in &self.get(state).transitions {
+                let Trigger::When(all) = &transition.on else {
+                    continue;
+                };
+                if !all_hold(all, facts) {
+                    continue;
+                }
+                let target = transition.to;
+                if let Some(depth) = run.path.iter().position(|&s| s == target) {
+                    keep = keep.max(depth + 1);
+                } else if let Some(path) = self.path_to(target, facts)
+                    && path.starts_with(&run.path[..keep])
+                {
+                    return Rule::Leads(target, path);
+                }
+            }
+        }
+        Rule::Keeps(keep)
     }
 
     /// Replaces a finished state: by its transition, else by the best state under its parent. It
@@ -364,14 +428,6 @@ impl Tree {
         held: Vec<usize>,
         facts: &dyn Facts,
     ) -> Change {
-        // A group that only found no child goes on, and takes the first one that opens.
-        let childless = depth + 1 == run.path.len()
-            && matches!(self.get(run.path[depth]).kind, Kind::Group { .. });
-        let keep = |path: &[StateId]| {
-            let common = common(&run.path, path);
-            if childless { common } else { common.min(depth) }
-        };
-
         let transitions = run.path[..=depth]
             .iter()
             .rev()
@@ -385,18 +441,17 @@ impl Tree {
             })
             .find_map(|transition| Some((transition.to, self.path_to(transition.to, facts)?)));
         if let Some((target, path)) = found {
-            let keep = keep(&path);
+            let keep = common(&run.path, &path).min(depth);
             return Change::by_transition(path, target, keep, held);
         }
         // Nothing replaces the root, so it only starts over.
         let path = self.descend(run.path[..depth.max(1)].to_vec(), facts);
-        let keep = keep(&path);
-        Change::by_scores(path, keep, held)
+        Change::by_scores(path, depth, held)
     }
 
-    /// Whether the state at this depth has closed, or a sibling beats it and its bonus. A held
-    /// state is only beaten when it closes.
-    fn beaten(&self, run: &Run, held: &[usize], depth: usize, facts: &dyn Facts) -> bool {
+    /// Whether the state at this depth has closed or, if it is compared with the states beside it,
+    /// whether one of them beats it and its bonus.
+    fn beaten(&self, run: &Run, depth: usize, compared: bool, facts: &dyn Facts) -> bool {
         let (parent, active) = (run.path[depth - 1], run.path[depth]);
         if !self.open(active, facts) {
             return true;
@@ -408,7 +463,7 @@ impl Tree {
         else {
             return false;
         };
-        !held.contains(&depth)
+        compared
             && self.choose(parent, facts).is_some_and(|best| {
                 self.score(best, facts).get() > self.score(active, facts).get() + keep_bonus.get()
             })
@@ -451,8 +506,7 @@ impl Tree {
                     Status::Failed => failed = true,
                 }
             }
-            let childless = depth + 1 == run.path.len() && matches!(found.kind, Kind::Group { .. });
-            if failed || childless {
+            if failed {
                 run.finished.push((depth, Status::Failed));
             } else if done > 0 && done == found.tasks.len() {
                 run.finished.push((depth, Status::Done));

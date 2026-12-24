@@ -111,6 +111,7 @@ fn an_unknown_path_is_refused() {
         saved(&["root", "a"], &[]),
         saved(&["root", "c", "a"], &[]),
         saved(&["root", "g"], &[]),
+        saved(&["root", "g"], &[(1, Status::Failed)]),
         saved(&["root", "c"], &[(2, Status::Done)]),
         saved(&["root", "c"], &[(1, Status::Running)]),
         saved(&["root", "c"], &[(1, Status::Done), (0, Status::Done)]),
@@ -126,10 +127,7 @@ fn an_unknown_path_is_refused() {
     let mut held_too_deep = saved(&["root", "c"], &[]);
     held_too_deep.held = vec![2];
     assert!(tree.restore(&held_too_deep).is_err());
-    assert!(
-        tree.restore(&saved(&["root", "g"], &[(1, Status::Failed)]))
-            .is_ok()
-    );
+    assert!(tree.restore(&saved(&["root"], &[])).is_ok());
     assert!(tree.restore(&saved(&[], &[])).is_ok());
 }
 
