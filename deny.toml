@@ -4,6 +4,16 @@ all-features = true
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
+exceptions = [
+  # Rapier and its mathematics.
+  { crate = "approx", allow = ["Apache-2.0"] },
+  { crate = "nalgebra", allow = ["Apache-2.0"] },
+  { crate = "nalgebra-macros", allow = ["Apache-2.0"] },
+  { crate = "parry3d", allow = ["Apache-2.0"] },
+  { crate = "rapier3d", allow = ["Apache-2.0"] },
+  { crate = "simba", allow = ["Apache-2.0"] },
+  { crate = "foldhash", allow = ["Zlib"] },
+]
 
 [bans]
 wildcards = "deny"
