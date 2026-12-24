@@ -1,17 +1,56 @@
 //! A tiny urban universe: its facts, its tasks and one small tree. No final behavior.
 
+use std::cmp::Ordering;
+
+use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Condition, Consideration, Curve, FactId, Facts, Pick, Score, StateDef, Tree, TreeBuilder,
-    TreeError, Utility, Vocabulary,
+    Condition, Consideration, Curve, FactId, Facts, Memory, Pick, Score, StateDef, Tree,
+    TreeBuilder, TreeError, Utility, Vocabulary,
 };
 
-/// One character's situation and character.
+/// Whoever a person may remember.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Someone(pub u32);
+
+/// What a person knew of a threat when it saw or heard of it.
+///
+/// Of two that are equally certain and as recent, the greater is kept: the more dangerous, then
+/// the nearer.
 #[derive(Clone, Copy, Debug)]
-pub struct Person {
-    /// 0 to 1.
-    pub threat: f32,
+pub struct Threat {
+    pub danger: Score,
     /// In metres.
-    pub threat_distance: f32,
+    pub distance: f32,
+}
+
+impl Ord for Threat {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.danger
+            .get()
+            .total_cmp(&other.danger.get())
+            .then_with(|| other.distance.total_cmp(&self.distance))
+    }
+}
+
+impl PartialOrd for Threat {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Threat {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Threat {}
+
+/// One character's situation and character.
+#[derive(Clone, Debug)]
+pub struct Person {
+    /// Who has threatened this person.
+    pub memory: Memory<Someone, Threat>,
     /// 0 to 1.
     pub courage: f32,
     /// 0 to 1.
@@ -34,15 +73,22 @@ pub struct Urban {
 struct Knows<'a> {
     ids: &'a Ids,
     person: &'a Person,
+    threat: f32,
+    threat_distance: f32,
 }
 
 impl Facts for Knows<'_> {
     fn number(&self, fact: FactId) -> f32 {
-        let Knows { ids, person } = self;
+        let &Knows {
+            ids,
+            person,
+            threat,
+            threat_distance,
+        } = self;
         if fact == ids.threat {
-            person.threat
+            threat
         } else if fact == ids.threat_distance {
-            person.threat_distance
+            threat_distance
         } else if fact == ids.courage {
             person.courage
         } else if fact == ids.health {
@@ -78,10 +124,22 @@ impl Urban {
         &self.tree
     }
 
-    pub fn facts<'a>(&'a self, person: &'a Person) -> impl Facts + 'a {
+    pub fn facts<'a>(&'a self, person: &'a Person, now: Tick) -> impl Facts + 'a {
+        // The worst remembered threat: danger times certainty, then the nearest.
+        let (threat, threat_distance) = person
+            .memory
+            .all(now)
+            .map(|(trace, certainty)| {
+                let Threat { danger, distance } = trace.known;
+                (danger.get() * certainty.get(), distance)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)))
+            .unwrap_or_default();
         Knows {
             ids: &self.ids,
             person,
+            threat,
+            threat_distance,
         }
     }
 }
