@@ -158,10 +158,8 @@ struct Live {
     known: Known,
     /// Whether it counted at the last step already.
     already: bool,
-    /// The path it leads to, unless it does not hold or its target is closed.
-    path: Option<Vec<StateId>>,
-    /// Whether its target is closed or aside, or would only try again a state that is aside.
-    rests: bool,
+    /// Whether it holds now. If not, it did a moment ago.
+    holds: bool,
 }
 
 /// What a choice depends on.
@@ -186,35 +184,6 @@ impl Now<'_> {
 /// Whether a condition still counts, some time after it last held.
 fn lingers(known: &Known, tick: Tick) -> bool {
     tick.0.saturating_sub(known.held.0) <= Tree::LINGER
-}
-
-/// Where the conditions lead, if they do, and how many of the first states they protect.
-///
-/// The one nearest to the root wins. Once its target is active, the others can only lead inside
-/// that target. One that counted already does not end a state where an event or an end led: it
-/// waits, and so do those that it hides.
-fn lead(run: &Run, live: &[Live]) -> (Option<(StateId, Vec<StateId>)>, usize) {
-    let busy = run.held.last().map_or(0, |depth| depth + 1);
-    let (mut lead, mut inside, mut keeps) = (None, 0, 0);
-    for condition in live {
-        if condition.known.turn != Turn::Ready || condition.rests {
-            continue;
-        }
-        if let Some(depth) = run.path.iter().position(|&s| s == condition.known.target) {
-            inside = inside.max(depth + 1);
-            keeps = keeps.max(depth + 1);
-        } else if let Some(path) = &condition.path
-            && lead.is_none()
-            && path.starts_with(&run.path[..inside])
-        {
-            if condition.already && !path.starts_with(&run.path[..busy]) {
-                inside = inside.max(busy);
-            } else {
-                lead = Some((condition.known.target, path.clone()));
-            }
-        }
-    }
-    (lead, keeps)
 }
 
 /// A transition to `target`, by a path that goes through it.
@@ -480,7 +449,8 @@ impl Tree {
     /// Whether a state is worth trying: it is not aside, and neither is all that it could try
     /// inside.
     fn worth(&self, state: StateId, now: Now) -> bool {
-        !now.is_aside(state) && self.pick(state, now).is_none_or(|(_, worth)| worth)
+        now.aside.is_empty()
+            || !now.is_aside(state) && self.pick(state, now).is_none_or(|(_, worth)| worth)
     }
 
     /// Extends a path downwards to a leaf. It stops at the root when nothing is open.
@@ -496,7 +466,7 @@ impl Tree {
 
     /// Whether a transition can lead to this state: no state on the way is closed.
     fn is_open(&self, target: StateId, facts: &dyn Facts) -> bool {
-        self.way(target).iter().all(|&s| self.open(s, facts))
+        self.up(target).all(|s| self.open(s, facts))
     }
 
     /// The path a transition to `target` leads to, if one can.
@@ -526,7 +496,7 @@ impl Tree {
         let mut live = self.live(run, input.now, now);
         let freed = self.forget_stopped(run, &live, input.now, now);
         let event = self.event(run, input, now);
-        let (first_lead, _) = lead(run, &live);
+        let (first_lead, first_keeps) = self.lead(run, &live, now);
         for condition in &mut live {
             condition.known.turn = self.turn_after_end(run, condition.known, now);
         }
@@ -542,7 +512,12 @@ impl Tree {
 
         let first = run.finished.first().copied();
         let below = first.map_or(run.path.len(), |(depth, _)| depth);
-        let (next, keeps) = lead(run, &live);
+        // Another condition can lead once the end of a state has changed whose turn it is.
+        let (next, keeps) = if first.is_some() {
+            self.lead(run, &live, now)
+        } else {
+            (None, first_keeps)
+        };
         let beaten = (1..below).find(|&depth| {
             let free = depth >= keeps && !run.held.contains(&depth);
             self.beaten(run, depth, free, freed.contains(&depth), now)
@@ -553,7 +528,6 @@ impl Tree {
             change.keep = change.keep.min(depth);
             return change;
         }
-        // Another condition can lead, now that the first one is spent.
         if let Some((target, path)) = next {
             return lead_to(run, target, path, Cause::Condition);
         }
@@ -659,33 +633,70 @@ impl Tree {
                     .copied()
                     .find(|known| known.state == state && known.index == index)
                     .filter(|known| lingers(known, tick));
-                let path = all_hold(all, now.facts)
-                    .then(|| self.path_to(target, now))
-                    .flatten();
-                let known = match (before, &path) {
-                    (Some(known), _) => known,
-                    (None, Some(_)) => Known {
+                let holds = all_hold(all, now.facts);
+                let known = match before {
+                    Some(known) => known,
+                    None if holds && self.is_open(target, now.facts) => Known {
                         state,
                         index,
                         target,
                         turn: Turn::Ready,
                         held: tick,
                     },
-                    (None, None) => continue,
+                    None => continue,
                 };
-                let way = self.way(target);
-                let usable = way
-                    .iter()
-                    .all(|&s| self.open(s, now.facts) && !now.is_aside(s));
                 live.push(Live {
                     known,
                     already: before.is_some(),
-                    path,
-                    rests: !usable || !self.worth(target, now),
+                    holds,
                 });
             }
         }
         live
+    }
+
+    /// Where the conditions lead, if they do, and how many of the first states they protect.
+    ///
+    /// The one nearest to the root wins. Once its target is active, the others can only lead inside
+    /// that target. One that counted already does not end a state where an event or an end led: it
+    /// waits, and so do those that it hides.
+    fn lead(&self, run: &Run, live: &[Live], now: Now) -> (Option<(StateId, Vec<StateId>)>, usize) {
+        let busy = run.held.last().map_or(0, |depth| depth + 1);
+        let (mut lead, mut inside, mut keeps) = (None, 0, 0);
+        for condition in live {
+            let target = condition.known.target;
+            let active = run.path.iter().position(|&s| s == target);
+            // The path of each condition is the slow part, so only those that can lead have one.
+            let can_lead = condition.holds && lead.is_none();
+            if condition.known.turn != Turn::Ready
+                || active.is_none() && !can_lead
+                || !self.is_worth_leading_to(target, now)
+            {
+                continue;
+            }
+            if let Some(depth) = active {
+                inside = inside.max(depth + 1);
+                keeps = keeps.max(depth + 1);
+                continue;
+            }
+            let path = self.descend(self.way(target), now);
+            if !path.starts_with(&run.path[..inside]) {
+                continue;
+            }
+            if condition.already && !path.starts_with(&run.path[..busy]) {
+                inside = inside.max(busy);
+            } else {
+                lead = Some((target, path));
+            }
+        }
+        (lead, keeps)
+    }
+
+    /// Whether a condition can lead there: no state on the way is closed or aside, and there is
+    /// something worth trying inside.
+    fn is_worth_leading_to(&self, target: StateId, now: Now) -> bool {
+        let mut way = self.up(target);
+        way.all(|s| self.open(s, now.facts) && !now.is_aside(s)) && self.worth(target, now)
     }
 
     /// Keeps the conditions that have not stopped, even those of a state that is not active any
@@ -761,11 +772,14 @@ impl Tree {
         if !self.open(active, now.facts) {
             return true;
         }
+        let failed_inside = run.path[depth..].iter().any(|&state| now.is_aside(state));
+        if !free && !failed_inside {
+            return false;
+        }
         let Some((best, worth)) = self.pick(parent, now) else {
             return false;
         };
         // What failed inside has nothing else to try, so the group gives way as if it had failed.
-        let failed_inside = run.path[depth..].iter().any(|&state| now.is_aside(state));
         if worth && failed_inside && !self.worth(active, now) {
             return true;
         }
@@ -812,7 +826,7 @@ impl Tree {
         for &state in &path[(*keep).max(1)..] {
             for (index, all, target) in self.conditions(state) {
                 let new = !Tree::is_known(run, state, index);
-                if new && all_hold(all, now.facts) && self.path_to(target, now).is_some() {
+                if new && all_hold(all, now.facts) && self.is_open(target, now.facts) {
                     run.conditions.push(Known {
                         state,
                         index,

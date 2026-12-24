@@ -195,10 +195,14 @@ impl Tree {
         (0..).map(StateId).zip(&self.states)
     }
 
+    /// The states from `state` up to the root.
+    pub(crate) fn up(&self, state: StateId) -> impl Iterator<Item = StateId> {
+        std::iter::successors(Some(state), |&state| self.get(state).parent)
+    }
+
     /// The states from the root down to `state`.
     pub(crate) fn way(&self, state: StateId) -> Vec<StateId> {
-        let mut way: Vec<_> =
-            std::iter::successors(Some(state), |&state| self.get(state).parent).collect();
+        let mut way: Vec<_> = self.up(state).collect();
         way.reverse();
         way
     }
