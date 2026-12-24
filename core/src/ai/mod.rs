@@ -1,6 +1,7 @@
 //! The AI part of the core.
 
 mod facts;
+mod memory;
 mod names;
 mod run;
 mod score;
@@ -8,6 +9,7 @@ mod script;
 mod tree;
 
 pub use facts::{FactId, Facts};
+pub use memory::{Memory, Retention, Trace};
 pub use names::{FactTable, Id, NameError, Table};
 pub use run::{RestoreError, Run, Saved, Status, Tasks};
 pub use score::{Consideration, Curve, Score, Utility};
