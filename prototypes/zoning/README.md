@@ -32,7 +32,7 @@ Mean of 10 runs per layout: 2 moods, 5 seeds.
 - **Cells beat Voronoi in 10 runs of 10**, by 6% to 17%. They also win under the eight sets of weights and ghost costs that `report.py score` tries.
 - **Voronoi is the second choice.** Its map changes 2 times in 19 minutes, against 12 for cells.
 - **The group rule is almost free.** With cells it adds 2% of ghosts and 1% of handovers.
-- **The 50 m margin still matters.** Without it, 9% of the handovers of cells bounce back within 5 s, against 1%. Cells still win in 4 runs of 4.
+- **The margin still matters.** Without it, 9% of the handovers of cells bounce back within 5 s. With 50 m it is 1.1%, with 75 m 0.8% and with 100 m 0.6%. The limit in `docs/architecture.md` is 1%, so 75 m is the choice. It adds 1% of ghosts and removes 5% of handovers. Cells win without a margin too, in 4 runs of 4.
 
 ## The group rule
 
@@ -46,7 +46,7 @@ Mean of 10 runs per layout: 2 moods, 5 seeds.
 - **A fight keeps its ground.** The circle of 100 m around it belongs to one server until the fight ends. Fights whose circles overlap share one server. A new zone map moves them as a whole.
 - **The two sides join one group when they reach the fight**, before the first shot.
 
-**What a real server must add.** Here the groups are known in advance. In a game, a player can shoot a stranger across a border. That first shot crosses, then both sides can join one group. Handing over a whole group at one step is not modelled in `proofs/` either.
+**What a real server must add.** Here the groups are known in advance. In a game, a player can shoot a stranger across a border. That first shot crosses, then both sides can join one group. The move of a whole group is checked in `proofs/group`. The circle around a fight is not: `docs/architecture.md` lists it under "To decide".
 
 ## What was simulated
 
@@ -79,6 +79,6 @@ A separate layer for planes removed 31% of the handovers in the first study, whe
 
 ## Run it again
 
-`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. The map changes every week, so a new download gives slightly different numbers.
+`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. `wider-margins.tsv` has the runs with 75 m and 100 m, which `run.sh` does not repeat. The map changes every week, so a new download gives slightly different numbers.
 
 Map data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).

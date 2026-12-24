@@ -4,13 +4,14 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes less than a minute. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about three minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
 | Model | In plain words | Explored |
 |---|---|---|
 | `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
+| `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 
 Each variant removes one precaution:
@@ -28,11 +29,30 @@ Each variant removes one precaution:
 | `broken-no-stop` | A server that is cut off stops by itself | The old and the new server both simulate |
 | `broken-load-only-missing` | A server also loads over an older, frozen copy | One lost answer freezes the entity for good |
 | `broken-no-marker` | A removed entity leaves a marker in the store | A late handover brings it back |
+| `broken-zone-per-entity` | The zone is written once, in the record of the group | A crash splits the group between two servers |
+| `broken-join-from-afar` | A server only joins groups that it simulates itself | Two zones simulate the entity |
+| `broken-leave-too-early` | A group leaves once every write about its members is answered | Two zones simulate the entity |
+| `broken-no-version-check` | The store refuses a write based on an old version | A repeated message creates a second copy |
+| `broken-same-version` | Loading an entity gives its record a new version | A late write creates a second copy |
+| `broken-leave-half-loaded` | A new server loads every member before the group leaves | The store accepts a write from a former owner |
+| `broken-load-once` | A server goes on loading what the store puts in its groups | An entity is never simulated again |
+| `broken-keep-old-copy` | A group that comes back replaces the old copy | Two zones simulate the entity |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
 The handover design also passes with 3 handovers. That run takes about four minutes, so it is not part of the check: change `MaxHandovers` in `design.cfg` to repeat it.
+
+In `handover/`, what moves is a whole group, seen from outside as one entity. `group/` looks inside. It takes for granted what `handover/` checks: messages are sent again until answered, and a server stops before its zone is given away. It also takes for granted that each member has its record before its group moves.
+
+Two larger runs of `group/` also pass, but they are too slow for the check. They cover everything except "never stuck" and "free to leave":
+
+| Change in `design.cfg` | States | Time |
+|---|---|---|
+| `MaxFaults = 2` | 5.6 million | 14 min |
+| `Entities = {1, 2, 3}`, `Groups = {1, 2, 3, 4}`, `MaxHandovers = 1` | 1.8 million | 6 min |
+
+`broken-leave-half-loaded` never duplicated anyone in the sizes explored. It breaks a stricter promise: the store refuses every write from a former owner.
 
 The handover model takes two things for granted, and the code must provide them:
 

@@ -153,20 +153,25 @@ pub trait ZoneLayout {
 
 Work starts with a single zone that owns everything. A fixed grid follows, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
 
-The drawing shows the leading candidate, Voronoi. Each zone has a center, and a point belongs to the nearest one. Centers gather where people are, so borders run between crowds instead of through them.
+**The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 
-**Adjusting without moving everything.** Weighted Voronoi gives each center a weight. Changing a weight pushes a border without moving the center, so few entities change zone. The coordinator only acts when the load stays too high for a while.
+**Adjusting without moving everything.** The coordinator only acts when the load stays too high for a while. It then gives border cells to a neighbor, one by one, as long as that lowers the total cost. Overload costs, and so does a border through a crowd or across a busy street.
 
-**The algorithm is still open.** The load bench decides between these candidates.
+**The 75 m margin.** An entity changes server only once it is 75 m past the line. Without a margin, 9% of the crossings are bounces.
 
-| Candidate | Strength | Weakness |
-| --- | --- | --- |
-| Weighted Voronoi | Borders run between crowds | Moving a center can shift many entities at once |
-| Fixed 100 m cells, handed to servers in groups | Cells never move, only their owner changes | Jagged borders |
-| Quadtree | Simple to write and to debug | Can cut a crowd in two |
-| Fixed grid | The baseline to beat | Does not adapt |
+A throwaway prototype compared five layouts, with 10,000 simulated players on the map of Montpellier. The players walk or drive alone or in small groups, chase each other and fight. Mean of 10 runs, with a 50 m margin and groups that stay together:
 
-The winner has the fewest crossings, bounces and ghosts for the same tick time, over rush hour, concert and convoy.
+| Candidate | Ghosts per 100 players | Crossings per player per hour | Busiest server, 1 is ideal | Weakness |
+| --- | --- | --- | --- | --- |
+| **100 m cells** | 24.9 | 7.9 | 1.43 | Jagged borders, and a new map more often |
+| Weighted Voronoi | 31.2 | 8.9 | 1.50 | Moving a center can shift many entities at once |
+| Quadtree | 37.7 | 9.9 | 1.62 | Can cut a crowd in two |
+| k-d tree | 26.7 | 8.2 | 2.11 | One server gets twice its share |
+| Fixed grid | 14.5 | 5.3 | 6.35 | Does not adapt |
+
+Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings are bounces. The figures and their limits are in [prototypes/zoning](../prototypes/zoning/README.md).
+
+**The load bench still has to confirm it.** The prototype counts players, not milliseconds. If the bench disagrees, weighted Voronoi is the second choice, behind the same interface.
 
 **Switching maps at the same instant.** All zones share one tick counter.
 
@@ -179,7 +184,7 @@ The winner has the fewest crossings, bounces and ghosts for the same tick time, 
 
 Waiting for a “committed” message is not enough. If it reaches one zone late, two zones run different maps. The model in `proofs/layout-switch` shows it in eight steps.
 
-Entities then change server in small batches, not all at once. A zone that cannot reach the store pauses until it can, which is why it reads the verdict a little early.
+Groups then change server in small batches, not all at once, and never cut in two. A zone that cannot reach the store pauses until it can, which is why it reads the verdict a little early.
 
 **If the coordinator dies**, zones keep the current map and the game goes on. A second coordinator is always waiting. It takes the lead when the first one stops renewing its lease, and reads the last verdict from the store.
 
@@ -205,7 +210,41 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 | Motorbike at full speed | 200 km/h | 18 s | 5 s |
 | Plane | 900 km/h | 4 s | 1.2 s |
 
-Planes are the worst case. A separate air layer with very large zones would spare them a server change every four seconds.
+Planes are the worst case. They use the same zones as everyone else for now, because few players fly.
+
+## Groups stay together
+
+**Entities that interact are always simulated by the same server:** the two sides of a fight, a chase, friends in a car. They form a group, and no border ever cuts a group. An entity alone is a group of one.
+
+- **The core knows groups, not gangs.** The universe says who joins and who leaves.
+- **A group crosses as one entity would**, in one handover with one epoch, once every member is 75 m past the line.
+- **Until then, some members are outside their zone.** Their server also receives a ghost of everything within 300 m of them.
+- **To join, both groups must be on the same server.** The smaller one is handed over first. Until it arrives, shots cross the border as described above. So the first shot at a stranger can cross, and the next ones do not.
+- **A member who goes too far leaves the group.** Otherwise a group could stretch across the map.
+
+**One write moves the whole group.** The snapshot store keeps two kinds of records:
+
+| Record | What it holds |
+| --- | --- |
+| Group | Its zone, its epoch, and the state of each member when it arrived |
+| Entity | Its group, its state, and a version that goes up by one with each write |
+
+An entity’s record never names a zone. If each one did, a server that dies in the middle of a handover would leave half of the group on each side.
+
+Joining or leaving a group is one write in the record of the entity. The server simulates both groups before, during and after, so nobody changes hands.
+
+| Precaution | Without it |
+| --- | --- |
+| The zone is written once, in the record of the group | A crash during a handover splits the group between two servers |
+| A server only joins groups that it simulates itself | Two servers simulate the entity that joins |
+| A group leaves only once every write about its members is answered | An entity leaves with its old group, while the store puts it in a group that stayed |
+| The store refuses a write based on an old version of the record | A repeated message brings an old group back, and creates a second copy |
+| Loading an entity gives its record a new version | A write sent by the dead server arrives late and creates a second copy |
+| A new server loads every member before it hands the group over | The store still accepts a late write from a server that no longer owns the entity |
+| A server goes on loading entities that the store puts in its groups | A late write moves an entity to a group already loaded, and nobody simulates it again |
+| A group that comes back replaces the old, frozen copy | An entity that left the group in the meantime is simulated twice |
+
+The model in `proofs/group` breaks as soon as one is removed.
 
 ## When a zone server dies
 
@@ -213,7 +252,7 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
-3. The new server loads every entity that the store gives to its zone, each with a new epoch. The universe fills the streets with new passers-by.
+3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. The universe fills the streets with new passers-by.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
 **Who gets saved:**
@@ -222,13 +261,13 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 | --- | --- |
 | Players, and the vehicle they use | Every 5 s, if something changed |
 | Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed |
-| Passers-by | Only when they cross a border |
+| Passers-by | Only when they come close to a border, or join a group |
 
-Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
+A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
 
-**One record per entity, not per zone.** The record holds the state, the zone that owns it and the epoch. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+**One record per group and one per entity, never one per zone.** “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
-These precautions keep an entity from being lost or simulated twice. The model in `proofs/handover` breaks as soon as one is removed.
+In the rest of this section, an entity moves with its group, and the epoch is the one of the group. These precautions keep an entity from being lost or simulated twice. The model in `proofs/handover` breaks as soon as one is removed.
 
 | Precaution | Without it |
 | --- | --- |
@@ -242,17 +281,21 @@ These precautions keep an entity from being lost or simulated twice. The model i
 The fourth one needs clocks that run at the same speed, not clocks that show the same time.
 
 ```rust
+// A sketch. The final signatures are settled before the code.
 pub trait SnapshotStore {
-    /// Refused if the store holds a higher epoch, or another owner for this one.
-    fn save(&self, entity: EntityId, snapshot: &Snapshot) -> Result<(), Refused>;
-    fn owned_by(&self, zone: ZoneId) -> Vec<(EntityId, Snapshot)>;
+    /// One write gives a whole group to a zone. Refused unless the epoch is higher than the stored one.
+    fn take(&self, group: GroupId, zone: ZoneId, epoch: Epoch, members: &[(EntityId, Snapshot)]) -> Result<(), Refused>;
+    /// Refused if the record changed since `version`. Also how an entity joins or leaves a group.
+    fn save(&self, entity: EntityId, group: GroupId, version: Version, snapshot: &Snapshot) -> Result<Version, Refused>;
+    fn groups_of(&self, zone: ZoneId) -> Vec<(GroupId, Epoch)>;
+    fn members_of(&self, group: GroupId) -> Vec<(EntityId, Version, Snapshot)>;
 }
 ```
 
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
-- **One store or several:** both work, but several are split by entity ID, never by zone. Two zones must compare the same record during a handover.
+- **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins and the leaves. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
 
@@ -279,7 +322,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | An entity changing zone | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
 
@@ -459,11 +502,12 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Two protocols are already checked:
+Three protocols are already checked:
 
 | Protocol | What holds | Checked for |
 | --- | --- | --- |
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
+| Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
@@ -475,6 +519,8 @@ They live in [rules.md](rules.md).
 ## To decide
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
-- [ ] **Planes.** A separate air layer, or the same zones as the ground? To settle with the load bench figures.
+- [ ] **Bystanders of a fight.** The members of a group are never cut from each other, but a passer-by between them can belong to another server. Leading option: whoever comes within 100 m of a fight joins its group. The prototype reserved a circle around each fight, which has the same effect but needs a protocol of its own.
+- [ ] **Size of a group.** Ten fights in one square could chain into one huge group that no server can carry. A limit is needed, and a rule for what happens beyond it.
+- [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert.
 - [ ] **Name of the universe.** “Modern urban” is provisional.
