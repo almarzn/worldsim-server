@@ -2,7 +2,9 @@ use std::{error::Error, fmt, time::Duration};
 
 use prost::Message;
 
-use crate::{InvalidLifetime, InvalidName, Lifetime, MARGIN, Name, NotFinite, Position, Timestamp};
+use crate::{
+    CLOCK_GAP, InvalidLifetime, InvalidName, Lifetime, MARGIN, Name, NotFinite, Position, Timestamp,
+};
 
 #[expect(
     clippy::doc_markdown,
@@ -169,14 +171,16 @@ impl WorldMessage {
         }
     }
 
-    pub fn decode(subject: &str, payload: &[u8]) -> Result<Self, Invalid> {
+    /// `stored_at` is when the bus stored the message, on the clock of the bus. So every reader, at any time, refuses
+    /// the same intentions: those that a wrong clock would keep alive for longer than their lifetime (rule 14).
+    pub fn decode(subject: &str, payload: &[u8], stored_at: Timestamp) -> Result<Self, Invalid> {
         let parts: Vec<&str> = subject.split('.').collect();
         let &["world", message_type, about] = parts.as_slice() else {
             return Err(Invalid::Subject(subject.to_owned()));
         };
         let about = Name::new(about)?;
         match message_type {
-            INTENT => decode_intention(about, payload).map(Self::Intention),
+            INTENT => decode_intention(about, payload, stored_at).map(Self::Intention),
             OUTCOME => decode_outcome(about, payload).map(Self::Outcome),
             event_type => {
                 decode_event(EventType::new(event_type)?, about, payload).map(Self::Event)
@@ -197,8 +201,16 @@ fn decode_event(event_type: EventType, about: Name, payload: &[u8]) -> Result<Ev
     })
 }
 
-fn decode_intention(about: Name, payload: &[u8]) -> Result<Intention, Invalid> {
+fn decode_intention(
+    about: Name,
+    payload: &[u8],
+    stored_at: Timestamp,
+) -> Result<Intention, Invalid> {
     let intention = proto::Intention::decode(payload)?;
+    let sent_at = Timestamp(intention.sent_at_ms);
+    if sent_at > stored_at.after(CLOCK_GAP) {
+        return Err(Invalid::WrongClock { sent_at, stored_at });
+    }
     Ok(Intention {
         id: IntentionId(id(&intention.id)?),
         module: Name::new(intention.module)?,
@@ -208,7 +220,7 @@ fn decode_intention(about: Name, payload: &[u8]) -> Result<Intention, Invalid> {
         },
         about,
         character: CharacterId(intention.character.ok_or(Invalid::Missing("character"))?),
-        sent_at: Timestamp(intention.sent_at_ms),
+        sent_at,
         body: intention.body,
     })
 }
@@ -246,6 +258,11 @@ pub enum Invalid {
     Missing(&'static str),
     Position(NotFinite),
     Lifetime(InvalidLifetime),
+    /// The intention says that it left after the bus had stored it.
+    WrongClock {
+        sent_at: Timestamp,
+        stored_at: Timestamp,
+    },
     Ending(i32),
 }
 
@@ -259,6 +276,11 @@ impl fmt::Display for Invalid {
             Self::Missing(field) => write!(f, "`{field}` is missing"),
             Self::Position(error) => error.fmt(f),
             Self::Lifetime(error) => error.fmt(f),
+            Self::WrongClock { sent_at, stored_at } => write!(
+                f,
+                "sent at {} ms and stored at {} ms: the clock of the module is wrong",
+                sent_at.0, stored_at.0
+            ),
             Self::Ending(value) => write!(f, "{value} is not done, failed or expired"),
         }
     }

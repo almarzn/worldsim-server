@@ -216,22 +216,25 @@ enum WorldHeard {
 
 impl NatsWorldBus {
     fn news_of(&mut self, message: jetstream::Message) -> Option<WorldNews> {
-        let delivery = Delivery(message.info().ok()?.stream_sequence);
+        let info = message.info().ok()?;
+        let (delivery, stored_at) = (Delivery(info.stream_sequence), time_of(info.published));
         let (message, acker) = message.split();
         let subject = message.subject.as_str();
-        Some(match WorldMessage::decode(subject, &message.payload) {
-            Ok(message) => {
-                self.unanswered.insert(delivery, acker);
-                WorldNews::Message { delivery, message }
-            }
-            Err(reason) => {
-                self.answer(acker);
-                WorldNews::Refused {
-                    subject: subject.to_owned(),
-                    reason,
+        Some(
+            match WorldMessage::decode(subject, &message.payload, stored_at) {
+                Ok(message) => {
+                    self.unanswered.insert(delivery, acker);
+                    WorldNews::Message { delivery, message }
                 }
-            }
-        })
+                Err(reason) => {
+                    self.answer(acker);
+                    WorldNews::Refused {
+                        subject: subject.to_owned(),
+                        reason,
+                    }
+                }
+            },
+        )
     }
 
     /// If the answer is lost, the message comes again.
@@ -394,6 +397,10 @@ fn filter_subjects(filters: &[Filter]) -> Vec<String> {
 fn date_of(time: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(time.0) * 1_000_000)
         .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+fn time_of(date: OffsetDateTime) -> Timestamp {
+    Timestamp(u64::try_from(date.unix_timestamp_nanos() / 1_000_000).unwrap_or(0))
 }
 
 pub struct NatsZoneBus {

@@ -439,7 +439,7 @@ impl Network {
             return;
         };
         desk.news.push_back(
-            match WorldMessage::decode(&stored.subject, &stored.payload) {
+            match WorldMessage::decode(&stored.subject, &stored.payload, stored.at) {
                 Ok(message) => WorldNews::Message {
                     delivery: Delivery(index as u64),
                     message,

@@ -8,6 +8,9 @@ use std::{error::Error, fmt, time::Duration};
 /// most outcomes survive one.
 pub const MARGIN: Duration = Duration::from_secs(15);
 
+/// How far apart the clocks of two programs may be, the servers of the bus included. Well under [`MARGIN`].
+pub const CLOCK_GAP: Duration = Duration::from_secs(5);
+
 /// Milliseconds since the Unix epoch, on the clock of the program that writes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp(pub u64);
