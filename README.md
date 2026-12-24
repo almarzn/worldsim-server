@@ -44,7 +44,7 @@ To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
 2. Start a new session on this repository.
 3. Optional: run `/pstack:setup-pstack` to choose the models, and pick the project sheet when it asks. Once committed, it reaches every cloud session.
 
-`CLAUDE.md`, the rules and `zone-protocols` come with the clone. Java is already installed there.
+`CLAUDE.md`, the rules and `zone-protocols` come with the clone. Java is already installed there. mise is not: the agent runs steps 1 and 2 of the set-up above before its first check.
 
 ## Playbooks
 
