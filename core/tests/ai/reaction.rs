@@ -2,7 +2,7 @@
 
 use crate::common::{Character, high, names, scored_by};
 use worldsim_core::TICKS_PER_SECOND;
-use worldsim_core::ai::{Ai, Pick, Saved, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary};
+use worldsim_core::ai::{Ai, Pick, Score, StateDef, Status, Tree, TreeBuilder, Turn, Vocabulary};
 
 const TASKS: [&str; 8] = [
     "aim", "shoot", "stagger", "calm", "police", "flee", "attack", "eat",
@@ -27,6 +27,13 @@ fn build(root: StateDef) -> (Vocabulary, Tree) {
 fn at(tree: &Tree, character: &Character) -> String {
     let last = character.run.path().last().unwrap();
     tree.name(*last).unwrap().to_owned()
+}
+
+/// The next steps change nothing.
+fn quiet(tree: &Tree, character: &mut Character, steps: u64) {
+    for step in 0..steps {
+        assert_eq!(character.step(tree), "", "after {step} steps");
+    }
 }
 
 /// `x` is a threat, `go` is a hit.
@@ -94,6 +101,7 @@ fn a_reaction_is_only_cut_by_something_new() {
     c.set("x", 1.0);
     assert_eq!(c.step(&tree), "-stagger +flee", "the threat is new");
     c.set("x", 0.0);
+    quiet(&tree, &mut c, Tree::LINGER);
     assert_eq!(c.step(&tree), "-flee +eat", "nothing else was waited for");
 }
 
@@ -155,9 +163,13 @@ fn a_citizen_calls_the_police_once_then_flees() {
     for _ in 0..50 {
         assert_eq!(c.step(&tree), "");
     }
-    // The threat stops, then comes back.
+    // The threat stops for a moment, then for good, then comes back.
     c.set("x", 0.0);
-    c.step(&tree);
+    quiet(&tree, &mut c, Tree::LINGER - 1);
+    c.set("x", 1.0);
+    quiet(&tree, &mut c, 1);
+    c.set("x", 0.0);
+    quiet(&tree, &mut c, Tree::LINGER);
     c.set("x", 1.0);
     assert_eq!(c.step(&tree), "-calm +police");
 }
@@ -323,18 +335,208 @@ fn a_record_that_names_unknown_conditions_or_failures_is_still_loaded() {
     c.step(&tree);
     let mut saved = tree.save(&c.run);
     assert_eq!(saved.conditions.len(), 1);
-    saved.conditions[0].index = 7;
+    saved.conditions[0].nth = 7;
     saved.aside = vec![("gone".to_owned(), c.run.since())];
     c.run = tree.restore(&saved).unwrap();
     assert_eq!(c.step(&tree), "~police");
 
-    for firm in [vec![2], vec![1, 0]] {
+    saved.conditions[0].turn = Turn::Serving(2);
+    assert!(tree.restore(&saved).is_err(), "deeper than the path");
+}
+
+#[test]
+fn a_citizen_hit_on_the_run_calls_and_flees_again() {
+    let police = leaf("police").on_done("flee");
+    let (names, tree) = build(
+        best(
+            "root",
+            [leaf("calm"), police, leaf("flee"), leaf("stagger")],
+        )
+        .on_when([high("x")], "police")
+        .on_event("go", "stagger"),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("police", Status::Done);
+    c.result("stagger", Status::Done);
+    c.step(&tree);
+    assert_eq!(c.step(&tree), "-police +flee");
+    assert_eq!(c.step_with(&tree, &["go"]), "-flee +stagger");
+    assert_eq!(c.step(&tree), "-stagger +police");
+    assert_eq!(c.step(&tree), "-police +flee");
+}
+
+#[test]
+fn a_condition_on_a_group_has_its_turn_once_even_if_the_group_is_left() {
+    let police = leaf("police").on_done("flee");
+    let street = best("street", [leaf("calm"), police]).on_when([high("x")], "police");
+    let (names, tree) = build(best("root", [street, leaf("flee")]));
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("police", Status::Done);
+    c.result("flee", Status::Done);
+    let log: Vec<_> = (0..4).map(|_| c.step(&tree)).collect();
+    assert_eq!(
+        log,
+        ["+calm", "-calm +police", "-police +flee", "-flee +calm"]
+    );
+    quiet(&tree, &mut c, 100);
+}
+
+#[test]
+fn a_guard_who_misses_attacks_again() {
+    let root = best("root", [leaf("calm"), leaf("attack")]).on_when([high("x")], "attack");
+    let (names, tree) = build(root);
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("attack", Status::Failed);
+    c.step(&tree);
+    for _ in 0..3 {
+        assert_eq!(c.step(&tree), "-attack +calm");
+        quiet(&tree, &mut c, TICKS_PER_SECOND - 1);
+        assert_eq!(c.step(&tree), "-calm +attack");
+    }
+}
+
+#[test]
+fn a_flight_that_fails_does_not_make_the_character_call_at_every_tick() {
+    let (names, tree) = citizen();
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("police", Status::Done);
+    c.result("flee", Status::Failed);
+    let log: Vec<_> = (0..3).map(|_| c.step(&tree)).collect();
+    assert_eq!(log, ["+police", "-police +flee", "-flee +calm"]);
+    quiet(&tree, &mut c, TICKS_PER_SECOND - 1);
+    assert_eq!(c.step(&tree), "-calm +police");
+}
+
+/// Whatever the kind of group, and even if the task there never ends.
+#[test]
+fn a_thief_who_hides_comes_out_once_the_guard_is_gone() {
+    for pick in [
+        Pick::First,
+        Pick::Best {
+            keep_bonus: Score::ZERO,
+        },
+    ] {
+        for name in ["flee", "hideout"] {
+            let hideout = StateDef::group("hideout", Pick::First, [leaf("flee")]);
+            let root = StateDef::group("root", pick, [leaf("calm"), hideout]);
+            let (names, tree) = build(root.on_when([high("x")], name));
+            let mut c = Character::new(&names);
+            c.set("x", 1.0);
+            assert_eq!(c.step(&tree), "+flee");
+            quiet(&tree, &mut c, 100);
+            c.set("x", 0.0);
+            quiet(&tree, &mut c, Tree::LINGER);
+            assert_eq!(c.step(&tree), "-flee +calm", "{pick:?}, {name}");
+        }
+    }
+}
+
+#[test]
+fn a_fact_that_goes_back_and_forth_around_its_limit_changes_nothing() {
+    let (names, tree) = soldier();
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.step(&tree);
+    assert_eq!(c.step_with(&tree, &["go"]), "-aim +stagger");
+    for tick in 0..100 {
+        c.set("x", if tick % 2 == 0 { 0.4 } else { 0.6 });
+        assert_eq!(c.step(&tree), "", "tick {tick}");
+    }
+}
+
+/// Attacks at most once a second, wherever the attack is written.
+#[test]
+fn an_attack_that_fails_at_once_never_starts_at_every_tick() {
+    let fight = |task: bool| {
+        let fight = StateDef::group("fight", Pick::First, [leaf("attack"), leaf("shoot")]);
+        if task { fight.task("aim") } else { fight }
+    };
+    let trees = [
+        best("root", [leaf("calm"), fight(false)]).on_when([high("x")], "fight"),
+        best("root", [leaf("calm"), fight(true)]).on_when([high("x")], "fight"),
+        best("root", [leaf("calm"), fight(true)]).on_event("go", "fight"),
+        StateDef::group(
+            "root",
+            Pick::First,
+            [leaf("attack").when(high("x")), leaf("calm")],
+        ),
+    ];
+    for (index, root) in trees.into_iter().enumerate() {
+        let (names, tree) = build(root);
+        let mut c = Character::new(&names);
+        c.set("x", 1.0);
+        c.result("attack", Status::Failed);
+        c.result("shoot", Status::Failed);
+        let mut attacks = 0;
+        for tick in 0..100 {
+            let log = c.step_with(&tree, if tick == 0 { &["go"] } else { &[] });
+            attacks += log.matches("+attack").count();
+        }
         assert!(
-            tree.restore(&Saved {
-                firm,
-                ..saved.clone()
-            })
-            .is_err()
+            (1..=5).contains(&attacks),
+            "tree {index}: {attacks} attacks"
         );
     }
+}
+
+#[test]
+fn a_new_version_of_the_tree_knows_which_condition_had_its_turn() {
+    let states = || [leaf("calm"), leaf("police"), leaf("flee")];
+    let (names, old) = build(best("root", states()).on_when([high("x")], "police"));
+    let new = best("root", states())
+        .on_event("go", "calm")
+        .on_when([high("y")], "flee")
+        .on_when([high("z")], "police")
+        .on_when([high("x")], "police");
+    let new = TreeBuilder::new(&names, new).build().unwrap();
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("police", Status::Done);
+    c.step(&old);
+    assert_eq!(c.step(&old), "-police +calm");
+    c.run = new.restore(&old.save(&c.run)).unwrap();
+    c.set("y", 1.0);
+    assert_eq!(c.step(&new), "~calm -calm +flee", "the fire is new");
+}
+
+#[test]
+fn a_run_of_a_larger_tree_starts_over() {
+    let (names, large) = beast(leaf("attack"));
+    let (_, small) = build(best("root", [leaf("calm")]));
+    let mut c = Character::new(&names);
+    c.result("attack", Status::Failed);
+    c.set("x", 0.5);
+    c.step(&large);
+    c.step(&large);
+    // The same place in both trees, but `eat` failed, and the small one has no such state.
+    c.result("attack", Status::Running);
+    c.result("eat", Status::Failed);
+    for _ in 0..=TICKS_PER_SECOND {
+        c.step(&large);
+    }
+    assert_eq!(
+        small.save(&c.run),
+        small.save(&worldsim_core::ai::Run::default())
+    );
+    c.step(&small);
+}
+
+#[test]
+fn a_condition_that_had_its_turn_changes_nothing_when_it_stops() {
+    let states = [leaf("calm").when(high("y")), leaf("police")];
+    let root = StateDef::group("root", Pick::First, states).on_when([high("x")], "police");
+    let (names, tree) = build(root);
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.result("police", Status::Done);
+    assert_eq!(c.step(&tree), "+police");
+    c.result("police", Status::Running);
+    assert_eq!(c.step(&tree), "-police +police", "nothing else is open");
+    c.set("y", 1.0);
+    c.set("x", 0.0);
+    quiet(&tree, &mut c, Tree::LINGER + 5);
 }

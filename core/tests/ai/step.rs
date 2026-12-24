@@ -308,6 +308,9 @@ fn the_first_condition_that_holds_wins_and_the_character_does_not_flicker() {
     assert_eq!(c.step(&tree), "-hide +run");
     assert_eq!(c.step(&tree), "");
     c.set("x", 0.0);
+    for _ in 0..Tree::LINGER {
+        assert_eq!(c.step(&tree), "");
+    }
     assert_eq!(c.step(&tree), "-run +hide");
 }
 
@@ -325,6 +328,9 @@ fn scores_never_leave_the_state_that_a_condition_names() {
     c.set("x", 0.9);
     assert_eq!(c.step(&tree), "");
     c.set("z", 0.0);
+    for _ in 0..Tree::LINGER {
+        assert_eq!(c.step(&tree), "");
+    }
     assert_eq!(c.step(&tree), "-b +a");
 }
 

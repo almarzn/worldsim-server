@@ -18,6 +18,9 @@
 (* inputs alone. The promises have their own definitions, further down, and *)
 (* never use those of the design. From the design they only read what a     *)
 (* universe can see: the new path, and the first state that ended.          *)
+(*                                                                         *)
+(* A group with nothing left to try after a failure gives way like a closed *)
+(* one, so a step sees it as closed. proofs/reaction has the failures.      *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
@@ -31,6 +34,8 @@ CONSTANTS
     ReleaseEmpty,    \* a group without a task is only protected until what is inside it finishes
     CloseEmpty,      \* a group with nothing open inside is closed
     RulesFromRoot,   \* the condition nearest to the root wins as long as it holds
+    RulesInside,     \* a condition on a state only leads inside that state: other trees are refused
+    RulesLetGo,      \* a state that a condition chose is only protected while it holds
     RulesHold,       \* scores leave alone the state that a condition names, while it holds
     RulesKeep        \* ... and a group around it that starts over goes back there
 
@@ -192,7 +197,7 @@ StillChosen(d) ==
     /\ d \in chosen /\ d \notin finished
     /\ path[d] \in empty => ~\E f \in finished : f > d /\ ({path[e] : e \in d..(f - 1)} \subseteq empty)
 
-Checks(event, after, stay, best, shut, to, from) ==
+Checks(event, rule, after, stay, best, shut, to, from) ==
     LET named  == event # None /\ Reachable(event, shut) /\ Active(path, event)
         jumps  == event # None /\ Reachable(event, shut) /\ ~Active(path, event)
         safe   == {d \in DOMAIN path : StillChosen(d)
@@ -206,7 +211,7 @@ Checks(event, after, stay, best, shut, to, from) ==
         target == IF jumps THEN event ELSE after
         scores == ~moves
     IN [ chosen |-> {d \in safe : d < from} \cup
-                    (IF moves THEN {d \in DOMAIN PathTo[target] : d >= from \/ PathTo[target][d] = target}
+                    (IF moves /\ ~(jumps /\ rule) THEN {d \in DOMAIN PathTo[target] : d >= from \/ PathTo[target][d] = target}
                      ELSE {}),
          broken |->
             \* A transition leads where it says, and to the best states below.
@@ -234,9 +239,11 @@ Checks(event, after, stay, best, shut, to, from) ==
              THEN {} ELSE {"NeverEmpty"}) ]
 
 Next ==
-    \E best \in Bests, shut \in Shuts, event \in States \cup {None} :
+    \* `rule`: a condition leads to `event`, and not an event.
+    \E best \in Bests, shut \in Shuts, event \in States \cup {None}, rule \in BOOLEAN :
     \E after \in IF finished = {} THEN {None} ELSE States \cup {None}, stay \in 0..Len(path) :
         /\ Fits(best, shut)
+        /\ rule => event # None /\ Reachable(event, shut) /\ ~Active(path, event)
         /\ event # None /\ Reachable(event, shut) /\ ~Active(path, event)
               => after = None /\ stay = 0
         /\ stay > 0 => Reachable(path[stay], shut)
@@ -252,10 +259,10 @@ Next ==
                         THEN ((held \ IF ReleaseEmpty THEN Released ELSE {}) \cup named) \ finished
                         ELSE {}
                step  == Decide(path, finished, holds, leads, after, stay, best, shut)
-               seen  == Checks(event, after, stay, best, shut, step.to, step.from)
+               seen  == Checks(event, rule, after, stay, best, shut, step.to, step.from)
            IN
            /\ path' = step.to
-           /\ held' = IF RecordHold THEN {d \in holds : d < step.from} \cup step.new ELSE {}
+           /\ held' = IF RecordHold THEN {d \in holds : d < step.from} \cup (IF rule /\ RulesLetGo THEN {} ELSE step.new) ELSE {}
            /\ chosen' = seen.chosen \cap DOMAIN step.to
            /\ broken' = seen.broken
            \* A state that stays active keeps its result. A group without a task has none.
@@ -294,10 +301,12 @@ ConditionLeads ==
 
 \* While nothing changes around the character, it settles: with any two conditions on the root
 \* and one on "g", no state keeps ending and starting.
+InG == {s \in States : PathTo[s][1] = "g"}
+
 Quiet(now, r1, r2, r3, best, shut) ==
     LET rule  == Rule(now.path, r1, r2, r3, shut)
         step  == Decide(now.path, {}, now.held, rule.leads, None, rule.stay, best, shut)
-    IN [path |-> step.to, held |-> {d \in now.held : d < step.from} \cup step.new]
+    IN [path |-> step.to, held |-> {d \in now.held : d < step.from}]
 
 \* A state that already is where the conditions lead never ends, so three steps are enough: one
 \* for each condition.
@@ -305,7 +314,7 @@ Settles ==
     finished = {} /\ empty = {} =>
         \A best \in Bests, shut \in Shuts :
             Fits(best, shut) =>
-                \A r1, r2, r3 \in States \cup {None} :
+                \A r1, r2 \in States \cup {None}, r3 \in (IF RulesInside THEN InG ELSE States) \cup {None} :
                     LET one   == Quiet([path |-> path, held |-> held], r1, r2, r3, best, shut)
                         two   == Quiet(one, r1, r2, r3, best, shut)
                         three == Quiet(two, r1, r2, r3, best, shut)

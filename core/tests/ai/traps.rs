@@ -167,15 +167,18 @@ fn a_ring_behind_a_state_that_can_close_is_found() {
 fn a_state_that_is_never_the_first_open_one_is_on_no_ring() {
     let g = |b| StateDef::group("g", Pick::First, [b, leaf("c").on_done("a")]).task("d");
     let root = |b| best("root", [leaf("a").on_done("g"), g(b), leaf("flee")]);
-    assert_eq!(refused(root(leaf("b"))), None);
+    assert_eq!(refused(root(StateDef::leaf("b"))), None);
+    // It fails, and the next one takes its place.
+    assert_eq!(refused(root(leaf("b"))), Some(ring(&["a", "g"], "flee")));
+    assert_eq!(refused(root(leaf("b").on_failed("flee"))), None);
     assert_eq!(
-        refused(root(leaf("b").when(high("x")))),
+        refused(root(StateDef::leaf("b").when(high("x")))),
         Some(ring(&["a", "g"], "flee"))
     );
     // A group closes when a fact brings every score inside it to 0.
-    let scored = best("h", [leaf("b").utility(scored_by("x"))]);
+    let scored = best("h", [StateDef::leaf("b").utility(scored_by("x"))]);
     assert_eq!(refused(root(scored)), Some(ring(&["a", "g"], "flee")));
-    assert_eq!(refused(root(best("h", [leaf("b")]))), None);
+    assert_eq!(refused(root(best("h", [StateDef::leaf("b")]))), None);
 }
 
 #[test]
@@ -371,7 +374,7 @@ fn a_refused_tree_can_forget_the_state_it_names() {
         let forgotten: usize = forgotten.parse().unwrap();
         // Nothing beats the forgotten state. The other scores, and how each task ends, are drawn
         // until the character turns round without it.
-        let forgets = (0..3_000).any(|_| {
+        let forgets = (0..30_000).any(|_| {
             // Often equal, since a ring through two groups can need both to be the best.
             let scores = &mut shape.scores;
             scores.fill_with(|| random.pick(&[0.2, 0.4, 0.6, 0.8]));

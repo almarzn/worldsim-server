@@ -14,7 +14,7 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about five
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `hit/` | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | `state-tree/` | A transition leads where it says, and scores never undo it while it is protected. Only a transition leaves the state that a condition names. A state that still runs does not start over. A finished state is replaced at the next step, unless an event, a condition or a better state further up leads elsewhere. A better state wins, unless a transition leads elsewhere. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other. 11 sets of closed states, one event at a time, up to three conditions |
-| `reaction/` | A reaction goes to its end unless something new happens. A condition leads at once when it starts to hold, and only once. The end of the state it names is followed. No condition is forgotten. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a failure that lasts 3 steps, a move at any step. The states are side by side |
+| `reaction/` | A reaction goes to its end unless something new happens. A condition leads at once when it starts to hold, and only once. The end of the state it names is followed. A condition whose sequence was cut or failed leads again. A brief pause does not start it again, and once it has stopped, scores decide. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step. The states are side by side |
 | `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, and none is skipped. Its AI goes on like that of a twin who only paused since the save. When the tasks of its active states have changed, both start again from the top, which counts as a new start | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
@@ -65,8 +65,13 @@ Each variant removes one precaution:
 | `broken-reaction-cut` | A condition that held already waits for the end of a reaction | A soldier under threat never staggers for more than a tick |
 | `broken-hidden-condition` | The same, for a condition that another one hid when it started | The same, once the other one stops |
 | `broken-rising-waits` | A condition that starts to hold does not wait | The character finishes its reaction before it sees a new threat |
-| `broken-condition-firm` | Conditions only wait for an event or the end of a state | A condition that has stopped keeps the character from the next one |
-| `broken-again-and-again` | A condition has had its turn when its state finishes | The character calls the police at every tick |
+| `broken-condition-leads-outside` | A condition only leads inside the state it is written on | It pulls the character back and forth with scores |
+| `broken-condition-stuck`, `broken-condition-holds-on` in `reaction` | A state that a condition chose is only protected while it holds | A thief hides for ever |
+| `broken-brief-pause` | A condition stops only after a while | A fact that flickers cuts every reaction |
+| `broken-cut-for-good` | A sequence that something cut starts again | A citizen who is hit on the run strolls under the threat |
+| `broken-failed-for-good` | A condition still counts after a failure | A guard who misses never attacks again |
+| `broken-failed-condition` | Once its state has been left aside for a while | The guard attacks at every tick |
+| `broken-again-and-again` | A condition has had its turn when its sequence is done | The character calls the police at every tick |
 | `broken-finished-and-hit` | Even if an event leads elsewhere at that moment | The character calls the police twice |
 | `broken-never-again` | A condition counts again once it has stopped holding | The next threat is ignored |
 | `broken-end-ignored` | The end of the state that a condition names leads where it says | The character calls the police and never flees |
@@ -123,7 +128,7 @@ The `hit` model takes for granted that the store says who owns an entity, throug
 
 All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet.
 
-The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. The `reaction` model says what can interrupt a character, with states side by side. None of them covers several events in one tick, nor a group that takes the first open state. Tests cover the last two.
+The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. The `reaction` model says what can interrupt a character, with states side by side. None of them covers several events in one tick, nor a group that takes the first open state. In `state-tree`, a group with nothing left to try after a failure counts as closed, and the step where a condition stops is not told apart. Tests cover all of this.
 
 Two larger runs of `ai-save` also pass, and are not part of the check: 2 moves and 2 crashes in about three minutes (11.6 million states), and a change of AI with 4 ticks in 40 seconds. Change the `.cfg` files to repeat them.
 
@@ -136,12 +141,12 @@ To see a failure step by step, or a chart of the states, use `/pstack:statechart
 These tests play the models on the real code:
 
 - `core/tests/ai/choices.rs` plays `state-tree` with the same tree and inputs. It works out what each step must do by itself, and must reach as many situations as the first line of `design.cfg` says. It leaves out the conditions that lead somewhere.
-- `core/tests/ai/reaction.rs` plays the stories of `reaction`: a soldier under fire, a citizen who calls the police, a beast that cannot reach its prey.
+- `core/tests/ai/reaction.rs` plays the stories of `reaction`: a soldier under fire, a citizen who calls the police, a thief who hides, a guard who misses, a beast that cannot reach its prey.
 - `core/tests/ai/oracle.rs` holds the rules of the architecture, written a second time, and compares every step with them on 5,000 random trees. States there have several conditions, transitions of every kind and weights, up to 8 levels deep. It does not cover the curves of a score.
 - `core/tests/ai/settles.rs` checks that a character settles on 20,000 random trees where no task ends, with conditions on any state.
 - `core/tests/ai/traps.rs` checks the two kinds of trees that are refused at start-up. On 4,000 random trees, none that was accepted forgets the best state of a group. On 1,500, each one that was refused can really forget the state it names. The larger runs, with 60,000 trees each, also pass.
 - `core/tests/ai/exhaustive.rs` plays `ai-save` in every sequence of 4 ticks, with a save, a move, a crash or nothing before each one. The AI is a flat tree of two states, or a list of tasks.
-- `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI.
+- `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI. The second version of a tree has one more condition, before the others.
 - `core/tests/ai/memory.rs` learns a fixed set of traces in every order.
 
 None of the tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.

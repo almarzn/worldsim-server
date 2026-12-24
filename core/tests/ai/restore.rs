@@ -104,7 +104,6 @@ fn an_unknown_path_is_refused() {
         since: Tick::default(),
         finished: finished.to_vec(),
         held: Vec::new(),
-        firm: Vec::new(),
         conditions: Vec::new(),
         aside: Vec::new(),
     };
@@ -176,7 +175,6 @@ fn a_state_whose_tasks_changed_is_refused() {
             since: Tick::default(),
             finished: Vec::new(),
             held: Vec::new(),
-            firm: Vec::new(),
             conditions: Vec::new(),
             aside: Vec::new(),
         };

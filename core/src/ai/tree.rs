@@ -187,6 +187,10 @@ impl Tree {
         &self.states[usize::from(state.0)]
     }
 
+    pub(crate) fn has(&self, state: StateId) -> bool {
+        usize::from(state.0) < self.states.len()
+    }
+
     pub(crate) fn all(&self) -> impl Iterator<Item = (StateId, &State)> {
         (0..).map(StateId).zip(&self.states)
     }
@@ -267,8 +271,8 @@ impl StateDef {
         self
     }
 
-    /// When the state fails and no [`on_failed`](Self::on_failed) says what to do, scores leave it
-    /// aside for this many ticks, unless nothing else is open. One second by default.
+    /// When the state fails and no [`on_failed`](Self::on_failed) says what to do, it is
+    /// left aside for this many ticks, unless nothing else is open. One second by default.
     pub fn retry_after(mut self, ticks: u64) -> Self {
         self.retry_after = ticks;
         self
@@ -295,17 +299,16 @@ impl StateDef {
     /// Conditions that start to hold lead at once. After an event or the end of a state led
     /// somewhere, those that held already wait until that state finishes.
     ///
-    /// They lead there once. When `to` finishes, or when the end of a state inside it leads
-    /// elsewhere, they have to stop holding before they count again. So `to` can be the start of a
-    /// sequence. To stay in `to` for as long as they hold, use a task that does not finish, or a
-    /// group without a task.
+    /// They lead there once. When `to` and all that its end leads to are done, they have to stop
+    /// before they count again. If something else cuts that sequence, they lead to `to` again after
+    /// it. If a state of the sequence fails, they do so after its [`retry_after`](Self::retry_after).
+    ///
+    /// They stop once they have not held for [`Tree::LINGER`] ticks. If the character is still in
+    /// `to`, the AI chooses again. To stay in `to` for as long as they hold, use a task that does not
+    /// finish, or a group without a task.
     ///
     /// `to` must be inside this state, since the conditions only count while this state is active.
     /// To lead from one state to another, write them on the group around both.
-    ///
-    /// Once the conditions stop holding, `to` is like after any transition: scores leave it alone
-    /// until it finishes or closes. If its tasks never finish, only another transition or its own
-    /// conditions end it.
     pub fn on_when<S: Into<String>>(
         self,
         conditions: impl IntoIterator<Item = Condition<S>>,

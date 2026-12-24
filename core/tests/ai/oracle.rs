@@ -11,7 +11,7 @@ use worldsim_core::ai::{
 };
 
 const TREES: u64 = 5_000;
-const TICKS: u64 = 40;
+const TICKS: u64 = 80;
 const FACTS: [&str; 4] = ["f0", "f1", "f2", "f3"];
 const EVENTS: [&str; 3] = ["e0", "e1", "e2"];
 
@@ -42,23 +42,35 @@ struct Node {
 /// The n-th condition that leads somewhere, among those written on a state.
 type Clause = (usize, usize);
 
+/// How far a condition is with the character.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// It wants the character in its state.
+    Wants,
+    /// The end of that state led to this one, or on from there.
+    Follows(usize),
+    /// It got all it wanted.
+    Satisfied,
+}
+
 /// What a character is in the middle of.
 #[derive(Clone, Default)]
 struct Situation {
     /// The active states, from the root down.
     path: Vec<usize>,
-    /// Those that a transition chose. Scores leave them alone.
+    /// Those where an event or an end led. Scores leave them alone, and so do the conditions that
+    /// were there already.
     protected: BTreeSet<usize>,
-    /// Those where an event or an end led. Conditions that were true already leave them alone.
-    sequence: BTreeSet<usize>,
     /// The states that finished, and whether they succeeded.
     finished: BTreeMap<usize, bool>,
-    /// The conditions that were true, and those among them that have had their turn.
-    was_true: BTreeSet<Clause>,
-    had_turn: BTreeSet<Clause>,
+    /// The conditions that started, and when they were last true.
+    clauses: BTreeMap<Clause, (u64, Phase)>,
     /// The states that failed, and the tick when scores can take them again.
     failed: BTreeMap<usize, u64>,
 }
+
+/// A condition stops once it has not been true for this long.
+const STOPS_AFTER: u64 = 20;
 
 struct Rules<'a> {
     nodes: &'a [Node],
@@ -110,17 +122,14 @@ impl Rules<'_> {
         let node = &self.nodes[group];
         let mut open: Vec<_> = node.children.clone();
         open.retain(|&child| self.open(child));
-        if node.takes_first {
-            return open.first().copied();
-        }
         if !open.iter().all(|&child| self.skipped(child)) {
             open.retain(|&child| !self.skipped(child));
         }
         let better = |best, child| {
-            if self.score(child) > self.score(best) {
-                child
-            } else {
+            if node.takes_first || self.score(child) <= self.score(best) {
                 best
+            } else {
+                child
             }
         };
         open.into_iter().reduce(better)
@@ -158,30 +167,54 @@ impl Rules<'_> {
         targets.find(|&&target| self.reachable(target)).copied()
     }
 
-    fn is_true(&self, (state, n): Clause, had_turn: &BTreeSet<Clause>) -> bool {
-        let (limits, target) = &self.nodes[state].on_when[n];
-        self.all_hold(limits) && (self.reachable(*target) || had_turn.contains(&(state, n)))
+    fn target(&self, clause: Clause) -> usize {
+        self.nodes[clause.0].on_when[clause.1].1
     }
 
-    fn all_true(&self, path: &[usize], had_turn: &BTreeSet<Clause>) -> Vec<Clause> {
-        let clauses = path
-            .iter()
-            .flat_map(|&state| (0..self.nodes[state].on_when.len()).map(move |n| (state, n)));
+    fn is_true(&self, clause: Clause) -> bool {
+        self.all_hold(&self.nodes[clause.0].on_when[clause.1].0)
+    }
+
+    fn clauses_on(&self, path: &[usize]) -> Vec<Clause> {
+        let on = |&state: &usize| (0..self.nodes[state].on_when.len()).map(move |n| (state, n));
+        path.iter().flat_map(on).collect()
+    }
+
+    /// Adds the conditions on these states that start now.
+    fn start(&self, now: &mut Situation, states: &[usize], tick: u64) {
+        for clause in self.clauses_on(states) {
+            if self.is_true(clause) && self.reachable(self.target(clause)) {
+                now.clauses.entry(clause).or_insert((tick, Phase::Wants));
+            }
+        }
+    }
+
+    /// The conditions on the active states that want something they can get.
+    fn wanting(&self, now: &Situation) -> Vec<Clause> {
+        let active = if now.path.is_empty() {
+            &[0][..]
+        } else {
+            &now.path
+        };
+        let mut clauses = self.clauses_on(active);
+        clauses.retain(|clause| {
+            let target = self.target(*clause);
+            matches!(now.clauses.get(clause), Some((_, Phase::Wants)))
+                && self.reachable(target)
+                && !self.skipped(target)
+                && !self.way(target).iter().any(|s| self.failed.contains(s))
+        });
         clauses
-            .filter(|&clause| self.is_true(clause, had_turn))
-            .collect()
     }
 
-    /// Where the conditions that have not had their turn lead.
-    fn conditions_lead(&self, now: &Situation, all_true: &[Clause]) -> Option<usize> {
+    /// Where the conditions lead. `new`: those that have just started.
+    fn conditions_lead(&self, now: &Situation, new: &[Clause]) -> Option<usize> {
         // Every state that the character may go to is inside this one.
         let mut within: Vec<usize> = Vec::new();
-        let sequence = now.path.iter().rposition(|s| now.sequence.contains(s));
-        for &clause in all_true {
-            if now.had_turn.contains(&clause) {
-                continue;
-            }
-            let target = self.nodes[clause.0].on_when[clause.1].1;
+        let busy = now.path.iter().rposition(|s| now.protected.contains(s));
+        let busy = busy.map_or(&[][..], |last| &now.path[..=last]);
+        for clause in self.wanting(now) {
+            let target = self.target(clause);
             let way = self.way(target);
             let whole = self.down(way.clone());
             if now.path.contains(&target) {
@@ -190,9 +223,8 @@ impl Rules<'_> {
                 } else {
                     within
                 };
-            } else if whole.starts_with(&within) {
-                let busy = sequence.map_or(&[][..], |last| &now.path[..=last]);
-                if !now.was_true.contains(&clause) || whole.starts_with(busy) {
+            } else if self.is_true(clause) && whole.starts_with(&within) {
+                if new.contains(&clause) || whole.starts_with(busy) {
                     return Some(target);
                 }
                 within = if busy.len() > within.len() {
@@ -205,107 +237,182 @@ impl Rules<'_> {
         None
     }
 
+    /// Moves to `path`, where the first `keep` states go on.
+    fn go(
+        &self,
+        now: &mut Situation,
+        path: Vec<usize>,
+        keep: usize,
+        by: Option<(usize, By)>,
+        tick: u64,
+    ) {
+        let ends = &now.path[keep.min(now.path.len())..];
+        for (&clause, (_, phase)) in &mut now.clauses {
+            let target = self.target(clause);
+            let stage = match *phase {
+                Phase::Wants => target,
+                Phase::Follows(stage) => stage,
+                Phase::Satisfied => continue,
+            };
+            if !ends.contains(&stage) {
+                continue;
+            }
+            let failed = now.failed.contains_key(&target) || path.contains(&target);
+            *phase = match by {
+                Some((to, By::End)) => Phase::Follows(to),
+                None if *phase != Phase::Wants && !failed => Phase::Satisfied,
+                _ => Phase::Wants,
+            };
+        }
+        now.protected.retain(|s| path[..keep].contains(s));
+        now.failed.retain(|s, _| !path.contains(s));
+        self.start(now, &path[keep..], tick);
+        now.path = path;
+    }
+
     /// A transition: the way to its target, then the best states below.
-    fn lead(&self, now: &mut Situation, target: usize, by: By, most: usize) -> usize {
+    fn lead(&self, now: &mut Situation, target: usize, by: By, most: usize, tick: u64) -> usize {
         let way = self.way(target);
         let path = self.down(way.clone());
         let common = now.path.iter().zip(&path).take_while(|(a, b)| a == b);
         let keep = common.count().min(most);
-        if by == By::End {
-            // The sequence leaves the state of a condition: that condition has had its turn.
-            for clause in now.was_true.clone() {
-                let target = self.nodes[clause.0].on_when[clause.1].1;
-                if now.path[keep..].contains(&target) {
-                    now.had_turn.insert(clause);
-                }
-            }
-        }
-        let keep = go(now, path, keep);
-        let mut chosen = way[keep.min(way.len())..].to_vec();
-        chosen.push(target);
-        now.protected.extend(&chosen);
+        self.go(now, path, keep, Some((target, by)), tick);
         if by != By::Condition {
-            now.sequence.extend(chosen);
+            now.protected.extend(way.iter().skip(keep));
+            now.protected.insert(target);
         }
         keep
     }
 
+    /// Leaves aside the states that failed.
+    fn fail(&mut self, now: &mut Situation, tick: u64) {
+        now.failed.retain(|_, until| tick < *until);
+        for (&state, &success) in &now.finished {
+            if success || self.end_leads(&now.path, state, false).is_some() {
+                continue;
+            }
+            let until = tick + self.nodes[state].retry_after;
+            now.failed.insert(state, until);
+            // The sequence of a condition failed: it starts again from its first state, but later.
+            for (&clause, &(_, phase)) in &now.clauses {
+                if let Phase::Follows(stage) = phase
+                    && self.way(state).contains(&stage)
+                {
+                    now.failed.insert(self.target(clause), until);
+                }
+            }
+        }
+        self.failed = now.failed.keys().copied().collect();
+    }
+
+    /// Forgets the conditions that stopped, and returns the states that they alone kept.
+    fn stop(&self, now: &mut Situation, tick: u64) -> BTreeSet<usize> {
+        // The groups between a condition that stops and its state choose again.
+        let mut choose_again = BTreeSet::new();
+        let (stopped, mut clauses): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            std::mem::take(&mut now.clauses)
+                .into_iter()
+                .partition(|(_, (last, _))| tick - last > STOPS_AFTER);
+        let mut stopped: Vec<_> = stopped.into_iter().collect();
+        clauses.retain(|clause, (last, phase)| {
+            let target = self.target(*clause);
+            if self.is_true(*clause) && (*phase != Phase::Wants || self.reachable(target)) {
+                *last = tick;
+            }
+            true
+        });
+        now.clauses = clauses;
+        stopped.retain(|(clause, (_, phase))| {
+            *phase == Phase::Wants
+                && now.path.contains(&clause.0)
+                && now.path.contains(&self.target(*clause))
+        });
+        for (clause, _) in stopped {
+            let way = self.way(self.target(clause));
+            choose_again.extend(way.into_iter().skip_while(|&s| s != clause.0).skip(1));
+        }
+        choose_again
+    }
+
     /// Plays one step, and returns how many of the first states neither end nor start over.
     fn step(&mut self, now: &mut Situation, events: &[usize], tick: u64) -> usize {
+        for &finished in now.finished.keys() {
+            now.protected.remove(&finished);
+            let mut around = self.nodes[finished].parent;
+            while let Some(group) = around.filter(|&group| self.nodes[group].tasks == 0) {
+                now.protected.remove(&group);
+                around = self.nodes[group].parent;
+            }
+        }
+        self.fail(now, tick);
+        let choose_again = self.stop(now, tick);
+        let before: Vec<_> = now.clauses.keys().copied().collect();
         let active = if now.path.is_empty() {
             vec![0]
         } else {
             now.path.clone()
         };
-        for &finished in now.finished.keys() {
-            let mut over = vec![finished];
-            let mut around = self.nodes[finished].parent;
-            while let Some(group) = around.filter(|&group| self.nodes[group].tasks == 0) {
-                over.push(group);
-                around = self.nodes[group].parent;
-            }
-            now.protected.retain(|s| !over.contains(s));
-            now.sequence.retain(|s| !over.contains(s));
-        }
-        now.failed.retain(|_, until| tick < *until);
-        for (&state, &success) in &now.finished {
-            if !success && self.end_leads(&now.path, state, false).is_none() {
-                now.failed
-                    .insert(state, tick + self.nodes[state].retry_after);
-            }
-        }
-        self.failed = now.failed.keys().copied().collect();
-        // A state that failed at this very step is skipped, even if it can be taken again at once.
-        let all_true = self.all_true(&active, &now.had_turn);
-        now.had_turn.retain(|clause| all_true.contains(clause));
+        self.start(now, &active, tick);
+        let new: Vec<_> = now
+            .clauses
+            .keys()
+            .copied()
+            .filter(|c| !before.contains(c))
+            .collect();
 
         let event = self.event(now, &active, events);
-        let condition = self.conditions_lead(now, &all_true);
-        for &clause in &all_true {
-            let target = self.nodes[clause.0].on_when[clause.1].1;
-            if now.finished.contains_key(&target) {
-                now.had_turn.insert(clause);
+        let condition = self.conditions_lead(now, &new);
+        // Without a transition, the sequence of a condition stops at the state that finishes.
+        for (&clause, (_, phase)) in &mut now.clauses {
+            let stage = match *phase {
+                Phase::Wants => self.target(clause),
+                Phase::Follows(stage) => stage,
+                Phase::Satisfied => continue,
+            };
+            if let Some(&success) = now.finished.get(&stage)
+                && self.end_leads(&now.path, stage, success).is_none()
+            {
+                *phase = if success {
+                    Phase::Satisfied
+                } else {
+                    Phase::Wants
+                };
             }
         }
-        let was_true = std::mem::replace(&mut now.was_true, all_true.iter().copied().collect());
         if let Some(target) = event {
-            return self.lead(now, target, By::Event, usize::MAX);
+            return self.lead(now, target, By::Event, usize::MAX, tick);
         }
         if let Some(target) = condition {
-            return self.lead(now, target, By::Condition, usize::MAX);
+            return self.lead(now, target, By::Condition, usize::MAX, tick);
         }
 
         let mut named = Vec::new();
-        for clause in all_true.iter().filter(|c| !now.had_turn.contains(c)) {
-            let way = self.way(self.nodes[clause.0].on_when[clause.1].1);
+        for clause in self.wanting(now) {
+            let way = self.way(self.target(clause));
             if now.path.starts_with(&way) && way.len() > named.len() {
                 named = way;
             }
         }
-        let Some((depth, over)) = self.first_to_go(now, &named) else {
+        let Some((depth, over)) = self.first_to_go(now, &named, &choose_again) else {
             let path = self.down(active);
             let keep = now.path.len();
-            return go(now, path, keep);
+            self.go(now, path, keep, None, tick);
+            return keep;
         };
         if let Some(success) = over
             && let Some(target) = self.end_leads(&now.path, now.path[depth], success)
         {
-            return self.lead(now, target, By::End, depth);
+            return self.lead(now, target, By::End, depth, tick);
         }
-        if !now.finished.is_empty() {
-            let again = Situation {
-                was_true,
-                ..now.clone()
-            };
-            if let Some(target) = self.conditions_lead(&again, &all_true) {
-                return self.lead(now, target, By::Condition, usize::MAX);
-            }
+        if let Some(target) = self.conditions_lead(now, &new) {
+            return self.lead(now, target, By::Condition, usize::MAX, tick);
         }
         let above = if depth == 0 { &[0] } else { &now.path[..depth] };
         let back = over.is_some() && named.len() > above.len();
         let from = if back { named } else { above.to_vec() };
         let path = self.down(from);
-        go(now, path, depth)
+        self.go(now, path, depth, None, tick);
+        depth
     }
 
     fn event(&self, now: &mut Situation, active: &[usize], events: &[usize]) -> Option<usize> {
@@ -321,7 +428,6 @@ impl Rules<'_> {
                 handled.insert(event);
                 if !now.finished.contains_key(&target) {
                     now.protected.insert(target);
-                    now.sequence.insert(target);
                 }
             }
         }
@@ -329,7 +435,12 @@ impl Rules<'_> {
     }
 
     /// The first state from the root that is replaced, and its result if it finished.
-    fn first_to_go(&self, now: &Situation, named: &[usize]) -> Option<(usize, Option<bool>)> {
+    fn first_to_go(
+        &self,
+        now: &Situation,
+        named: &[usize],
+        choose_again: &BTreeSet<usize>,
+    ) -> Option<(usize, Option<bool>)> {
         for (depth, &state) in now.path.iter().enumerate() {
             if let Some(&success) = now.finished.get(&state) {
                 return Some((depth, Some(success)));
@@ -337,31 +448,21 @@ impl Rules<'_> {
             let Some(group) = self.nodes[state].parent else {
                 continue;
             };
-            let compared = !self.nodes[group].takes_first
-                && !now.protected.contains(&state)
-                && !named.contains(&state);
+            let free = !now.protected.contains(&state) && !named.contains(&state);
             let failed_inside = now.path[depth..].iter().any(|s| self.failed.contains(s));
-            let beaten = |best| {
-                self.score(best) > self.score(state) + self.nodes[group].bonus
-                    || failed_inside && self.skipped(state) && !self.skipped(best)
+            let gives_way = |best| {
+                let nothing_left = failed_inside && self.skipped(state) && !self.skipped(best);
+                let beaten = !self.nodes[group].takes_first
+                    && self.score(best) > self.score(state) + self.nodes[group].bonus;
+                let loses = beaten || choose_again.contains(&state) && best != state;
+                nothing_left || free && loses
             };
-            if !self.open(state) || compared && self.choose(group).is_some_and(beaten) {
+            if !self.open(state) || self.choose(group).is_some_and(gives_way) {
                 return Some((depth, None));
             }
         }
         None
     }
-}
-
-/// Moves to `path`, where the first `keep` states go on.
-fn go(now: &mut Situation, path: Vec<usize>, keep: usize) -> usize {
-    let goes_on = path[..keep].to_vec();
-    now.protected.retain(|s| goes_on.contains(s));
-    now.sequence.retain(|s| goes_on.contains(s));
-    now.had_turn.retain(|(s, _)| goes_on.contains(s) || *s == 0);
-    now.failed.retain(|s, _| !path.contains(s));
-    now.path = path;
-    keep
 }
 
 fn limit(random: &mut Random) -> Limit {
@@ -573,7 +674,7 @@ fn play(seed: u64) {
     let mut now = Situation::default();
     let mut since = Tick(0);
     let mut values = [0.5; 4];
-    let mut held = false;
+    let mut quiet = STOPS_AFTER + 1;
     let busy = random.pick(&[5, 25, 60]);
     for tick in 0..TICKS {
         if random.chance(40) {
@@ -640,21 +741,21 @@ fn play(seed: u64) {
         if let Some((limits, target)) = nodes[0].on_when.first() {
             let holds = rules.all_hold(limits);
             if holds
-                && !held
+                && quiet > STOPS_AFTER
+                && rules.failed.is_empty()
                 && rules.reachable(*target)
                 && happened.is_empty()
                 && !before.path.contains(target)
             {
                 assert!(path.contains(target), "tree {seed}, tick {tick}");
             }
-            held = holds;
+            quiet = if holds { 0 } else { quiet + 1 };
         }
 
         now.finished = path
             .iter()
             .filter_map(|&s| Some((s, result(&names, &world, s, nodes[s].tasks)?)))
             .collect();
-        now.was_true = rules.all_true(&path, &now.had_turn).into_iter().collect();
     }
 }
 

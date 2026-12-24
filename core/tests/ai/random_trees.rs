@@ -14,7 +14,8 @@ const FACTS: [&str; 3] = ["x", "y", "z"];
 
 struct Shape {
     children: Vec<Vec<usize>>,
-    /// The state that has one more task in the second version of the tree.
+    /// The state that has one more task in the second version of the tree. The root has one more
+    /// condition there.
     changes: usize,
 }
 
@@ -54,6 +55,10 @@ fn describe(shape: &Shape, state: usize, random: &mut Random, second: bool) -> S
     }
     if second && state == shape.changes {
         def = def.task("new");
+    }
+    if second && state == 0 && !children.is_empty() {
+        // It comes before the conditions that both versions have.
+        def = def.on_when([Condition::AtLeast("x", 0.6)], children[0].to_string());
     }
 
     let condition = |random: &mut Random| {
@@ -213,6 +218,7 @@ fn play(seed: u64, count: &mut Count) {
     let mut tree = &versions[0];
     let (mut life, mut twin) = (Life::default(), Life::default());
     let mut stored = Record::new(tree, &life, &twin);
+    let mut stored_by = tree;
     let mut sheet = Sheet(facts.map(|f| (f, 0.5)));
     for tick in 0..TICKS {
         let (saves, loads) = random.pick(&[
@@ -224,6 +230,7 @@ fn play(seed: u64, count: &mut Count) {
         ]);
         if saves {
             stored = Record::new(tree, &life, &twin);
+            stored_by = tree;
         }
         if loads {
             let before = tree;
@@ -232,12 +239,26 @@ fn play(seed: u64, count: &mut Count) {
             (life, twin, resumes) = stored.load(tree);
             assert!(resumes || !std::ptr::eq(before, tree) || !saves);
             if resumes {
+                let kept = tree.save(&life.run);
+                let mut expected = stored.saved.clone();
+                if std::ptr::eq(tree, &raw const versions[0]) {
+                    // Only the condition that this version does not have can be dropped.
+                    expected.conditions.retain(|condition| {
+                        condition.state != "0" || kept.conditions.contains(condition)
+                    });
+                }
+                assert_eq!(kept, expected, "tree {seed}, tick {tick}");
+                // The twin never leaves its server, so a new version of the tree is not for it.
+                if !std::ptr::eq(stored_by, tree) {
+                    twin.run = life.run.clone();
+                }
                 count.resumed += 1;
             } else {
                 count.started_over += 1;
             }
             // The next crash loads what this server wrote on arrival.
             stored = Record::new(tree, &life, &twin);
+            stored_by = tree;
         }
 
         if random.chance(50) {

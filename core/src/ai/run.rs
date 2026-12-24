@@ -1,7 +1,7 @@
 use super::score::first_best;
 use super::tree::{Kind, Pick, State, Trigger, all_hold};
-use super::{Ai, Facts, Input, Score, StateId, TaskId, Tree};
-use crate::Tick;
+use super::{Ai, Condition, Facts, Input, Score, StateId, TaskId, Tree};
+use crate::{TICKS_PER_SECOND, Tick};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -36,10 +36,9 @@ pub struct Run {
     pub(crate) since: Tick,
     /// The states of the path that finished at the last step, from the root down.
     pub(crate) finished: Vec<(usize, Status)>,
-    /// Depths of the states a transition chose. Scores do not compare them away.
+    /// Depths of the states where an event or the end of a state led. Scores leave them alone, and
+    /// the conditions that counted already wait for them.
     pub(crate) held: Vec<usize>,
-    /// Those of `held` where an event or an end led. The conditions that held already wait for them.
-    pub(crate) firm: Vec<usize>,
     pub(crate) conditions: Vec<Known>,
     /// The states that failed, and until when scores leave them aside.
     pub(crate) aside: Vec<(StateId, Tick)>,
@@ -59,14 +58,27 @@ impl Run {
     }
 }
 
-/// A condition that leads somewhere, and that held at the last step.
+/// A condition that leads somewhere, from the tick when it starts to hold until it has stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Known {
     state: StateId,
-    /// Its place among those written on `state`.
+    /// Its place among the transitions of `state`.
     index: usize,
-    /// The state it leads to has finished. It counts again once it has stopped holding.
-    spent: bool,
+    target: StateId,
+    turn: Turn,
+    /// The last tick when it held.
+    held: Tick,
+}
+
+/// What became of a condition since it started to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// It leads to its state, or the character is there.
+    Ready,
+    /// The end of its state led on. This is the depth of the state where that sequence is now.
+    Serving(usize),
+    /// Its sequence is done.
+    Spent,
 }
 
 /// A [`Run`] as plain data, to hand a character over or to keep it in a snapshot.
@@ -76,24 +88,25 @@ pub struct Saved {
     pub since: Tick,
     /// Results not yet acted on, each with the depth of its state.
     pub finished: Vec<(usize, Status)>,
-    /// Depths of the states a transition chose.
+    /// Depths of the states where an event or the end of a state led.
     pub held: Vec<usize>,
-    /// Those of `held` where an event or an end led.
-    pub firm: Vec<usize>,
     pub conditions: Vec<SavedCondition>,
     /// The states that failed, and until when scores leave them aside.
     pub aside: Vec<(String, Tick)>,
 }
 
-/// A condition that leads somewhere, and that held at the last step. If the next server does not
-/// know it, it counts as one that starts to hold.
+/// A condition that leads somewhere, and that has not stopped. If the next server does not know it,
+/// it starts again when it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedCondition {
+    /// The state it is written on, and the one it leads to.
     pub state: String,
-    /// Its place among those written on `state`.
-    pub index: usize,
-    /// The state it leads to has finished.
-    pub spent: bool,
+    pub target: String,
+    /// Its place among those written on `state` that lead to `target`.
+    pub nth: usize,
+    pub turn: Turn,
+    /// The last tick when it held.
+    pub held: Tick,
 }
 
 /// Where a saved character is, in the terms of its AI. Tasks go with it by name, so that a server
@@ -140,13 +153,15 @@ enum Cause {
     Condition,
 }
 
-/// A condition that holds and leads to an open state, or that is spent.
+/// A condition on an active state, at this step.
 struct Live {
     known: Known,
-    /// Whether it held at the last step already.
+    /// Whether it counted at the last step already.
     already: bool,
-    target: StateId,
-    path: Vec<StateId>,
+    /// The path it leads to, unless it does not hold or its target is closed.
+    path: Option<Vec<StateId>>,
+    /// Whether its target is closed or aside, or would only try again a state that is aside.
+    rests: bool,
 }
 
 /// What a choice depends on.
@@ -168,24 +183,34 @@ impl Now<'_> {
     }
 }
 
+/// Whether a condition still counts, some time after it last held.
+fn lingers(known: &Known, tick: Tick) -> bool {
+    tick.0.saturating_sub(known.held.0) <= Tree::LINGER
+}
+
 /// Where the conditions lead, if they do, and how many of the first states they protect.
 ///
 /// The one nearest to the root wins. Once its target is active, the others can only lead inside
-/// that target. One that held already does not end a state where an event or an end led: it waits,
-/// and so do those that it hides.
+/// that target. One that counted already does not end a state where an event or an end led: it
+/// waits, and so do those that it hides.
 fn lead(run: &Run, live: &[Live]) -> (Option<(StateId, Vec<StateId>)>, usize) {
-    let firm = run.firm.last().map_or(0, |depth| depth + 1);
+    let busy = run.held.last().map_or(0, |depth| depth + 1);
     let (mut lead, mut inside, mut keeps) = (None, 0, 0);
-    for condition in live.iter().filter(|condition| !condition.known.spent) {
-        let path = &condition.path;
-        if let Some(depth) = run.path.iter().position(|&s| s == condition.target) {
+    for condition in live {
+        if condition.known.turn != Turn::Ready || condition.rests {
+            continue;
+        }
+        if let Some(depth) = run.path.iter().position(|&s| s == condition.known.target) {
             inside = inside.max(depth + 1);
             keeps = keeps.max(depth + 1);
-        } else if lead.is_none() && path.starts_with(&run.path[..inside]) {
-            if condition.already && !path.starts_with(&run.path[..firm]) {
-                inside = inside.max(firm);
+        } else if let Some(path) = &condition.path
+            && lead.is_none()
+            && path.starts_with(&run.path[..inside])
+        {
+            if condition.already && !path.starts_with(&run.path[..busy]) {
+                inside = inside.max(busy);
             } else {
-                lead = Some((condition.target, path.clone()));
+                lead = Some((condition.known.target, path.clone()));
             }
         }
     }
@@ -209,7 +234,7 @@ fn common(a: &[StateId], b: &[StateId]) -> usize {
 impl Ai for Tree {
     fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks) {
         // A run of another tree starts over.
-        if !self.has_path(&run.path) {
+        if !self.fits(run) {
             *run = Run::default();
         }
         if run.path.is_empty() {
@@ -221,7 +246,7 @@ impl Ai for Tree {
         }
         run.entered = true;
         let change = self.change(run, input);
-        self.note(run, &change, input.facts);
+        self.note(run, &change, input);
         self.apply(run, change, input.now, tasks);
         self.tick(run, tasks);
     }
@@ -229,20 +254,24 @@ impl Ai for Tree {
     fn save(&self, run: &Run) -> Saved {
         // A run of another tree starts over, so it is saved as a new one.
         let new = Run::default();
-        let run = if self.has_path(&run.path) { run } else { &new };
+        let run = if self.fits(run) { run } else { &new };
         Saved {
             place: Place::States(run.path.iter().map(|&s| saved(self.get(s))).collect()),
             since: run.since,
             finished: run.finished.clone(),
             held: run.held.clone(),
-            firm: run.firm.clone(),
             conditions: run
                 .conditions
                 .iter()
-                .map(|known| SavedCondition {
-                    state: self.get(known.state).name.clone(),
-                    index: known.index,
-                    spent: known.spent,
+                .map(|known| {
+                    let (state, target, nth) = self.name_of(known);
+                    SavedCondition {
+                        state: state.to_owned(),
+                        target: target.to_owned(),
+                        nth,
+                        turn: known.turn,
+                        held: known.held,
+                    }
                 })
                 .collect(),
             aside: run
@@ -272,10 +301,9 @@ impl Ai for Tree {
             return Err(refused());
         }
         let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0)
-            && saved.held.windows(2).all(|w| w[0] < w[1])
-            && saved.firm.windows(2).all(|w| w[0] < w[1]);
+            && saved.held.windows(2).all(|w| w[0] < w[1]);
         let holds_fit = saved.held.iter().all(|&depth| depth < path.len())
-            && saved.firm.iter().all(|depth| saved.held.contains(depth));
+            && saved.conditions.iter().all(|known| known.turn.fits(&path));
         let results_fit = saved
             .finished
             .iter()
@@ -290,17 +318,10 @@ impl Ai for Tree {
             since: saved.since,
             finished: saved.finished.clone(),
             held: saved.held.clone(),
-            firm: saved.firm.clone(),
             conditions: saved
                 .conditions
                 .iter()
-                .filter_map(|known| {
-                    Some(Known {
-                        state: self.state(&known.state)?,
-                        index: known.index,
-                        spent: known.spent,
-                    })
-                })
+                .filter_map(|known| self.find_condition(known))
                 .collect(),
             aside: saved
                 .aside
@@ -319,7 +340,65 @@ fn saved(state: &State) -> SavedState {
     }
 }
 
+impl Turn {
+    fn fits(self, path: &[StateId]) -> bool {
+        !matches!(self, Turn::Serving(depth) if depth >= path.len())
+    }
+}
+
 impl Tree {
+    /// How long a condition still counts after it stopped holding, in ticks. A fact that goes back
+    /// and forth around its limit does not start it again.
+    pub const LINGER: u64 = TICKS_PER_SECOND;
+
+    /// Whether a run is one of this tree, as far as the tree can tell.
+    fn fits(&self, run: &Run) -> bool {
+        self.has_path(&run.path)
+            && run.aside.iter().all(|&(state, _)| self.has(state))
+            && run.conditions.iter().all(|known| {
+                self.has(known.state)
+                    && self
+                        .conditions(known.state)
+                        .any(|(index, _, target)| (index, target) == (known.index, known.target))
+                    && known.turn.fits(&run.path)
+            })
+    }
+
+    /// The conditions on a state that lead somewhere, each with its place and its target.
+    fn conditions(&self, state: StateId) -> impl Iterator<Item = (usize, &[Condition], StateId)> {
+        let transitions = self.get(state).transitions.iter().enumerate();
+        transitions.filter_map(|(index, transition)| match &transition.on {
+            Trigger::When(all) => Some((index, all.as_slice(), transition.to)),
+            Trigger::Done | Trigger::Failed | Trigger::Event(_) => None,
+        })
+    }
+
+    fn is_known(run: &Run, state: StateId, index: usize) -> bool {
+        let mut known = run.conditions.iter();
+        known.any(|known| known.state == state && known.index == index)
+    }
+
+    /// How a save names a condition. Its place alone would change with each one added before it.
+    fn name_of(&self, known: &Known) -> (&str, &str, usize) {
+        let same = self.conditions(known.state);
+        let before = same.filter(|&(index, _, to)| to == known.target && index < known.index);
+        let target = &self.get(known.target).name;
+        (&self.get(known.state).name, target, before.count())
+    }
+
+    fn find_condition(&self, saved: &SavedCondition) -> Option<Known> {
+        let (state, target) = (self.state(&saved.state)?, self.state(&saved.target)?);
+        let mut same = self.conditions(state).filter(|&(.., to)| to == target);
+        let (index, ..) = same.nth(saved.nth)?;
+        Some(Known {
+            state,
+            index,
+            target,
+            turn: saved.turn,
+            held: saved.held,
+        })
+    }
+
     fn has_path(&self, path: &[StateId]) -> bool {
         let mut parent = None;
         path.iter().enumerate().all(|(depth, &state)| {
@@ -373,8 +452,8 @@ impl Tree {
         self.pick(group, now).map(|(best, _)| best)
     }
 
-    /// The child to take, and whether it is worth trying: neither that child nor the one to take
-    /// inside it is aside. Scores only take one that is not when nothing else is open.
+    /// The child to take, and whether it is worth trying. One that is not is only taken when nothing
+    /// else is open.
     fn pick(&self, group: StateId, now: Now) -> Option<(StateId, bool)> {
         let Kind::Group { pick, children } = &self.get(group).kind else {
             return None;
@@ -383,22 +462,25 @@ impl Tree {
             .iter()
             .copied()
             .filter(|&c| self.open(c, now.facts));
-        let worth = |child| {
-            let inside = || self.pick(child, now).is_none_or(|(_, worth)| worth);
-            !now.is_aside(child) && inside()
+        let best = |options: &mut dyn Iterator<Item = StateId>| match pick {
+            Pick::First => options.next(),
+            Pick::Best { .. } => {
+                first_best(options.map(|child| (child, self.score(child, now.facts))))
+                    .map(|best| best.0)
+            }
         };
-        if *pick == Pick::First {
-            return open.map(|child| (child, worth(child))).next();
-        }
-        let scored = |child| (child, self.score(child, now.facts));
         if now.aside.is_empty() {
-            return first_best(open.map(scored)).map(|best| (best.0, true));
+            return best(&mut { open }).map(|child| (child, true));
         }
-        let open: Vec<_> = open.map(|child| (scored(child), worth(child))).collect();
-        [true, false].into_iter().find_map(|worth| {
-            let options = open.iter().filter(|option| option.1 == worth);
-            first_best(options.map(|option| option.0)).map(|best| (best.0, worth))
-        })
+        let (worth, others): (Vec<_>, Vec<_>) = open.partition(|&child| self.worth(child, now));
+        let worth = best(&mut worth.into_iter()).map(|child| (child, true));
+        worth.or_else(|| best(&mut others.into_iter()).map(|child| (child, false)))
+    }
+
+    /// Whether a state is worth trying: it is not aside, and neither is all that it could try
+    /// inside.
+    fn worth(&self, state: StateId, now: Now) -> bool {
+        !now.is_aside(state) && self.pick(state, now).is_none_or(|(_, worth)| worth)
     }
 
     /// Extends a path downwards to a leaf. It stops at the root when nothing is open.
@@ -412,12 +494,15 @@ impl Tree {
         path
     }
 
-    /// The path a transition to `target` leads to, unless a state on the way is closed.
+    /// Whether a transition can lead to this state: no state on the way is closed.
+    fn is_open(&self, target: StateId, facts: &dyn Facts) -> bool {
+        self.way(target).iter().all(|&s| self.open(s, facts))
+    }
+
+    /// The path a transition to `target` leads to, if one can.
     fn path_to(&self, target: StateId, now: Now) -> Option<Vec<StateId>> {
-        let path = self.way(target);
-        path.iter()
-            .all(|&s| self.open(s, now.facts))
-            .then(|| self.descend(path, now))
+        self.is_open(target, now.facts)
+            .then(|| self.descend(self.way(target), now))
     }
 
     /// What one step changes: an event comes first, then a condition that leads elsewhere. Then the
@@ -438,26 +523,30 @@ impl Tree {
     }
 
     fn next(&self, run: &mut Run, input: &Input, now: Now) -> Change {
-        let mut live = self.live(run, now);
+        let mut live = self.live(run, input.now, now);
+        let freed = self.forget_stopped(run, &live, input.now, now);
         let event = self.event(run, input, now);
-        let (lead, _) = lead(run, &live);
-        // The end of the state where a condition leads counts, whatever comes first.
+        let (first_lead, _) = lead(run, &live);
         for condition in &mut live {
-            let depth = run.path.iter().position(|&s| s == condition.target);
-            condition.known.spent |= run.finished.iter().any(|&(d, _)| Some(d) == depth);
+            condition.known.turn = self.turn_after_end(run, condition.known, now);
         }
-        run.conditions = live.iter().map(|condition| condition.known).collect();
+        for index in 0..run.conditions.len() {
+            run.conditions[index].turn = self.turn_after_end(run, run.conditions[index], now);
+        }
         if let Some((target, path)) = event {
             return lead_to(run, target, path, Cause::Event);
         }
-        if let Some((target, path)) = lead {
+        if let Some((target, path)) = first_lead {
             return lead_to(run, target, path, Cause::Condition);
         }
 
         let first = run.finished.first().copied();
         let below = first.map_or(run.path.len(), |(depth, _)| depth);
-        let (next, keeps) = self::lead(run, &live);
-        let beaten = (1..below).find(|&depth| self.beaten(run, depth, keeps, now));
+        let (next, keeps) = lead(run, &live);
+        let beaten = (1..below).find(|&depth| {
+            let free = depth >= keeps && !run.held.contains(&depth);
+            self.beaten(run, depth, free, freed.contains(&depth), now)
+        });
         let follow = first.and_then(|(depth, status)| self.follow(run, depth, status, now));
         if let (Some((target, path)), Some((depth, _)), None) = (follow, first, beaten) {
             let mut change = lead_to(run, target, path, Cause::End);
@@ -491,13 +580,12 @@ impl Tree {
                 .rev()
                 .take_while(|&depth| self.get(run.path[depth]).tasks.is_empty());
             let last = around.last().unwrap_or(finished);
-            for depths in [&mut run.held, &mut run.firm] {
-                depths.retain(|depth| !(last..=finished).contains(depth));
-            }
+            run.held.retain(|depth| !(last..=finished).contains(depth));
         }
     }
 
-    /// Leaves a state that failed aside for a while, unless a transition says what to do.
+    /// Leaves a state that failed aside for a while, unless a transition says what to do. If it was in
+    /// the sequence of a condition, the state where that sequence starts is left aside as well.
     fn set_aside(&self, run: &mut Run, input: &Input) {
         run.aside.retain(|&(_, until)| until > input.now);
         let now = Now {
@@ -505,11 +593,20 @@ impl Tree {
             aside: &[],
         };
         for &(depth, status) in &run.finished {
-            if status == Status::Failed && self.follow(run, depth, status, now).is_none() {
-                let state = run.path[depth];
-                let until = Tick(input.now.0.saturating_add(self.get(state).retry_after));
-                run.aside.retain(|&(aside, _)| aside != state);
+            if status != Status::Failed || self.follow(run, depth, status, now).is_some() {
+                continue;
+            }
+            let failed = run.path[depth];
+            let until = Tick(input.now.0.saturating_add(self.get(failed).retry_after));
+            let mut aside = |state| {
+                run.aside.retain(|&(known, _)| known != state);
                 run.aside.push((state, until));
+            };
+            aside(failed);
+            for known in &run.conditions {
+                if matches!(known.turn, Turn::Serving(start) if start <= depth) {
+                    aside(known.target);
+                }
             }
         }
     }
@@ -546,51 +643,99 @@ impl Tree {
                 handled.push(event);
                 if run.finished.iter().all(|&(finished, _)| finished != depth) {
                     hold(&mut run.held, depth);
-                    hold(&mut run.firm, depth);
                 }
             }
         }
         None
     }
 
-    /// The conditions on the active states that count or are spent, the nearest to the root first.
-    fn live(&self, run: &Run, now: Now) -> Vec<Live> {
-        let active = Tree::active(run).iter();
-        active
-            .flat_map(|&state| self.conditions_on(state, &run.conditions, now))
-            .collect()
-    }
-
-    fn conditions_on(&self, state: StateId, known: &[Known], now: Now) -> Vec<Live> {
-        let conditions = self.get(state).transitions.iter().filter_map(|transition| {
-            let Trigger::When(all) = &transition.on else {
-                return None;
-            };
-            Some((all, transition.to))
-        });
+    /// The conditions on the active states that count, the nearest to the root first.
+    fn live(&self, run: &Run, tick: Tick, now: Now) -> Vec<Live> {
         let mut live = Vec::new();
-        for (index, (all, target)) in conditions.enumerate() {
-            if !all_hold(all, now.facts) {
-                continue;
+        for &state in Tree::active(run) {
+            for (index, all, target) in self.conditions(state) {
+                let before = run.conditions.iter();
+                let before = before
+                    .copied()
+                    .find(|known| known.state == state && known.index == index)
+                    .filter(|known| lingers(known, tick));
+                let path = all_hold(all, now.facts)
+                    .then(|| self.path_to(target, now))
+                    .flatten();
+                let known = match (before, &path) {
+                    (Some(known), _) => known,
+                    (None, Some(_)) => Known {
+                        state,
+                        index,
+                        target,
+                        turn: Turn::Ready,
+                        held: tick,
+                    },
+                    (None, None) => continue,
+                };
+                let way = self.way(target);
+                let usable = way
+                    .iter()
+                    .all(|&s| self.open(s, now.facts) && !now.is_aside(s));
+                live.push(Live {
+                    known,
+                    already: before.is_some(),
+                    path,
+                    rests: !usable || !self.worth(target, now),
+                });
             }
-            let before = known.iter().find(|k| k.state == state && k.index == index);
-            let spent = before.is_some_and(|known| known.spent);
-            let path = self.path_to(target, now);
-            if path.is_none() && !spent {
-                continue;
-            }
-            live.push(Live {
-                known: Known {
-                    state,
-                    index,
-                    spent,
-                },
-                already: before.is_some(),
-                target,
-                path: path.unwrap_or_default(),
-            });
         }
         live
+    }
+
+    /// Keeps the conditions that have not stopped, even those of a state that is not active any
+    /// more, and adds those that start. Returns the depths of the states that the others kept, where
+    /// the group chooses again as if it started.
+    fn forget_stopped(&self, run: &mut Run, live: &[Live], tick: Tick, now: Now) -> Vec<usize> {
+        let mut freed = Vec::new();
+        let mut conditions = std::mem::take(&mut run.conditions);
+        conditions.retain_mut(|known| {
+            let Trigger::When(all) = &self.get(known.state).transitions[known.index].on else {
+                return false;
+            };
+            // A closed target counts for nothing, but a condition that had its turn keeps it.
+            let counts = known.turn != Turn::Ready || self.is_open(known.target, now.facts);
+            if counts && all_hold(all, now.facts) && lingers(known, tick) {
+                known.held = tick;
+            }
+            let stays = lingers(known, tick);
+            let depth = |state| run.path.iter().position(|&s| s == state);
+            if let (false, Turn::Ready, Some(from), Some(to)) =
+                (stays, known.turn, depth(known.state), depth(known.target))
+            {
+                freed.extend(from + 1..=to);
+            }
+            stays
+        });
+        let new = live.iter().filter(|condition| !condition.already);
+        conditions.extend(new.map(|condition| condition.known));
+        run.conditions = conditions;
+        freed
+    }
+
+    /// What becomes of a condition when its state, or the sequence that it started, finishes. If a
+    /// transition follows, [`Tree::note`] sees where the character goes.
+    fn turn_after_end(&self, run: &Run, known: Known, now: Now) -> Turn {
+        let depth = match known.turn {
+            Turn::Ready => run.path.iter().position(|&s| s == known.target),
+            Turn::Serving(depth) => Some(depth),
+            Turn::Spent => None,
+        };
+        let end = run.finished.iter().find(|end| Some(end.0) == depth);
+        match end {
+            Some(&(depth, status)) if self.follow(run, depth, status, now).is_none() => {
+                match status {
+                    Status::Failed => Turn::Ready,
+                    Status::Done | Status::Running => Turn::Spent,
+                }
+            }
+            _ => known.turn,
+        }
     }
 
     /// Where the end of a state leads: by its transition, or by that of the nearest group around it.
@@ -609,70 +754,81 @@ impl Tree {
             .find_map(|transition| Some((transition.to, self.path_to(transition.to, now)?)))
     }
 
-    /// Whether the state at this depth has closed or, unless something protects it, whether one
-    /// beside it beats it and its bonus. `keeps`: how many states the conditions protect.
-    fn beaten(&self, run: &Run, depth: usize, keeps: usize, now: Now) -> bool {
+    /// Whether the state at this depth has closed, or one beside it takes its place. `free`: nothing
+    /// protects it from scores. `freed`: the condition that kept it has just stopped.
+    fn beaten(&self, run: &Run, depth: usize, free: bool, freed: bool, now: Now) -> bool {
         let (parent, active) = (run.path[depth - 1], run.path[depth]);
         if !self.open(active, now.facts) {
             return true;
         }
-        let Kind::Group {
-            pick: Pick::Best { keep_bonus },
-            ..
-        } = self.get(parent).kind
-        else {
-            return false;
-        };
-        if depth < keeps || run.held.contains(&depth) {
-            return false;
-        }
         let Some((best, worth)) = self.pick(parent, now) else {
             return false;
         };
-        // What failed inside has nothing else to try.
-        let stuck = run.path[depth..].iter().any(|state| now.is_aside(*state))
-            && self.pick(active, now).is_some_and(|(_, worth)| !worth);
+        // What failed inside has nothing else to try, so the group gives way as if it had failed.
+        let failed_inside = run.path[depth..].iter().any(|&state| now.is_aside(state));
+        if worth && failed_inside && !self.worth(active, now) {
+            return true;
+        }
         let score = |state| self.score(state, now.facts).get();
-        (stuck && worth) || score(best) > score(active) + keep_bonus.get()
+        let better = match self.get(parent).kind {
+            Kind::Group {
+                pick: Pick::Best { keep_bonus },
+                ..
+            } => score(best) > score(active) + keep_bonus.get(),
+            Kind::Group { .. } | Kind::Leaf => false,
+        };
+        free && (better || freed && best != active)
     }
 
     /// Updates what the character remembers of transitions, for the path that comes next.
-    fn note(&self, run: &mut Run, change: &Change, facts: &dyn Facts) {
+    fn note(&self, run: &mut Run, change: &Change, input: &Input) {
         let Change { path, keep, target } = change;
-        if let Some((_, Cause::End)) = target {
-            // The end of a state led out of the one that a condition names.
-            for known in &mut run.conditions {
-                let to = self.condition_target(*known);
-                let depth = run.path.iter().position(|&s| Some(s) == to);
-                known.spent |= depth.is_some_and(|depth| depth >= *keep);
+        for index in 0..run.conditions.len() {
+            let known = run.conditions[index];
+            let depth = match known.turn {
+                Turn::Ready => run.path.iter().position(|&s| s == known.target),
+                Turn::Serving(depth) => Some(depth),
+                Turn::Spent => None,
+            };
+            if depth.is_none_or(|depth| depth < *keep) {
+                continue;
             }
+            let again = path.contains(&known.target)
+                || run.aside.iter().any(|&(state, _)| state == known.target);
+            run.conditions[index].turn = match (target, known.turn) {
+                // The sequence goes on.
+                (Some((depth, Cause::End)), _) => Turn::Serving(*depth),
+                // Scores ended it, and it did not fail.
+                (None, Turn::Serving(_)) if !again => Turn::Spent,
+                // Something cut it, or it failed: it starts again later.
+                _ => Turn::Ready,
+            };
         }
-        run.conditions
-            .retain(|known| path[..(*keep).max(1)].contains(&known.state));
-        // Those of the states that start now held already.
-        let now = Now { facts, aside: &[] };
+        // The conditions of the states that start now count already.
+        let now = Now {
+            facts: input.facts,
+            aside: &[],
+        };
         for &state in &path[(*keep).max(1)..] {
-            let live = self.conditions_on(state, &[], now);
-            run.conditions
-                .extend(live.into_iter().map(|condition| condition.known));
-        }
-        for depths in [&mut run.held, &mut run.firm] {
-            depths.retain(|depth| depth < keep);
-        }
-        if let Some((target, cause)) = *target {
-            for depth in (*keep..target).chain([target]) {
-                hold(&mut run.held, depth);
-                if cause != Cause::Condition {
-                    hold(&mut run.firm, depth);
+            for (index, all, target) in self.conditions(state) {
+                let new = !Tree::is_known(run, state, index);
+                if new && all_hold(all, now.facts) && self.path_to(target, now).is_some() {
+                    run.conditions.push(Known {
+                        state,
+                        index,
+                        target,
+                        turn: Turn::Ready,
+                        held: input.now,
+                    });
                 }
             }
         }
-    }
-
-    fn condition_target(&self, known: Known) -> Option<StateId> {
-        let transitions = self.get(known.state).transitions.iter();
-        let mut conditions = transitions.filter(|t| matches!(t.on, Trigger::When(_)));
-        conditions.nth(known.index).map(|transition| transition.to)
+        run.held.retain(|depth| depth < keep);
+        if let Some((target, Cause::Event | Cause::End)) = *target {
+            for depth in (*keep..target).chain([target]) {
+                hold(&mut run.held, depth);
+            }
+        }
     }
 
     fn enter(&self, state: StateId, tasks: &mut dyn Tasks) {

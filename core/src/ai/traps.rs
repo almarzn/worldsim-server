@@ -190,7 +190,7 @@ fn way_between(
 }
 
 /// Whether the character can choose its way down these states. A group that takes the first open
-/// child never reaches those after one that cannot close.
+/// child never reaches those after one that can neither close nor fail.
 fn can_descend(tree: &Tree, way: &[StateId]) -> bool {
     way.windows(2).all(|step| match &tree.get(step[0]).kind {
         Kind::Group {
@@ -198,23 +198,35 @@ fn can_descend(tree: &Tree, way: &[StateId]) -> bool {
             children,
         } => {
             let before = children.iter().take_while(|&&child| child != step[1]);
-            before.copied().all(|child| can_close(tree, child))
+            before.copied().all(|child| can_give_way(tree, child))
         }
         Kind::Group { .. } | Kind::Leaf => true,
     })
 }
 
-fn can_close(tree: &Tree, state: StateId) -> bool {
+fn can_give_way(tree: &Tree, state: StateId) -> bool {
     let found = tree.get(state);
     let empty = match &found.kind {
         Kind::Leaf => false,
         Kind::Group { pick, children } => children.iter().all(|&child| {
             let utility = &tree.get(child).utility;
             let scores = !utility.considerations.is_empty() || utility.weight == Score::ZERO;
-            matches!(pick, Pick::Best { .. }) && scores || can_close(tree, child)
+            matches!(pick, Pick::Best { .. }) && scores || can_give_way(tree, child)
         }),
     };
-    empty || !found.conditions.is_empty()
+    empty || !found.conditions.is_empty() || can_fail(tree, state)
+}
+
+/// Whether the state can fail without a transition that always says what to do then.
+fn can_fail(tree: &Tree, state: StateId) -> bool {
+    let around = tree.way(state);
+    let mut transitions = around.iter().flat_map(|&s| &tree.get(s).transitions);
+    let handled = transitions.any(|transition| {
+        let target = tree.way(transition.to);
+        let never_closes = target.iter().all(|&s| tree.get(s).conditions.is_empty());
+        transition.on.follows(Status::Failed) && never_closes
+    });
+    !tree.get(state).tasks.is_empty() && !handled
 }
 
 fn can_hold_together(some: &[Condition], others: &[Condition]) -> bool {
