@@ -12,11 +12,30 @@ Every layout sees the same players on the same paths, with 16 servers.
 
 Load of a server = entities it owns + 0.25 per ghost it receives. The 0.25 is a guess, so other values are tried too.
 
-## Answer
+## Answer: no planes, gang wars
 
-**Use 100 m cells handed to servers in groups, and hand an entity over only once it is 50 m past the line.**
+**100 m cells stay ahead of weighted Voronoi, by a small lead.** Hand an entity over only once it is 50 m past the line.
 
-Mean of 30 runs per layout: 3 scenarios, 2 mixes of players, 5 seeds. The score uses the rule above.
+Mean of 30 runs per layout: rush hour, gang wars and the motorway convoy, 2 mixes of players, 5 seeds. Every layout was tuned again for these conditions.
+
+| Layout | Score | Ghosts per 100 players | Handovers per player per hour | Busiest server, 1 is ideal | Shots that cross servers |
+| --- | --- | --- | --- | --- | --- |
+| **100 m cells** | **0.861** | 30.1 | 7.9 | 1.43 | 3.6% |
+| Weighted Voronoi | 0.891 | 31.3 | 7.3 | 1.66 | 1.8% |
+| k-d tree | 0.948 | 34.4 | 8.1 | 1.62 | 3.1% |
+| Quadtree | 1.021 | 36.8 | 8.6 | 1.80 | 1.8% |
+| Fixed grid | disqualified | 14.8 | 5.2 | 6.95 | 0.5% |
+
+- **The lead does not pass rule 3.** Cells beat Voronoi by 3.3% on average and on each of the 5 seeds, between 1.5% and 6.1%. The scores of one layout spread more than that from seed to seed. Without the margin the two tie.
+- **Each has its strength.** Cells put 14% less load on the busiest server. Voronoi hands over 7% less and cuts half as many shots between two servers.
+- **The score leaves the cut shots out.** They were added with the gang wars, and the rule was older. Each shot that lands across a border needs an acknowledged message.
+- **Next thing to try:** make a border through a fight cost more in the cell layout. Cells can go around a fight, a straight Voronoi border cannot. This is not measured.
+
+**Gang wars.** 40 gangs of 20 to 80 members meet two by two in 20 places. Members drive there, fight on foot within about 100 m, and shoot once per second. Each war moves to a place close by every 400 s. The shares of `Docs` and `Action` give the planes' part to cars.
+
+## First study: planes and a concert
+
+100 m cells win. Mean of 30 runs per layout: 3 scenarios, 2 mixes of players, 5 seeds. The score uses the rule above.
 
 | Layout | Score | Score by seed | Ghosts per 100 players | Handovers per player per hour | Busiest server, 1 is ideal | Back within 5 s |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -39,7 +58,7 @@ Mean of 30 runs per layout: 3 scenarios, 2 mixes of players, 5 seeds. The score 
 - **Map:** 32 by 24 km around Montpellier, from the BBBike extract of OpenStreetMap, SHA-256 `5b45dfff...`. Real streets, one-way roads, the A9 and the airport runway.
 - **Players:** half start where buildings are, half around the center. `Docs` uses the shares of `docs/architecture.md`. `Action` has 45% cars, 10% motorbikes on the motorway and 5% planes.
 - **Time:** 20 minutes per run, 10 steps per second. The first minute is not measured.
-- **Fairness:** every layout got its own settings on seeds 101 and 102. Results use seeds 1 to 5. Adaptive layouts see the same census and wait 30 s between two maps.
+- **Fairness:** every layout got its own settings on seeds 101 and 102. Results use seeds 1 to 5. `results/no-planes-candidates.tsv` lists the settings tried for the second study. Adaptive layouts see the same census and wait 30 s between two maps.
 - **Updates:** 20 per second per ghost. Traffic from servers to gateways is the same for every layout, so it is left out.
 
 ## What this does not tell you
@@ -50,6 +69,6 @@ Mean of 30 runs per layout: 3 scenarios, 2 mixes of players, 5 seeds. The score 
 
 ## Run it again
 
-`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. The map changes every week, so a new download gives slightly different numbers.
+`run.sh WORK_DIR` downloads the map, repeats the final runs of both studies, recounts the recordings and draws the video. `results/` holds the numbers behind this page. The map changes every week, so a new download gives slightly different numbers.
 
 Map data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).

@@ -55,27 +55,6 @@ pub struct Tuning {
     pub trigger: f32,
 }
 
-impl Family {
-    pub fn tunings(self) -> Vec<Tuning> {
-        let borders: &[f32] = match self {
-            Family::Grid => {
-                return vec![Tuning {
-                    border: 0.0,
-                    trigger: f32::INFINITY,
-                }];
-            }
-            Family::Quadtree => &[1.0, 3.0, 6.0],
-            Family::Cells => &[0.3, 1.0, 3.0],
-            Family::Voronoi => &[0.5, 2.0, 6.0],
-            Family::Kd => &[0.3, 1.0, 3.0, 10.0],
-        };
-        borders
-            .iter()
-            .flat_map(|&border| [1.1, 1.2, 1.5, 2.0].map(|trigger| Tuning { border, trigger }))
-            .collect()
-    }
-}
-
 #[derive(Clone)]
 enum Shape {
     Labels(Vec<u8>),

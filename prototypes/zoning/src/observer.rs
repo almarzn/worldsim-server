@@ -93,6 +93,9 @@ pub struct Totals {
     pub samples: u64,
     pub rebalances: u64,
     pub plane_ghosts: u64,
+    pub shots: u64,
+    /// Shots whose target belongs to another server.
+    pub crossed: u64,
     /// For each ghost cost, the busiest server over the ideal share, one value per sample.
     pub peaks: [Vec<f32>; 4],
 }
@@ -248,6 +251,12 @@ impl Observer {
         for (peaks, cost) in self.totals.peaks.iter_mut().zip(GHOST_COSTS) {
             peaks.push(peak(cost));
         }
+    }
+
+    pub fn count_shots(&mut self, shots: &[(usize, usize)]) {
+        self.totals.shots += shots.len() as u64;
+        let split = |s: &&(usize, usize)| self.owners[s.0] != self.owners[s.1];
+        self.totals.crossed += shots.iter().filter(split).count() as u64;
     }
 
     /// Asks for a new map when one server stays too busy for a while.

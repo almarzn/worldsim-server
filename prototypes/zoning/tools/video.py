@@ -1,8 +1,8 @@
 """Draw the comparison video from recordings and results.
 
-usage: video.py MAP_DIR RECORDINGS_DIR RESULTS.json AIR.json NO_MARGIN.json OUT.mp4 [--still SECOND OUT.png]
+usage: video.py MAP_DIR RECORDINGS_DIR RESULTS.json OUT.mp4 [--scenes 9,11,12] [--still PREFIX SECOND...]
 
-RECORDINGS_DIR holds one recording per scenario: RushHour, Concert, Convoy.
+RECORDINGS_DIR holds one recording per scenario: RushHour, GangWar, Convoy.
 """
 import json
 import math
@@ -31,11 +31,11 @@ ZONES = np.array([
     (128, 138, 70), (92, 104, 200), (76, 158, 116), (200, 112, 74), (120, 90, 160), (62, 138, 170), (176, 156, 64),
     (150, 80, 110), (96, 150, 140)], np.float32)
 INK, SOFT, DARK, PANEL = (240, 243, 248), (160, 170, 185), (13, 17, 24), (24, 30, 41)
-GOOD, GHOST = (110, 220, 140), (255, 240, 60)
+GOOD, GHOST, SPLIT = (110, 220, 140), (255, 240, 60), (255, 60, 60)
 FONTS = "/usr/share/fonts/opentype/inter/Inter-{}.otf"
 
 map_dir, record_dir = Path(sys.argv[1]), Path(sys.argv[2])
-results, air, no_margin = (json.loads(Path(p).read_text()) for p in sys.argv[3:6])
+results = json.loads(Path(sys.argv[3]).read_text())
 
 
 @lru_cache(None)
@@ -60,6 +60,7 @@ class Recording:
         self.heads = np.array(self.maps[:, :8]).view("<u4")
         self.series = np.loadtxt(d / "series.tsv").reshape(-1, 5, 5)
         self.kinds = np.fromfile(d / "kinds.bin", "u1")
+        self.wars = np.fromfile(d / "wars.bin", "u1")
         self.first = int(self.series[0, 0, 0])
         self.last = len(self.places) - 1
 
@@ -184,6 +185,22 @@ def scene(name, layout, second, view, tint=0.42, radius=1, ghosts=False):
     return image
 
 
+def fights(name, layout, second):
+    """Fighters on site, and whether their fight is split between servers."""
+    r, index, t = recording(name), LAYOUTS.index(layout), int(recording(name).at(second))
+    where, owners = r.places[t, :, :2].astype(np.float32), r.states[t, index] & 15
+    on_site, split, count = np.zeros(PLAYERS, bool), np.zeros(PLAYERS, bool), 0
+    for war in range(1, r.wars.max() + 1):
+        members = np.where(r.wars == war)[0]
+        close = members[np.hypot(*(where[members] - np.median(where[members], axis=0)).T) < 150]
+        if len(close) > len(members) / 2:
+            on_site[close] = True
+            cut = len(np.unique(owners[close])) > 1
+            split[close] = cut
+            count += cut
+    return on_site, split, count
+
+
 def live(name, layout, second):
     """Ghosts per 100 players, handovers per second over 10 s, busiest server."""
     r, index = recording(name), LAYOUTS.index(layout)
@@ -207,7 +224,7 @@ def footer(draw):
 
 
 def legend(draw, x, y):
-    for name, color in KINDS:
+    for name, color in KINDS[:-1]:
         draw.ellipse((x, y + 4, x + 14, y + 18), color)
         text(draw, (x + 22, y), name, 20, SOFT)
         x += 44 + font(20).getlength(name)
@@ -227,7 +244,7 @@ def intro(t, length):
     image = Image.fromarray(array)
     draw = ImageDraw.Draw(image)
     caption(draw, "10 000 joueurs dans Montpellier",
-            "Vraies rues, vraie A9, vrai aéroport. Chaque point est un joueur. La vidéo passe en accéléré.")
+            "Vraies rues, vraie A9. Chaque point est un joueur. La vidéo passe en accéléré.")
     legend(draw, 48, 142)
     footer(draw)
     return image
@@ -308,12 +325,18 @@ def mosaic(name, title, line, start, end):
     def draw_it(t, length):
         second = start + (end - start) * t / length
         array = np.full((H, W, 3), DARK, np.uint8)
-        size, spots = (632, 440), []
+        size, spots, cuts = (632, 440), [], {}
         for i, layout in enumerate(LAYOUTS):
             x, y = 6 + (i % 3) * 638, 134 + (i // 3) * 474
-            concert = name == "Concert"
-            view = View((0, 200), 7_000, size) if concert else whole(size)
-            array[y:y + 440, x:x + 632] = scene(name, layout, second, view, tint=0.42, radius=1, ghosts=concert)
+            wars = name == "GangWar"
+            view = View((300, 300), 9_000, size) if wars else whole(size)
+            panel = scene(name, layout, second, view, tint=0.42, radius=1)
+            if wars:
+                on_site, split, cuts[layout] = fights(name, layout, second)
+                colors = np.where(split[:, None], SPLIT, 255).astype(np.uint8)
+                points = view.pixels(recording(name).positions(second))
+                dots(panel, points[on_site], colors[on_site], 3)
+            array[y:y + 440, x:x + 632] = panel
             overlay(array, (x, y, x + 632, y + 74), 205)
             spots.append((layout, x, y))
         image = Image.fromarray(array)
@@ -327,6 +350,8 @@ def mosaic(name, title, line, start, end):
             text(draw, (x + 14, y + 8), TITLES[layout], 24, weight="Bold")
             text(draw, (x + 14, y + 42), f"{number(ghosts)} ghosts    {number(handovers)} passations/s    chargé × {number(peak, 1)}", 20,
                  (255, 150, 130) if peak > 3 else INK)
+            if cuts.get(layout):
+                text(draw, (x + 618, y + 8), f"{cuts[layout]} coupée{'s' * (cuts[layout] > 1)}", 22, tuple(SPLIT), "Bold", "ra")
         board(draw, 1290, 618, now)
         footer(draw)
         return image
@@ -352,12 +377,12 @@ def board(draw, x, y, now):
 def ranking(t, length):
     image = Image.new("RGB", (W, H), DARK)
     draw = ImageDraw.Draw(image)
-    caption(draw, "Résultat : les cellules de 100 m gagnent",
-            f"Moyenne de {results['runs']} parties par système : 3 scénarios, 2 répartitions de joueurs, 5 tirages au sort.")
+    caption(draw, "Sans avions, avec les guerres de gangs : c'est serré",
+            f"Moyenne de {results['runs']} parties par système : heure de pointe, guerres de gangs, convoi, 2 répartitions de joueurs, 5 tirages au sort.")
     grow = min(1, t / 1.2)
     grow = 1 - (1 - grow) ** 3
-    heads = [("ghosts", "Ghosts pour 100 joueurs", 0), ("handovers", "Passations par joueur et par heure", 0),
-             ("peak", "Serveur le plus chargé (1 = idéal)", 1), ("updates", "Mises à jour entre serveurs, par seconde", 0)]
+    heads = [("ghosts", "Ghosts pour 100 joueurs", 0), ("handovers", "Passations par joueur et par heure", 1),
+             ("peak", "Serveur le plus chargé (1 = idéal)", 1), ("crossed", "Tirs qui traversent deux serveurs, en % (guerres de gangs)", 1)]
     for i, (key, label, digits) in enumerate(heads):
         x, y = 48 + (i % 2) * 930, 160 + (i // 2) * 400
         draw.rounded_rectangle((x, y, x + 895, y + 380), 14, PANEL)
@@ -369,24 +394,23 @@ def ranking(t, length):
             text(draw, (x + 28, line + 4), TITLES[layout], 23, INK if winner else SOFT, "Bold" if winner else "Regular")
             draw.rounded_rectangle((x + 270, line + 4, x + 270 + max(6, 490 * value / top * grow), line + 34), 5,
                                    GOOD if winner else (92, 108, 138))
-            text(draw, (x + 282 + 490 * value / top * grow, line + 5), number(value * grow, digits), 23,
+            text(draw, (x + 282 + 490 * value / top * grow, line + 5), number(value * grow * (100 if key == "crossed" else 1), digits), 23,
                  weight="Bold" if winner else "Regular")
-    text(draw, (48, 1008), "Voronoï équilibre un peu mieux la charge, mais crée plus de ghosts et de passations.", 24, SOFT)
-    text(draw, (48, 972), "La grille a peu de ghosts pour une mauvaise raison : un seul serveur y porte 40 % des joueurs. Elle est éliminée.", 24, SOFT)
+    text(draw, (48, 1008), "Les cellules équilibrent mieux la charge. Voronoï coupe deux fois moins de tirs.", 24, SOFT)
+    text(draw, (48, 972), "La grille est éliminée : un seul serveur y porte environ 40 % des joueurs.", 24, SOFT)
     footer(draw)
     return image
 
 
 def facts():
-    best, second, grid = (results["layouts"][n] for n in (results["winner"], results["order"][1], "Grid"))
-    less = lambda a, b: f"− {number(100 * (1 - a / b))} %"
-    planes = less(air["layouts"]["Cells"]["handovers"], air["reference_handovers"])
+    cells, voronoi = results["layouts"]["Cells"], results["layouts"]["Voronoi"]
+    gap = lambda key: f"{100 * (cells[key] / voronoi[key] - 1):+.0f} %".replace("-", "− ").replace("+", "+ ")
     return [
-        (f"÷ {number(grid['peak'] / best['peak'], 1)}", "de charge sur le pire serveur", "par rapport à la grille fixe"),
-        (less(best["ghosts"], second["ghosts"]), "de ghosts et de mises à jour", "par rapport à Voronoï, le deuxième"),
-        (f"{number(100 * best['bounces'], 1)} %", "d'allers-retours à la frontière",
-         f"grâce à la marge de 50 m, contre {number(100 * no_margin['layouts']['Cells']['bounces'])} % sans elle"),
-        (planes, "de passations en option", "si les avions ont leur propre serveur, mesuré avec 25 m de marge"),
+        (gap("peak"), "de charge sur le pire serveur", "cellules par rapport à Voronoï"),
+        (gap("ghosts"), "de ghosts et de mises à jour", "cellules par rapport à Voronoï"),
+        (gap("handovers"), "de passations", "ici, Voronoï fait mieux"),
+        (f"{number(100 * cells['crossed'], 1)} %", "des tirs entre deux serveurs",
+         f"contre {number(100 * voronoi['crossed'], 1)} % avec Voronoï, qui fait mieux"),
     ]
 
 
@@ -396,11 +420,11 @@ def verdict(t, length):
     overlay(array, (0, 0, W, H), 185)
     image = Image.fromarray(array)
     draw = ImageDraw.Draw(image)
-    text(draw, (120, 130), "Le meilleur choix", 34, GOOD, "SemiBold")
+    text(draw, (120, 130), "Le meilleur choix, de peu", 34, GOOD, "SemiBold")
     text(draw, (120, 178), "Cellules de 100 m, marge de 50 m", 68, weight="Bold")
     for i, (big, what, than) in enumerate(facts()):
         y = 330 + i * 150
-        text(draw, (120, y), big, 56, GOOD, "Bold")
+        text(draw, (120, y), big, 56, (255, 170, 80) if "mieux" in than else GOOD, "Bold")
         text(draw, (420, y + 6), what, 30)
         text(draw, (420, y + 48), than, 24, SOFT)
     footer(draw)
@@ -411,10 +435,12 @@ SCENES = [
     (9, intro), (13, explain),
     *[(9, solo(layout)) for layout in LAYOUTS],
     (15, mosaic("RushHour", "Heure de pointe, les cinq en même temps", "Mêmes joueurs, mêmes trajets. Seul le découpage change.", 150, 900)),
-    (18, mosaic("Concert", "Concert : 2 000 joueurs sur la place de la Comédie", "Zoom sur le centre, ghosts en jaune. Couper la foule soulage le serveur, mais multiplie les copies.", 200, 1190)),
+    (24, mosaic("GangWar", "20 guerres de gangs, sans avions", "Bagarres en blanc. En rouge, une bagarre coupée entre deux serveurs : ses tirs doivent traverser.", 150, 1150)),
     (13, mosaic("Convoy", "Convoi : 200 motos groupées sur l'A9", "Le convoi est en blanc. À 200 km/h, tout le groupe change de serveur en quelques secondes.", 80, 700)),
     (13, ranking), (13, verdict),
 ]
+if "--scenes" in sys.argv:
+    SCENES = [SCENES[int(i)] for i in sys.argv[sys.argv.index("--scenes") + 1].split(",")]
 TOTAL = sum(length for length, _ in SCENES)
 
 
@@ -445,7 +471,7 @@ def segment(part):
 
 
 def main():
-    out = Path(sys.argv[6])
+    out = Path(sys.argv[4])
     if "--still" in sys.argv:
         at = sys.argv.index("--still")
         for second in sys.argv[at + 2:]:

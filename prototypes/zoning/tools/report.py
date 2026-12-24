@@ -2,7 +2,7 @@
 
 usage: report.py tune  TUNE.tsv[,MORE.tsv] TUNED.tsv     pick each layout's best settings
        report.py score RUN.tsv                rank the layouts
-       report.py video RUN.tsv RESULTS.json [SAME_WITHOUT_AIR.tsv]   write the numbers that the video shows
+       report.py video RUN.tsv RESULTS.json   write the numbers that the video shows
 """
 import csv
 import json
@@ -40,6 +40,17 @@ def grid_of(rows):
     return {(r["scenario"], r["mix"], r["seed"]): r for r in rows if r["layout"] == "Grid"}
 
 
+def cross_share(rows):
+    """Mean share of shots whose target is on another server, over the runs with fights."""
+    fights = [int(r["crossed"]) / int(r["shots"]) for r in rows if int(r.get("shots") or 0)]
+    return statistics.fmean(fights) if fights else None
+
+
+def crossed(rows):
+    share = cross_share(rows)
+    return "none" if share is None else f"{share:.2%}"
+
+
 def rush_peak(rows):
     return max(statistics.median(float(r["peak_25"]) for r in rows if r["scenario"] == "RushHour" and r["mix"] == mix)
                for mix in {r["mix"] for r in rows})
@@ -51,12 +62,12 @@ def tune(path, out):
     for r in rows:
         groups[r["layout"], r["border"], r["trigger"]].append(r)
     best = {}
-    print("layout    border trigger  score  rush peak  ghosts handovers  concert peak")
+    print("layout    border trigger  score  rush peak  ghosts handovers  worst peak")
     for (layout, border, trigger), g in groups.items():
         value, peak = score(g, base), rush_peak(g)
-        concert = statistics.median(float(r["peak_25"]) for r in g if r["scenario"] == "Concert")
+        worst = max(float(r["peak_25"]) for r in g)
         print(f"{layout:9} {border:>5} {trigger:>6} {value:7.3f} {peak:8.2f} "
-              f"{geomean(float(r['ghosts']) for r in g):9.3f} {geomean(float(r['handovers']) for r in g):9.3f} {concert:9.2f}")
+              f"{geomean(float(r['ghosts']) for r in g):9.3f} {geomean(float(r['handovers']) for r in g):9.3f} {worst:9.2f}")
         key = (peak >= QUALIFY, value)
         if layout not in best or key < best[layout][0]:
             best[layout] = (key, border, trigger)
@@ -79,14 +90,14 @@ def rank(path):
         peak = rush_peak(groups[n])
         print(f"{n:9} {score(groups[n], base):6.3f}  {min(by_seed):.3f} to {max(by_seed):.3f}  {peak:8.2f}  {peak < QUALIFY}")
     print("\nmedian over seeds")
-    print("scenario  mix     layout     ghosts  handovers/min  of which moved map  bounces  busiest  rebalances  updates/s")
+    print("scenario  mix     layout     ghosts  handovers/min  of which moved map  bounces  busiest  rebalances  updates/s  cross-server shots")
     for case in sorted({(r["scenario"], r["mix"]) for r in rows}):
         for n in names:
             g = [r for r in groups[n] if (r["scenario"], r["mix"]) == case]
             m = {k: statistics.median(float(r[k]) for r in g) for k in
                  ("ghosts", "handovers", "migrated", "bounces", "peak_25", "rebalances")}
             print(f"{case[0]:9} {case[1]:7} {n:9} {m['ghosts']:7.3f} {m['handovers']:13.3f} {m['migrated']:19.3f} "
-                  f"{m['bounces']:8.2%} {m['peak_25']:8.2f} {m['rebalances']:11.0f} {m['ghosts'] * 10_000 * 20:10.0f}")
+                  f"{m['bounces']:8.2%} {m['peak_25']:8.2f} {m['rebalances']:11.0f} {m['ghosts'] * 10_000 * 20:10.0f}  {crossed(g)}")
     print("\nranking of the qualified layouts under other weights (ghosts, handovers, busiest server)")
     fit = [n for n in names if rush_peak(groups[n]) < QUALIFY]
     tries = [("1-1-1", (1, 1, 1), METRICS), ("2-1-1", (2, 1, 1), METRICS), ("1-2-1", (1, 2, 1), METRICS),
@@ -97,7 +108,7 @@ def rank(path):
         print(f"{label:17}", "  ".join(f"{n} {v:.3f}" for v, n in result))
 
 
-def video(path, out, reference=None):
+def video(path, out):
     rows, groups = load(path), defaultdict(list)
     base = grid_of(rows)
     for r in rows:
@@ -106,11 +117,8 @@ def video(path, out, reference=None):
     middle = lambda n, key: statistics.fmean(float(r[key]) for r in groups[n])
     layouts = {n: {"ghosts": 100 * middle(n, "ghosts"), "handovers": 60 * middle(n, "handovers"),
                    "peak": middle(n, "peak_25"), "updates": 200_000 * middle(n, "ghosts"),
-                   "bounces": middle(n, "bounces")} for n in order}
+                   "bounces": middle(n, "bounces"), "crossed": cross_share(groups[n])} for n in order}
     result = {"runs": len(rows) // len(groups), "order": order, "winner": order[0], "layouts": layouts}
-    if reference:
-        result["reference_handovers"] = 60 * statistics.fmean(
-            float(r["handovers"]) for r in load(reference) if r["layout"] == "Cells")
     with open(out, "w") as f:
         json.dump(result, f, indent=1)
     print(open(out).read())

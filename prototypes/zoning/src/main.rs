@@ -1,8 +1,7 @@
 //! Compares zone layouts on identical simulated players.
 //!
-//! zoning-study tune   MAP_DIR OUT.tsv SEEDS
-//! zoning-study run    MAP_DIR OUT.tsv SEEDS SERVERS air|ground MARGIN TUNED.tsv
-//! zoning-study record MAP_DIR OUT_DIR SEED SCENARIO MIX MARGIN TUNED.tsv
+//! zoning-study run    MAP_DIR OUT.tsv SEEDS SCENARIOS planes|no-planes SERVERS air|ground MARGIN SETTINGS.tsv
+//! zoning-study record MAP_DIR OUT_DIR SEED SCENARIO MIX planes|no-planes MARGIN SETTINGS.tsv
 
 mod layouts;
 mod map;
@@ -37,6 +36,7 @@ struct Entry {
 struct Job {
     scenario: Scenario,
     mix: Mix,
+    planes: bool,
     seed: u64,
 }
 
@@ -73,6 +73,9 @@ fn simulate(
         if watching.is_empty() {
             continue;
         }
+        if whole_second {
+            world.fire();
+        }
         let mut switched = Vec::with_capacity(watching.len());
         for observer in &mut watching {
             switched.push(observer.step(&world.players, world.time));
@@ -85,6 +88,7 @@ fn simulate(
                 } else {
                     &counter.all
                 };
+                observer.count_shots(&world.shots);
                 observer.watch_load(census, world.time);
             }
         }
@@ -120,32 +124,31 @@ fn row(job: Job, entry: &Entry, observer: &Observer) -> String {
     ];
     cells.extend(numbers.iter().map(|n| format!("{n:.5}")));
     cells.extend((0..GHOST_COSTS.len()).map(|c| format!("{:.5}", t.peak(c, 0.95))));
+    cells.extend([
+        t.shots.to_string(),
+        t.crossed.to_string(),
+        job.planes.to_string(),
+    ]);
     cells.join("\t")
 }
 
-const HEADER: &str = "scenario\tmix\tseed\tlayout\tborder\ttrigger\tservers\tair\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tplane_handovers\tbounces\tplane_ghosts\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100";
+const HEADER: &str = "scenario\tmix\tseed\tlayout\tborder\ttrigger\tservers\tair\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tplane_handovers\tbounces\tplane_ghosts\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100\tshots\tcrossed\tplanes";
 
-fn compare(map: &Map, out: &str, seeds: &[u64], entries: &[Entry]) {
+fn compare(map: &Map, out: &str, jobs: &[Job], entries: &[Entry]) {
     let destinations = Destinations::new(map);
-    let jobs: Vec<Job> = seeds
-        .iter()
-        .flat_map(|&seed| {
-            MIXES.map(|mix| {
-                SCENARIOS.map(|scenario| Job {
-                    scenario,
-                    mix,
-                    seed,
-                })
-            })
-        })
-        .flatten()
-        .collect();
     let (next, rows) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
                 while let Some(&job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut world = World::new(map, &destinations, job.scenario, job.mix, job.seed);
+                    let mut world = World::new(
+                        map,
+                        &destinations,
+                        job.scenario,
+                        job.mix,
+                        job.planes,
+                        job.seed,
+                    );
                     let seen = simulate(&mut world, entries, GHOST_EVERY, |_, _, _, _| {});
                     let mut lines: Vec<String> = entries
                         .iter()
@@ -162,8 +165,8 @@ fn compare(map: &Map, out: &str, seeds: &[u64], entries: &[Entry]) {
     std::fs::write(out, format!("{HEADER}\n{}\n", rows.join("\n"))).expect("write results");
 }
 
-fn tuned(path: &str) -> Vec<(Family, Tuning)> {
-    let text = std::fs::read_to_string(path).expect("tuned settings");
+fn read_settings(path: &str) -> Vec<(Family, Tuning)> {
+    let text = std::fs::read_to_string(path).expect("settings");
     text.lines()
         .map(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
@@ -186,7 +189,14 @@ fn tuned(path: &str) -> Vec<(Family, Tuning)> {
 /// Writes positions, owners, ghosts and maps twice per second for the video.
 fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     let destinations = Destinations::new(map);
-    let mut world = World::new(map, &destinations, job.scenario, job.mix, job.seed);
+    let mut world = World::new(
+        map,
+        &destinations,
+        job.scenario,
+        job.mix,
+        job.planes,
+        job.seed,
+    );
     std::fs::create_dir_all(dir).expect("output directory");
     let file = |name: &str| BufWriter::new(File::create(dir.join(name)).expect(name));
     let (mut places, mut states, mut maps, mut series) = (
@@ -197,6 +207,7 @@ fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     );
     let kinds: Vec<u8> = world.players.iter().map(|p| p.kind as u8).collect();
     std::fs::write(dir.join("kinds.bin"), kinds).expect("kinds");
+    std::fs::write(dir.join("wars.bin"), world.wars()).expect("wars");
     let mut save_map = |frame: u32, index: usize, observer: &Observer| {
         const FINE: usize = 4;
         maps.write_all(&frame.to_le_bytes()).expect("maps");
@@ -262,72 +273,72 @@ fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     .expect("totals");
 }
 
+fn scenario(name: &str) -> Scenario {
+    let found = SCENARIOS.into_iter().find(|s| format!("{s:?}") == name);
+    found.expect("a scenario")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let seeds = |list: &str| {
-        list.split(',')
-            .map(|s| s.parse().expect("a seed"))
-            .collect::<Vec<u64>>()
+    let entries = |settings, servers, air, margin: &str| -> Vec<Entry> {
+        let margin = margin.parse().expect("a margin in meters");
+        let entry = |(family, tuning)| Entry {
+            family,
+            tuning,
+            servers,
+            air,
+            margin,
+        };
+        read_settings(settings).into_iter().map(entry).collect()
     };
     match args[..] {
-        ["tune", map, out, list] => {
-            let entries: Vec<Entry> = FAMILIES
-                .into_iter()
-                .flat_map(|family| {
-                    family
-                        .tunings()
-                        .into_iter()
-                        .map(move |tuning| (family, tuning))
-                })
-                .map(|(family, tuning)| Entry {
-                    family,
-                    tuning,
-                    servers: 16,
-                    air: false,
-                    margin: 0.0,
-                })
-                .collect();
-            compare(&Map::load(Path::new(map)), out, &seeds(list), &entries);
-        }
-        ["run", map, out, list, servers, layer, margin, settings] => {
+        [
+            "run",
+            map,
+            out,
+            seeds,
+            scenarios,
+            planes,
+            servers,
+            layer,
+            margin,
+            settings,
+        ] => {
             let servers = servers.parse().expect("a number of servers");
-            let margin = margin.parse().expect("a margin in meters");
-            let entries: Vec<Entry> = tuned(settings)
-                .into_iter()
-                .map(|(family, tuning)| Entry {
-                    family,
-                    tuning,
-                    servers,
-                    air: layer == "air",
-                    margin,
-                })
-                .collect();
-            compare(&Map::load(Path::new(map)), out, &seeds(list), &entries);
+            let entries = entries(settings, servers, layer == "air", margin);
+            let mut jobs = Vec::new();
+            for seed in seeds.split(',').map(|s| s.parse().expect("a seed")) {
+                for mix in MIXES {
+                    jobs.extend(scenarios.split(',').map(|name| Job {
+                        scenario: scenario(name),
+                        mix,
+                        planes: planes == "planes",
+                        seed,
+                    }));
+                }
+            }
+            compare(&Map::load(Path::new(map)), out, &jobs, &entries);
         }
-        ["record", map, out, seed, scenario, mix, margin, settings] => {
-            let margin = margin.parse().expect("a margin in meters");
-            let entries: Vec<Entry> = tuned(settings)
-                .into_iter()
-                .map(|(family, tuning)| Entry {
-                    family,
-                    tuning,
-                    servers: 16,
-                    air: false,
-                    margin,
-                })
-                .collect();
+        [
+            "record",
+            map,
+            out,
+            seed,
+            name,
+            mix,
+            planes,
+            margin,
+            settings,
+        ] => {
+            let mix = MIXES.into_iter().find(|m| format!("{m:?}") == mix);
             let job = Job {
-                scenario: SCENARIOS
-                    .into_iter()
-                    .find(|s| format!("{s:?}") == scenario)
-                    .expect("a scenario"),
-                mix: MIXES
-                    .into_iter()
-                    .find(|m| format!("{m:?}") == mix)
-                    .expect("a mix"),
+                scenario: scenario(name),
+                mix: mix.expect("a mix"),
+                planes: planes == "planes",
                 seed: seed.parse().expect("a seed"),
             };
+            let entries = entries(settings, 16, false, margin);
             record(&Map::load(Path::new(map)), Path::new(out), job, &entries);
         }
         _ => {

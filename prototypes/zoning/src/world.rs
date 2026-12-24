@@ -18,10 +18,16 @@ pub enum Kind {
 pub enum Scenario {
     RushHour,
     Concert,
+    GangWar,
     Convoy,
 }
 
-pub const SCENARIOS: [Scenario; 3] = [Scenario::RushHour, Scenario::Concert, Scenario::Convoy];
+pub const SCENARIOS: [Scenario; 4] = [
+    Scenario::RushHour,
+    Scenario::Concert,
+    Scenario::GangWar,
+    Scenario::Convoy,
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mix {
@@ -35,10 +41,15 @@ pub const MIXES: [Mix; 2] = [Mix::Docs, Mix::Action];
 
 impl Mix {
     /// Pedestrian, runner, car, motorbike and plane. The rest stands still.
-    fn shares(self) -> [f32; 5] {
-        match self {
+    fn shares(self, planes: bool) -> [f32; 5] {
+        let [walk, run, drive, ride, fly] = match self {
             Mix::Docs => [0.43, 0.02, 0.18, 0.05, 0.02],
             Mix::Action => [0.23, 0.02, 0.45, 0.10, 0.05],
+        };
+        if planes {
+            [walk, run, drive, ride, fly]
+        } else {
+            [walk, run, drive + fly, ride, 0.0]
         }
     }
 }
@@ -75,7 +86,23 @@ pub struct Player {
     route: Route,
     convoy: bool,
     fan: bool,
+    fighter: Option<Fighter>,
     toward_east: bool,
+}
+
+/// Two gangs that meet somewhere, fight, then meet somewhere else.
+struct War {
+    place: usize,
+    moves_at: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Fighter {
+    war: usize,
+    side: f32,
+    /// The place this player drives to or fights at.
+    place: usize,
+    fighting: bool,
 }
 
 /// Destinations that many players share, computed once for all runs.
@@ -131,10 +158,16 @@ pub struct World<'a> {
     random: Random,
     pub time: f32,
     pub players: Vec<Player>,
+    wars: Vec<War>,
+    /// Shooter and target of each shot of the last second.
+    pub shots: Vec<(usize, usize)>,
 }
 
 const CONCERT_START: f32 = 240.0;
 const CONCERT_FANS: usize = 2_000;
+const WARS: usize = 20;
+const GANG_SIZES: std::ops::RangeInclusive<usize> = 20..=80;
+const WAR_LASTS: f32 = 400.0;
 const CONVOY: usize = 200;
 const RUSH: std::ops::Range<f32> = 180.0..780.0;
 const CRUISE_SPEED: f32 = 250.0;
@@ -162,6 +195,7 @@ impl<'a> World<'a> {
         destinations: &'a Destinations,
         scenario: Scenario,
         mix: Mix,
+        planes: bool,
         seed: u64,
     ) -> Self {
         let mut world = Self {
@@ -171,6 +205,8 @@ impl<'a> World<'a> {
             random: Random(seed),
             time: 0.0,
             players: Vec::with_capacity(PLAYERS),
+            wars: Vec::new(),
+            shots: Vec::new(),
         };
         let mut kinds = Vec::with_capacity(PLAYERS);
         let moving = [
@@ -180,7 +216,7 @@ impl<'a> World<'a> {
             Kind::Motorbike,
             Kind::Plane,
         ];
-        for (kind, share) in moving.into_iter().zip(mix.shares()) {
+        for (kind, share) in moving.into_iter().zip(mix.shares(planes)) {
             kinds.extend(std::iter::repeat_n(
                 kind,
                 (share * PLAYERS as f32).round() as usize,
@@ -194,7 +230,100 @@ impl<'a> World<'a> {
             let player = world.spawn(kind, convoy.then_some(bikes));
             world.players.push(player);
         }
+        if scenario == Scenario::GangWar {
+            world.raise_gangs();
+        }
         world
+    }
+
+    /// Gang members come from every kind of player except runners and riders, and drive to fights.
+    fn raise_gangs(&mut self) {
+        let mut able: Vec<usize> = (0..PLAYERS)
+            .filter(|&i| {
+                matches!(
+                    self.players[i].kind,
+                    Kind::Still | Kind::Pedestrian | Kind::Car
+                )
+            })
+            .collect();
+        for war in 0..WARS {
+            let place = self.battlefield(None);
+            let moves_at = self.random.between(100.0, WAR_LASTS);
+            self.wars.push(War { place, moves_at });
+            for side in [-1.0, 1.0] {
+                let span = GANG_SIZES.end() - GANG_SIZES.start() + 1;
+                for _ in 0..GANG_SIZES.start() + self.random.below(span) {
+                    let member = able.swap_remove(self.random.below(able.len()));
+                    let from = self.place(place);
+                    let near = (
+                        from.0 + self.random.bell() * 600.0,
+                        from.1 + self.random.bell() * 600.0,
+                    );
+                    let node = self.map.drive.nearest(near);
+                    let player = &mut self.players[member];
+                    player.kind = Kind::Car;
+                    player.node = node;
+                    player.at = self.map.drive.nodes[node as usize];
+                    player.route = Route::Follow(place);
+                    player.fighter = Some(Fighter {
+                        war,
+                        side,
+                        place,
+                        fighting: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn place(&self, tree: usize) -> Point {
+        self.map.drive.nodes[self.destinations.trees[tree].target as usize]
+    }
+
+    /// The first fight is in town half of the time. The next ones move to a place close by.
+    fn battlefield(&mut self, last: Option<usize>) -> usize {
+        let Some(last) = last else {
+            let range = if self.random.unit() < 0.5 {
+                self.destinations.center.clone()
+            } else {
+                self.destinations.anywhere.clone()
+            };
+            return range.start + self.random.below(range.len());
+        };
+        let gap = |tree: &usize| distance(self.place(last), self.place(*tree));
+        let mut places: Vec<usize> = (self.destinations.anywhere.start
+            ..self.destinations.center.end)
+            .filter(|tree| gap(tree) > 300.0)
+            .collect();
+        places.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
+        places[self.random.below(8)]
+    }
+
+    /// The war of each player, from 1, or 0 for a player who fights in none.
+    pub fn wars(&self) -> Vec<u8> {
+        let war = |p: &Player| p.fighter.map_or(0, |f| f.war as u8 + 1);
+        self.players.iter().map(war).collect()
+    }
+
+    /// Each fighter on site shoots once at a random enemy on site.
+    pub fn fire(&mut self) {
+        let mut sides = vec![[const { Vec::new() }; 2]; self.wars.len()];
+        for (i, player) in self.players.iter().enumerate() {
+            if let Some(f) = player.fighter.filter(|f| f.fighting) {
+                sides[f.war][(f.side > 0.0) as usize].push(i);
+            }
+        }
+        self.shots.clear();
+        for [left, right] in &sides {
+            for (shooters, targets) in [(left, right), (right, left)] {
+                if !targets.is_empty() {
+                    for &shooter in shooters {
+                        let target = targets[self.random.below(targets.len())];
+                        self.shots.push((shooter, target));
+                    }
+                }
+            }
+        }
     }
 
     /// Half of the players live where buildings are, half gather around the town center.
@@ -221,6 +350,7 @@ impl<'a> World<'a> {
             route: Route::Stay,
             convoy: convoy.is_some(),
             fan: false,
+            fighter: None,
             toward_east: self.random.unit() < 0.5,
         };
         match kind {
@@ -282,6 +412,12 @@ impl<'a> World<'a> {
             self.call_fans(&mut players);
         }
         self.time += STEP;
+        for war in 0..self.wars.len() {
+            if self.time >= self.wars[war].moves_at {
+                self.wars[war].place = self.battlefield(Some(self.wars[war].place));
+                self.wars[war].moves_at += WAR_LASTS;
+            }
+        }
         for player in &mut players {
             self.advance(player);
         }
@@ -316,8 +452,15 @@ impl<'a> World<'a> {
             player.route = Route::Fly(self.fly(player, flight));
             return;
         }
+        if let Some(fighter) = player.fighter {
+            self.follow_war(player, fighter);
+        }
         if player.wait > 0.0 {
             player.wait -= STEP;
+            return;
+        }
+        if let Some(fighter) = player.fighter.filter(|f| f.fighting) {
+            self.fight(player, fighter);
             return;
         }
         if let Route::Crowd(spot) = player.route {
@@ -375,6 +518,51 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Sends a player on when the war has moved. A player on foot first runs back to the car.
+    fn follow_war(&mut self, player: &mut Player, mut fighter: Fighter) {
+        let place = self.wars[fighter.war].place;
+        if fighter.place == place {
+            return;
+        }
+        if fighter.fighting {
+            let car = self.map.drive.nodes[player.node as usize];
+            player.route = Route::Crowd(car);
+            player.wait = 0.0;
+            if distance(player.at, car) >= 1.0 {
+                return;
+            }
+        }
+        fighter.fighting = false;
+        fighter.place = place;
+        player.fighter = Some(fighter);
+        player.route = Route::Follow(place);
+    }
+
+    fn fight(&mut self, player: &mut Player, fighter: Fighter) {
+        let Route::Crowd(spot) = player.route else {
+            unreachable!("fighters on site move from spot to spot")
+        };
+        let gap = distance(player.at, spot);
+        if gap >= 1.0 {
+            let stride = (3.0 * STEP).min(gap);
+            player.at.0 += (spot.0 - player.at.0) / gap * stride;
+            player.at.1 += (spot.1 - player.at.1) / gap * stride;
+        } else if self.wars[fighter.war].place == fighter.place {
+            player.wait = self.random.between(2.0, 10.0);
+            player.route = Route::Crowd(self.cover(fighter));
+        }
+    }
+
+    /// A spot on the gang's own side of the fight.
+    fn cover(&mut self, fighter: Fighter) -> Point {
+        let place = self.place(fighter.place);
+        let angle = fighter.war as f32;
+        (
+            place.0 + angle.cos() * 35.0 * fighter.side + self.random.bell() * 25.0,
+            place.1 + angle.sin() * 35.0 * fighter.side + self.random.bell() * 25.0,
+        )
+    }
+
     fn next_edge(&self, player: &mut Player) -> Option<u32> {
         if player.fan && player.kind != Kind::Car {
             return self.destinations.walk_to_square.next(player.node);
@@ -394,6 +582,11 @@ impl<'a> World<'a> {
     }
 
     fn arrive(&mut self, player: &mut Player) {
+        if let Some(fighter) = &mut player.fighter {
+            fighter.fighting = true;
+            player.route = Route::Crowd(self.cover(*fighter));
+            return;
+        }
         let at_square = match player.route {
             Route::Follow(tree) => tree == self.destinations.square,
             _ => player.kind != Kind::Car,
