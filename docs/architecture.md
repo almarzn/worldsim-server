@@ -143,6 +143,7 @@ pub trait Facts {
 /// How a state touches the world.
 pub trait Tasks {
     fn enter(&mut self, task: TaskId);
+    fn resume(&mut self, task: TaskId);             // already active, on another server
     fn tick(&mut self, task: TaskId) -> Status;     // running, done or failed
     fn exit(&mut self, task: TaskId);
 }
@@ -152,11 +153,11 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game.
 
-**Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state gets a small bonus, so that nobody hesitates between two close scores.
+**Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state can get a small bonus, so that nobody hesitates between two close scores. A state that a transition chose, such as shooting after reloading, stays until it finishes: a better score next to it does not undo the transition.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state.
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. When the character changes server, the new one **resumes** the task and never starts it again. A shot that has been fired is not fired twice.
 
-**Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, and how fast each person forgets. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
+**Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
 **Interactions** cover concrete things such as carjacking. The core only supplies the mechanism: one entity does something to another, and the victim picks a reaction. The universe supplies the content.
 
@@ -305,9 +306,9 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
 
-**One record per group and one per entity, never one per zone.** For a character, the state includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+**One record per group and one per entity, never one per zone.** For a character, the state includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
-The AI is saved by the names of its active states. A server whose tree no longer has one of them starts that character again from the top of its tree.
+The AI is saved by the names of its active states, with the results it has not acted on yet and the states that a transition chose. A server whose tree no longer has one of them starts that character again from the top of its tree. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list.
 
 In the rest of this section, an entity moves with its group, and the epoch is the one of the group. These precautions keep an entity from being lost or simulated twice. The model in `proofs/handover` breaks as soon as one is removed.
 
@@ -320,7 +321,20 @@ In the rest of this section, an entity moves with its group, and the epoch is th
 | A server also loads an entity when it holds an older, frozen copy | The answer to a save gets lost, and the entity stays frozen for good |
 | An entity that is removed leaves a marker in the store for an hour | A late handover brings it back |
 
-The fourth one needs clocks that run at the same speed, not clocks that show the same time.
+The model in `proofs/ai-save` does the same for what the record holds:
+
+| Precaution | Without it |
+| --- | --- |
+| A new server resumes the active task | What the task did when it started happens twice |
+| The AI and the world are saved at the same tick | The AI goes back further than the world, and does again what is already done |
+| The record holds the results that the AI has not acted on yet | The character stays on a task that is finished |
+| The record says which states a transition chose | Scores undo the transition after a change of server |
+| The record holds the short memory | The character forgets a player by crossing a border |
+| The store refuses a save older than the one it holds | A save sent again arrives late, and the next crash goes back further |
+
+After a crash, “once” is about the life that the store kept: the character and what it did to its zone go back together. What had already left the zone is another matter, see [To decide](#to-decide).
+
+In the first table, the fourth precaution needs clocks that run at the same speed, not clocks that show the same time.
 
 ```rust
 // A sketch. The final signatures are settled before the code.
@@ -544,15 +558,17 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Three protocols are already checked:
+Five designs are already checked:
 
-| Protocol | What holds | Checked for |
+| Design | What holds | Checked for |
 | --- | --- | --- |
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
+| Saving a character | A task never starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had never moved since its save | 4 ticks, 2 saves, 1 move, 1 crash |
+| Short memory | The order and the repetition of what a character learns change nothing, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 
-Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
+Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. For saving a character, a test already plays every sequence of 4 ticks on the real code.
 
 ## Project rules
 

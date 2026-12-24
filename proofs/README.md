@@ -4,14 +4,16 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about three minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about a minute. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
-## Protocols, with TLA+
+## Designs, with TLA+
 
 | Model | In plain words | Explored |
 |---|---|---|
 | `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
+| `ai-save/` | A character is saved, changes server and comes back after a crash. No task starts or ends twice, none is skipped, and its AI goes on like that of a twin who never moved | 4 ticks, 2 saves, 1 move, 1 crash |
+| `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 
 Each variant removes one precaution:
@@ -37,6 +39,16 @@ Each variant removes one precaution:
 | `broken-leave-half-loaded` | A new server loads every member before the group leaves | The store accepts a write from a former owner |
 | `broken-load-once` | A server goes on loading what the store puts in its groups | An entity is never simulated again |
 | `broken-keep-old-copy` | A group that comes back replaces the old copy | Two zones simulate the entity |
+| `broken-start-again` | A new server resumes the active task | What the task did when it started happens twice |
+| `broken-two-ticks` | The AI and the world are saved at the same tick | The AI does again what is already done |
+| `broken-no-result` | The record holds the results not yet acted on | The character stays on a finished task |
+| `broken-no-hold-saved` | The record says which state a transition chose | Scores undo the transition after a move |
+| `broken-no-memory` | The record holds the short memory | The character forgets by crossing a border |
+| `broken-older-save` | The store refuses a save older than the one it holds | A late copy takes the record back in time |
+| `broken-no-hold` | Scores leave a state alone when a transition chose it | The transition is undone at once |
+| `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
+| `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
+| `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
@@ -59,13 +71,22 @@ The handover model takes two things for granted, and the code must provide them:
 - The store never forgets a save it accepted. That takes three copies on three machines.
 - A zone is given to one new server at a time, and only once the old one has stopped. That takes the assignment key and the lease described in the architecture.
 
+The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
+
+- "Once" is about the life that the store kept. After a crash, the character and what it did to its zone go back together to the last save, then go on. An event that had already left for the bus can be sent again: that gap is open, under "To decide" in the architecture.
+- The universe must keep its side: `resume` repeats nothing that `enter` did, and a record takes the AI and the world at the same tick. No zone server exists yet to check it on.
+
+It also passes with 2 moves and 2 crashes, 6.4 million states. That run takes over a minute, so it is not part of the check.
+
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 
 To see a failure step by step, or a chart of the states, use `/pstack:statechart`.
 
 ## Code
 
-Nothing here yet, because there is no code. `/pstack:create-formal-verification-skill` sets one up when a crate needs it.
+`core/tests/ai/exhaustive.rs` plays the story of `ai-save` on the real code: every sequence of 4 ticks, with a save, a move, a crash or nothing before each one, for both kinds of AI. `core/tests/ai/memory.rs` does the same for the order of a fixed set of traces.
+
+None of the tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.
 
 | Question | Tool | Command |
 |---|---|---|

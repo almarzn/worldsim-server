@@ -5,18 +5,20 @@ description: Check the protocols between zone servers with their TLA+ models. Us
 
 # Zone protocols
 
-Three protocols can lose, duplicate or separate entities in ways a test rarely reaches. Each has a model in `proofs/`.
+Some designs can lose, duplicate or separate entities, or repeat what they do, in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
+| `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had never moved | "How the AI talks to a universe" and "When a zone server dies" |
+| `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # all, about three minutes
+proofs/check.sh            # all
 proofs/check.sh handover   # one
 ```
 
@@ -41,4 +43,9 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 ## Coverage
 
-No code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
+| Model | Code | Last compared |
+|---|---|---|
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` plays the same story. The store and the zone server do not exist yet | The commit that added the model |
+| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | The commit that added the model |
+
+No code implements the handover or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
