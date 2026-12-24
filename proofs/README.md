@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about five minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about seven minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
@@ -14,6 +14,7 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about five
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
+| `intention/` | A module ends up with one outcome for each intention, and nobody carries it out twice or after the module gave up | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
 
@@ -55,6 +56,21 @@ Each variant removes one precaution:
 | `broken-show-last-arrived` | The client only shows a later tick | The screen goes back |
 | `broken-look-once` | A gateway that hears nothing reads the store again | The player never gets control back |
 | `broken-dead-gateway` | A client that hears nothing changes gateway | The player never gets control back |
+| `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
+| `broken-second-counts` | Only the first outcome counts | The module acts twice |
+| `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |
+| `broken-ack-first` | A module acknowledges an outcome once it is recorded | A restart loses the outcome |
+| `broken-wait-forever` | Silence after the deadline counts as expired | The intention stays open for good |
+| `broken-no-catch-up` | A module reads what the bus holds before it counts silence | An outcome that was there is ignored |
+| `broken-no-margin` | A module waits a while after the deadline | A zone carries out what the module gave up on |
+| `broken-no-deadline-check` | A zone carries nothing out after the deadline | The same |
+| `broken-drop-others` | A zone keeps an intention for a character that it does not have | The character arrives, and nobody carries it out |
+| `broken-read-once` | A new server reads the recent intentions again | Nobody carries it out |
+| `broken-no-memory` | The state of the character says how the intention ended | It is carried out twice |
+| `broken-forget-early` | It says so until the module has stopped waiting | It is carried out twice |
+| `broken-publish-first` | A zone saves the character before it publishes the outcome | A crash undoes what the module was told |
+| `broken-send-once` | A zone publishes the outcome until the bus has it | The module counts expired for something done |
+| `broken-silent-heir` | The next server publishes the outcome that it finds in the character | The same |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
@@ -81,7 +97,9 @@ The gateway model takes for granted what `handover/` and `group/` check. The cod
 - The store gives each connection a higher number than the one before, and a new server reads the latest one, never an old copy.
 - A new server starts at a later tick than the last one of the server it replaces.
 
-It leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
+The intention model has one open gap, `open-expired-but-done`: after a crash, expired does not always mean that nothing happened. With 3 zones, it does not check that an intention always ends.
+
+The gateway model leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
 
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 
@@ -89,7 +107,7 @@ To see a failure step by step, or a chart of the states, use `/pstack:statechart
 
 ## Code
 
-Nothing here yet, because there is no code. `/pstack:create-formal-verification-skill` sets one up when a crate needs it.
+Nothing here yet. `/pstack:create-formal-verification-skill` sets one up when a crate needs it.
 
 | Question | Tool | Command |
 |---|---|---|
