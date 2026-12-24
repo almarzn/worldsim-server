@@ -392,8 +392,16 @@ fn a_later_connection_has_a_higher_number_and_the_first_is_told() {
         );
         assert_eq!(run.inputs().len(), 1);
     }
-    let round = run.tick(100, vec![entity(1, 0.0, 0.0)]);
-    assert_eq!(round.iter().filter(|(to, _)| *to == address(1)).count(), 0);
+    // It gets nothing on its own, and it does not come back when the second one leaves.
+    run.pass(Duration::from_secs(1));
+    assert_eq!(run.heard_by(address(1)), []);
+    run.send(address(2), &FromClient::Bye { session: second }.encode());
+    run.input(address(1), first, 100);
+    assert_eq!(
+        run.heard_by(address(1)),
+        [ToClient::Replaced { session: first }]
+    );
+    assert_eq!(run.inputs(), []);
     run.pass(SILENCE);
     assert_eq!(run.gateway.players(), 0);
 }
