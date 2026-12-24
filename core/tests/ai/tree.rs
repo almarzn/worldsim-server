@@ -84,6 +84,23 @@ fn a_state_name_used_twice_is_named() {
 }
 
 #[test]
+fn a_task_that_would_start_twice_is_named() {
+    let mut names = Vocabulary::default();
+    names.tasks.declare("t").unwrap();
+    let leaf = |name: &str| StateDef::leaf(name).task("t");
+    let build = |root| TreeBuilder::new(&names, root).build().map(|_| ());
+    let repeated = Err(TreeError::RepeatedTask {
+        state: "a".into(),
+        task: "t".into(),
+    });
+    assert_eq!(build(leaf("a").task("t")), repeated);
+    let inside = group("g", [leaf("a")]);
+    assert_eq!(build(group("root", [inside]).task("t")), repeated);
+    // Two states that are never active together can share a task.
+    assert_eq!(build(group("root", [leaf("a"), leaf("b")])), Ok(()));
+}
+
+#[test]
 fn a_group_without_a_child_is_named() {
     let root = group("root", [group("g", [])]);
     assert_eq!(refused(root), TreeError::EmptyGroup { name: "g".into() });

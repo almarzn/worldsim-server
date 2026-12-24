@@ -28,7 +28,8 @@ pub trait Tasks {
     fn exit(&mut self, task: TaskId);
 }
 
-/// Where one character is. A new one has not started.
+/// Where one character is, in the AI that steps it. A new one has not started. To give it to
+/// another AI, go through [`Ai::save`] and [`Ai::restore`], which compare the two.
 #[derive(Clone, Debug, Default)]
 pub struct Run {
     pub(crate) path: Vec<StateId>,
@@ -101,16 +102,31 @@ struct Change {
 }
 
 impl Change {
-    /// Holds the states entered down to `target`, on top of those that stay active.
-    fn to_target(run: &Run, path: Vec<StateId>, target: StateId, keep: usize) -> Self {
-        let end = path.iter().position(|&s| s == target).map_or(0, |d| d + 1);
-        let held = held_above(run, keep).chain(keep..end).collect();
-        Change { path, keep, held }
+    fn by_scores(path: Vec<StateId>, keep: usize, mut held: Vec<usize>) -> Self {
+        held.retain(|&depth| depth < keep);
+        Self { path, keep, held }
+    }
+
+    /// Also holds the states entered down to `target`, and `target` itself.
+    fn by_transition(
+        path: Vec<StateId>,
+        target: StateId,
+        keep: usize,
+        mut held: Vec<usize>,
+    ) -> Self {
+        held.retain(|&depth| depth < keep);
+        if let Some(target) = path.iter().position(|&s| s == target) {
+            held.extend(keep..target);
+            hold(&mut held, target);
+        }
+        Self { path, keep, held }
     }
 }
 
-fn held_above(run: &Run, keep: usize) -> impl Iterator<Item = usize> {
-    run.held.iter().copied().filter(move |&depth| depth < keep)
+fn hold(held: &mut Vec<usize>, depth: usize) {
+    if let Err(index) = held.binary_search(&depth) {
+        held.insert(index, depth);
+    }
 }
 
 fn common(a: &[StateId], b: &[StateId]) -> usize {
@@ -140,12 +156,8 @@ impl Ai for Tree {
                 }
                 run.entered = true;
             }
-            let change = self
-                .transition(run, input)
-                .or_else(|| self.choose_again(run, input.facts));
-            if let Some(change) = change {
-                self.apply(run, change, input.now, tasks);
-            }
+            let change = self.change(run, input);
+            self.apply(run, change, input.now, tasks);
         }
         self.tick(run, tasks);
     }
@@ -280,66 +292,112 @@ impl Tree {
             .then(|| self.descend(path, facts))
     }
 
-    fn transition(&self, run: &Run, input: &Input) -> Option<Change> {
+    /// What one step changes. An event comes first. Then the state nearest to the root that
+    /// finished, or that a better one beats, is replaced, and the states above it stay.
+    fn change(&self, run: &Run, input: &Input) -> Change {
         let facts = input.facts;
-        let upwards = |from: usize| run.path[..=from].iter().rev();
-
-        for &state in upwards(run.path.len() - 1) {
-            for transition in &self.get(state).transitions {
-                let fires = match &transition.on {
-                    Trigger::Event(event) => input.events.contains(event),
-                    Trigger::When(all) => {
-                        !run.path.contains(&transition.to) && all_hold(all, facts)
-                    }
-                    Trigger::Done | Trigger::Failed => false,
-                };
-                if fires && let Some(path) = self.path_to(transition.to, facts) {
-                    let keep = common(&run.path, &path);
-                    return Some(Change::to_target(run, path, transition.to, keep));
-                }
+        let mut held = self.still_held(run);
+        if let Some((target, path)) = self.event(run, input) {
+            let Some(depth) = run.path.iter().position(|&s| s == target) else {
+                let keep = common(&run.path, &path);
+                return Change::by_transition(path, target, keep, held);
+            };
+            if run.finished.iter().all(|&(finished, _)| finished != depth) {
+                hold(&mut held, depth);
             }
         }
 
-        // A finished state and everything under it start over, even if chosen again.
-        for &(depth, status) in run.finished.iter().rev() {
-            for &state in upwards(depth) {
-                for transition in &self.get(state).transitions {
-                    let fires = matches!(
-                        (&transition.on, status),
-                        (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
-                    );
-                    if fires && let Some(path) = self.path_to(transition.to, facts) {
-                        let keep = common(&run.path, &path).min(depth);
-                        return Some(Change::to_target(run, path, transition.to, keep));
-                    }
-                }
-            }
+        let result = run
+            .finished
+            .first()
+            .map(|&(depth, status)| self.replace(run, depth, status, held.clone(), facts));
+        let below = result.as_ref().map_or(run.path.len(), |change| change.keep);
+        let beaten =
+            (1..run.path.len().min(below)).find(|&depth| self.beaten(run, &held, depth, facts));
+        if let Some(keep) = beaten {
+            let path = self.descend(run.path[..keep].to_vec(), facts);
+            return Change::by_scores(path, keep, held);
         }
-        None
+        result.unwrap_or_else(|| Change::by_scores(run.path.clone(), run.path.len(), held))
     }
 
-    /// Replaces the first state from the root that finished, or that a better one beats. The
-    /// states above it still run, and stay.
-    fn choose_again(&self, run: &Run, facts: &dyn Facts) -> Option<Change> {
-        let finished = run.finished.first().map(|&(depth, _)| depth);
-        let keep = (0..run.path.len())
-            .find(|&depth| finished == Some(depth) || self.beaten(run, depth, facts))?;
-        // Nothing replaces the root, so it only starts over.
-        let above = run.path[..keep.max(1)].to_vec();
-        Some(Change {
-            path: self.descend(above, facts),
-            keep,
-            held: held_above(run, keep).collect(),
-        })
+    /// The states that scores still leave alone. A state is held until it finishes. A group
+    /// without a task never does, so it is held until the state inside it finishes.
+    fn still_held(&self, run: &Run) -> Vec<usize> {
+        let mut held = run.held.clone();
+        for &(finished, _) in &run.finished {
+            let around = (0..finished)
+                .rev()
+                .take_while(|&depth| self.get(run.path[depth]).tasks.is_empty());
+            let last = around.last().unwrap_or(finished);
+            held.retain(|depth| !(last..=finished).contains(depth));
+        }
+        held
     }
 
-    /// Whether the state at this depth has closed, or a sibling beats it and its bonus. A state
-    /// that a transition chose is only beaten when it closes.
-    fn beaten(&self, run: &Run, depth: usize, facts: &dyn Facts) -> bool {
-        let active = run.path[depth];
-        let Some(parent) = self.get(active).parent else {
-            return false;
+    /// Where an event or a condition leads, with the path down from there. The deepest active
+    /// state that handles one decides.
+    fn event(&self, run: &Run, input: &Input) -> Option<(StateId, Vec<StateId>)> {
+        let transitions = run
+            .path
+            .iter()
+            .rev()
+            .flat_map(|&s| &self.get(s).transitions);
+        transitions
+            .filter(|transition| match &transition.on {
+                Trigger::Event(event) => input.events.contains(event),
+                Trigger::When(all) => {
+                    !run.path.contains(&transition.to) && all_hold(all, input.facts)
+                }
+                Trigger::Done | Trigger::Failed => false,
+            })
+            .find_map(|transition| Some((transition.to, self.path_to(transition.to, input.facts)?)))
+    }
+
+    /// Replaces a finished state: by its transition, else by the best state under its parent. It
+    /// starts over with everything under it, even if chosen again.
+    fn replace(
+        &self,
+        run: &Run,
+        depth: usize,
+        status: Status,
+        held: Vec<usize>,
+        facts: &dyn Facts,
+    ) -> Change {
+        // A group that only found no child goes on, and takes the first one that opens.
+        let childless = depth + 1 == run.path.len()
+            && matches!(self.get(run.path[depth]).kind, Kind::Group { .. });
+        let keep = |path: &[StateId]| {
+            let common = common(&run.path, path);
+            if childless { common } else { common.min(depth) }
         };
+
+        let transitions = run.path[..=depth]
+            .iter()
+            .rev()
+            .flat_map(|&s| &self.get(s).transitions);
+        let found = transitions
+            .filter(|transition| {
+                matches!(
+                    (&transition.on, status),
+                    (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
+                )
+            })
+            .find_map(|transition| Some((transition.to, self.path_to(transition.to, facts)?)));
+        if let Some((target, path)) = found {
+            let keep = keep(&path);
+            return Change::by_transition(path, target, keep, held);
+        }
+        // Nothing replaces the root, so it only starts over.
+        let path = self.descend(run.path[..depth.max(1)].to_vec(), facts);
+        let keep = keep(&path);
+        Change::by_scores(path, keep, held)
+    }
+
+    /// Whether the state at this depth has closed, or a sibling beats it and its bonus. A held
+    /// state is only beaten when it closes.
+    fn beaten(&self, run: &Run, held: &[usize], depth: usize, facts: &dyn Facts) -> bool {
+        let (parent, active) = (run.path[depth - 1], run.path[depth]);
         if !self.open(active, facts) {
             return true;
         }
@@ -350,7 +408,7 @@ impl Tree {
         else {
             return false;
         };
-        !run.held.contains(&depth)
+        !held.contains(&depth)
             && self.choose(parent, facts).is_some_and(|best| {
                 self.score(best, facts).get() > self.score(active, facts).get() + keep_bonus.get()
             })

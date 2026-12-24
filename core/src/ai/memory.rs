@@ -77,6 +77,8 @@ impl<K: Copy + Ord, V> Memory<K, V> {
     /// Keeps the more certain of this trace and the one already held about its subject. Equally
     /// certain, the later one wins, then the greater `known`. Beyond the capacity, the least
     /// certain subject is forgotten, and among equals the greatest one.
+    ///
+    /// All zones share one tick counter, so `trace.at` is never ahead of it.
     pub fn learn(&mut self, trace: Trace<K, V>)
     where
         V: Ord,

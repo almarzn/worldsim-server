@@ -254,6 +254,9 @@ impl StateDef {
     }
 
     /// Fires while all the conditions hold, unless `to` is already active.
+    ///
+    /// Like after any transition, scores leave `to` alone until it finishes or closes. If its tasks
+    /// never finish, only another transition or its own conditions end it.
     pub fn on_when<S: Into<String>>(
         self,
         conditions: impl IntoIterator<Item = Condition<S>>,
@@ -302,6 +305,11 @@ pub enum TreeError {
     },
     EmptyGroup {
         name: String,
+    },
+    /// A state and one around it, or the same state twice, have this task. It would start twice.
+    RepeatedTask {
+        state: String,
+        task: String,
     },
     TooDeep {
         name: String,
@@ -497,6 +505,22 @@ fn collect<'a>(
     }
     if found.iter().any(|f| f.def.name == def.name) {
         return Err(TreeError::DuplicateState { name: name() });
+    }
+    let mut tasks_around = Vec::new();
+    let mut around = parent;
+    while let Some(state) = around {
+        let state = &found[usize::from(state.0)];
+        tasks_around.extend(&state.def.tasks);
+        around = state.parent;
+    }
+    for task in &def.tasks {
+        if tasks_around.contains(&task) {
+            return Err(TreeError::RepeatedTask {
+                state: name(),
+                task: task.clone(),
+            });
+        }
+        tasks_around.push(task);
     }
     let Ok(index) = u16::try_from(found.len()) else {
         return Err(TreeError::TooManyStates { name: name() });

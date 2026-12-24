@@ -253,9 +253,9 @@ fn a_group_with_no_child_to_choose_counts_as_failed() {
     );
     let mut c = Character::new(&names);
     assert_eq!(c.step(&stuck), "+root");
-    assert_eq!(c.step(&stuck), "-root +root");
+    assert_eq!(c.step(&stuck), "");
     c.set("x", 1.0);
-    assert_eq!(c.step(&stuck), "-root +root +a");
+    assert_eq!(c.step(&stuck), "+a");
 }
 
 #[test]
@@ -459,4 +459,158 @@ fn a_better_state_wins_even_when_the_child_beside_it_always_finishes() {
     assert_eq!(c.step(&tree), "-b1 +b1");
     c.set("x", 0.9);
     assert_eq!(c.step(&tree), "-b1 -b +a");
+}
+
+/// `a`, or the group `b` without a task of its own, with `b1` then `b2` inside.
+fn beside_a_group_without_a_task(event_to: &str) -> (Tree, Character) {
+    let names = names(&["a", "b1", "b2"]);
+    let b = StateDef::group("b", Pick::First, [leaf("b1").on_done("b2"), leaf("b2")]);
+    let tree = build(
+        &names,
+        StateDef::group(
+            "root",
+            best(0.0),
+            [
+                leaf("a").utility(scored_by("x")).on_event("go", event_to),
+                b.utility(scored_by("y")),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.9);
+    c.set("y", 0.3);
+    (tree, c)
+}
+
+#[test]
+fn a_group_without_a_task_is_kept_only_until_the_state_inside_it_finishes() {
+    for target in ["b", "b1"] {
+        let (tree, mut c) = beside_a_group_without_a_task(target);
+        assert_eq!(c.step(&tree), "+a");
+        assert_eq!(c.step_with(&tree, &["go"]), "-a +b1", "{target}");
+        assert_eq!(c.step(&tree), "", "{target}");
+        c.result("b1", Status::Done);
+        assert_eq!(c.step(&tree), "", "{target}");
+        assert_eq!(c.step(&tree), "-b1 +a", "{target}");
+    }
+}
+
+#[test]
+fn an_event_that_names_the_active_state_protects_it_without_a_restart() {
+    let names = names(&["a", "b"]);
+    let tree = build(
+        &names,
+        StateDef::group(
+            "root",
+            best(0.0),
+            [
+                leaf("a").utility(scored_by("x")),
+                leaf("b").utility(scored_by("y")),
+            ],
+        )
+        .on_event("go", "b"),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.3);
+    c.set("y", 0.5);
+    assert_eq!(c.step(&tree), "+b");
+    c.set("x", 0.9);
+    assert_eq!(c.step_with(&tree, &["go"]), "");
+    assert_eq!(c.step(&tree), "");
+    // An event that keeps coming does not hide a result.
+    c.result("b", Status::Done);
+    assert_eq!(c.step_with(&tree, &["go"]), "");
+    assert_eq!(c.step_with(&tree, &["go"]), "-b +a");
+}
+
+#[test]
+fn an_event_that_names_the_active_group_leaves_what_is_inside() {
+    let names = names(&["a", "b1"]);
+    let g = StateDef::group(
+        "g",
+        Pick::First,
+        [leaf("a").on_event("jump", "b1"), leaf("b1")],
+    );
+    let tree = build(
+        &names,
+        StateDef::group("root", Pick::First, [g]).on_event("go", "g"),
+    );
+    let mut c = Character::new(&names);
+    assert_eq!(c.step(&tree), "+a");
+    assert_eq!(c.step_with(&tree, &["jump"]), "-a +b1");
+    assert_eq!(c.step_with(&tree, &["go"]), "");
+}
+
+#[test]
+fn a_finished_group_is_left_even_when_the_state_inside_it_finishes_too() {
+    let names = names(&["g", "a", "b", "c"]);
+    let g = group(
+        "g",
+        Pick::First,
+        [leaf("a").on_done("b"), leaf("b").on_done("a")],
+    )
+    .on_done("c");
+    let tree = build(&names, StateDef::group("root", Pick::First, [g, leaf("c")]));
+    let mut c = Character::new(&names);
+    c.result("a", Status::Done);
+    c.result("b", Status::Done);
+    assert_eq!(c.step(&tree), "+g +a");
+    assert_eq!(c.step(&tree), "-a +b");
+    c.result("g", Status::Done);
+    assert_eq!(c.step(&tree), "-b +a");
+    assert_eq!(c.step(&tree), "-a -g +c");
+}
+
+#[test]
+fn a_better_state_wins_over_states_that_lead_to_each_other_inside_a_group() {
+    let names = names(&["a", "g", "b", "c"]);
+    let g = group(
+        "g",
+        Pick::First,
+        [leaf("b").on_done("c"), leaf("c").on_done("b")],
+    );
+    let tree = build(
+        &names,
+        StateDef::group(
+            "root",
+            best(0.0),
+            [leaf("a").utility(scored_by("x")), g.utility(scored_by("y"))],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("y", 0.5);
+    c.result("b", Status::Done);
+    c.result("c", Status::Done);
+    assert_eq!(c.step(&tree), "+g +b");
+    assert_eq!(c.step(&tree), "-b +c");
+    c.set("x", 0.9);
+    assert_eq!(c.step(&tree), "-c -g +a");
+}
+
+#[test]
+fn a_transition_inside_a_group_keeps_the_transition_to_that_group() {
+    let names = names(&["a", "b", "b1", "b2"]);
+    let b = group(
+        "b",
+        Pick::First,
+        [leaf("b1").on_event("jump", "b2"), leaf("b2")],
+    );
+    let tree = build(
+        &names,
+        StateDef::group(
+            "root",
+            best(0.0),
+            [
+                leaf("a").utility(scored_by("x")).on_event("go", "b"),
+                b.utility(scored_by("y")),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 0.9);
+    c.set("y", 0.3);
+    c.step(&tree);
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +b +b1");
+    assert_eq!(c.step_with(&tree, &["jump"]), "-b1 +b2");
+    assert_eq!(c.step(&tree), "");
 }
