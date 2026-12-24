@@ -5,10 +5,12 @@
 )]
 
 mod ai_contract;
+mod choices;
 mod common;
 mod determinism;
 mod exhaustive;
 mod memory;
+mod random_trees;
 mod restore;
 mod scores;
 mod step;

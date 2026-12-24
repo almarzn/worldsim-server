@@ -13,6 +13,8 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about a mi
 | `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `ai-save/` | A character is saved, changes server and comes back after a crash. No task starts or ends twice, none is skipped, and its AI goes on like that of a twin who never moved | 4 ticks, 2 saves, 1 move, 1 crash |
+| `state-tree/` | States sit inside each other. A transition is never undone by scores, a state that runs does not start over because of what is inside it, a result always counts, and a better state wins at once | Every situation of a tree with one group |
+| `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, none is skipped, and its AI goes on like that of a twin who never moved and paused for as long. What it does to others counts once, until a crash | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 
@@ -40,12 +42,17 @@ Each variant removes one precaution:
 | `broken-load-once` | A server goes on loading what the store puts in its groups | An entity is never simulated again |
 | `broken-keep-old-copy` | A group that comes back replaces the old copy | Two zones simulate the entity |
 | `broken-start-again` | A new server resumes the active task | What the task did when it started happens twice |
-| `broken-two-ticks` | The AI and the world are saved at the same tick | The AI does again what is already done |
+| `broken-two-ticks` | The AI, and what its tasks did to the character, are saved at the same tick | The AI does again what is already done |
 | `broken-no-result` | The record holds the results not yet acted on | The character stays on a finished task |
 | `broken-no-hold-saved` | The record says which state a transition chose | Scores undo the transition after a move |
 | `broken-no-memory` | The record holds the short memory | The character forgets by crossing a border |
+| `broken-tasks-unchecked` | A server compares the tasks of the active states with its own | It resumes a task that never started |
+| `broken-no-forget` | The old tasks are dropped before the AI starts from the top | An old task never ends |
 | `broken-older-save` | The store refuses a save older than the one it holds | A late copy takes the record back in time |
-| `broken-no-hold` | Scores leave a state alone when a transition chose it | The transition is undone at once |
+| `broken-no-hold`, in both models of the AI | Scores leave a state alone when a transition chose it | The transition is undone at once |
+| `broken-from-the-root` | A finished state is replaced under its parent | The end of a state inside a group undoes the transition to that group |
+| `broken-running-restarted` | The same precaution | A group that still runs starts over |
+| `broken-inner-first` | A better state above comes before the finished one | A group whose child finishes at every tick is never left |
 | `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
 | `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
 | `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
@@ -73,10 +80,10 @@ The handover model takes two things for granted, and the code must provide them:
 
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
-- "Once" is about the life that the store kept. After a crash, the character and what it did to its zone go back together to the last save, then go on. An event that had already left for the bus can be sent again: that gap is open, under "To decide" in the architecture.
-- The universe must keep its side: `resume` repeats nothing that `enter` did, and a record takes the AI and the world at the same tick. No zone server exists yet to check it on.
+- After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail.
+- The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
-It also passes with 2 moves and 2 crashes, 6.4 million states. That run takes over a minute, so it is not part of the check.
+Two larger runs also pass, and are not part of the check: 2 moves and 2 crashes in about three minutes (11.6 million states), and a change of AI with 4 ticks in 40 seconds. Change the `.cfg` files to repeat them.
 
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 
@@ -84,7 +91,12 @@ To see a failure step by step, or a chart of the states, use `/pstack:statechart
 
 ## Code
 
-`core/tests/ai/exhaustive.rs` plays the story of `ai-save` on the real code: every sequence of 4 ticks, with a save, a move, a crash or nothing before each one, for both kinds of AI. `core/tests/ai/memory.rs` does the same for the order of a fixed set of traces.
+These tests play the models on the real code:
+
+- `core/tests/ai/choices.rs` checks the promises of `state-tree` in every situation that its tree can reach.
+- `core/tests/ai/exhaustive.rs` plays `ai-save` in every sequence of 4 ticks, with a save, a move, a crash or nothing before each one. The AI is a flat tree of two states, or a list of tasks.
+- `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI.
+- `core/tests/ai/memory.rs` learns a fixed set of traces in every order.
 
 None of the tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.
 

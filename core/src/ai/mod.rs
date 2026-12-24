@@ -11,7 +11,7 @@ mod tree;
 pub use facts::{FactId, Facts};
 pub use memory::{Memory, Retention, RetentionTooLong, Trace};
 pub use names::{FactTable, Id, NameError, Table};
-pub use run::{Place, RestoreError, Run, Saved, Status, Tasks};
+pub use run::{Place, Position, RestoreError, Run, Saved, SavedState, Status, Tasks};
 pub use score::{Consideration, Curve, Score, Utility};
 pub use script::Script;
 pub use tree::{
@@ -28,7 +28,8 @@ pub trait Ai {
 
     fn save(&self, run: &Run) -> Saved;
 
-    /// Refuses a record that this AI cannot resume. The caller then starts from a new `Run`.
+    /// Refuses a record that this AI cannot resume, such as one whose active states have other
+    /// tasks by now. The caller then starts from a new `Run`, which drops the old tasks.
     ///
     /// The first step of a restored run resumes its active tasks, without entering them.
     fn restore(&self, saved: &Saved) -> Result<Run, RestoreError>;

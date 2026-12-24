@@ -3,11 +3,13 @@
 use crate::common::{Character, names};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Ai, Pick, Place, RestoreError, Saved, Script, StateDef, Status, TreeBuilder, Vocabulary,
+    Ai, Pick, Place, Position, RestoreError, Run, Saved, Script, StateDef, Status, TreeBuilder,
+    Vocabulary,
 };
 
 fn script(names: &Vocabulary, tasks: &[&str]) -> Script {
-    Script::new(tasks.iter().map(|t| names.tasks.get(t).unwrap())).unwrap()
+    let tasks = tasks.iter().map(|t| names.tasks.get(t).unwrap());
+    Script::new(&names.tasks, tasks).unwrap()
 }
 
 /// `Script` and a `Tree` that both play the tasks in a loop.
@@ -68,8 +70,11 @@ fn a_single_finished_task_starts_over() {
 }
 
 #[test]
-fn a_script_needs_a_task() {
-    assert!(Script::new([]).is_none());
+fn a_script_needs_tasks_that_have_a_name() {
+    let known = names(&["a"]);
+    assert!(Script::new(&known.tasks, []).is_none());
+    let unknown = names(&["a", "b"]).tasks.get("b").unwrap();
+    assert!(Script::new(&known.tasks, [unknown]).is_none());
 }
 
 /// A new character that has lived through `steps`, each a result to set before one step.
@@ -189,6 +194,10 @@ fn a_record_that_does_not_fit_is_refused() {
 fn a_script_refuses_what_it_can_never_save() {
     let names = names(&["a", "b"]);
     let script = script(&names, &["a", "b"]);
+    let at = |index, task: &str| {
+        let task = task.to_owned();
+        Some(Position { index, task })
+    };
     let saved = |position, since, finished: &[(usize, Status)], held: &[usize]| Saved {
         place: Place::Position(position),
         since: Tick(since),
@@ -198,15 +207,16 @@ fn a_script_refuses_what_it_can_never_save() {
     assert!(script.restore(&saved(None, 0, &[], &[])).is_ok());
     assert!(
         script
-            .restore(&saved(Some(1), 7, &[(0, Status::Failed)], &[]))
+            .restore(&saved(at(1, "b"), 7, &[(0, Status::Failed)], &[]))
             .is_ok()
     );
     for bad in [
-        saved(Some(2), 0, &[], &[]),
-        saved(Some(u16::MAX), 0, &[], &[]),
-        saved(Some(0), 0, &[(1, Status::Done)], &[]),
-        saved(Some(0), 0, &[(0, Status::Done), (0, Status::Done)], &[]),
-        saved(Some(0), 0, &[], &[0]),
+        saved(at(1, "a"), 0, &[], &[]),
+        saved(at(2, "a"), 0, &[], &[]),
+        saved(at(u16::MAX, "a"), 0, &[], &[]),
+        saved(at(0, "a"), 0, &[(1, Status::Done)], &[]),
+        saved(at(0, "a"), 0, &[(0, Status::Done), (0, Status::Done)], &[]),
+        saved(at(0, "a"), 0, &[], &[0]),
         saved(None, 0, &[(0, Status::Done)], &[]),
         saved(None, 7, &[], &[]),
     ] {
@@ -223,7 +233,11 @@ fn a_script_resumes_at_the_position_not_at_the_first_such_task() {
     // On the second `a`, which has just finished.
     let original = after(&names, &script, &[done, done_b, None]);
     let saved = script.save(&original.run);
-    assert_eq!(saved.place, Place::Position(Some(2)));
+    let task = "a".to_owned();
+    assert_eq!(
+        saved.place,
+        Place::Position(Some(Position { index: 2, task }))
+    );
 
     let mut restored = Character::new(&names);
     restored.run = script.restore(&saved).unwrap();
@@ -238,4 +252,43 @@ fn a_run_of_another_ai_is_saved_as_a_new_one() {
     let script = script(&names, &["a", "b"]);
     let restored = script.restore(&script.save(&other.run)).unwrap();
     assert_eq!(restored.path(), []);
+}
+
+/// A server that runs another version of the AI.
+#[test]
+fn a_changed_ai_drops_the_old_tasks_and_starts_from_the_top() {
+    let old = names(&["a", "b"]);
+    // The IDs differ too: only names go from one version to the next.
+    let new = names(&["c", "b", "a"]);
+    for ((kind, before), (_, after)) in players(&old, &["a", "b"])
+        .into_iter()
+        .zip(players(&new, &["c", "b"]))
+    {
+        let mut c = Character::new(&new);
+        let record = before.save(&self::after(&old, before.as_ref(), &[None]).run);
+        assert!(after.restore(&record).is_err(), "{kind}");
+
+        // `a` is still there from the old version, and the record is saved again on the way.
+        let [_, (_, same)] = players(&new, &["a"]);
+        c.step(same.as_ref());
+        c.run = after.restore(&after.save(&Run::default())).unwrap();
+        assert_eq!(c.step(after.as_ref()), "!a +c", "{kind}");
+        assert_eq!(c.step(after.as_ref()), "", "{kind}");
+    }
+}
+
+#[test]
+fn a_changed_ai_resumes_a_task_that_did_not_change() {
+    let old = names(&["a", "b"]);
+    let new = names(&["c", "b", "a"]);
+    let done = Some(("a", Status::Done));
+    for ((kind, before), (_, after)) in players(&old, &["a", "b"])
+        .into_iter()
+        .zip(players(&new, &["c", "b"]))
+    {
+        let record = before.save(&self::after(&old, before.as_ref(), &[done, None]).run);
+        let mut c = Character::new(&new);
+        c.run = after.restore(&record).unwrap();
+        assert_eq!(c.step(after.as_ref()), "~b", "{kind}");
+    }
 }

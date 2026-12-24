@@ -1,25 +1,11 @@
 //! Rule 23: the same seed gives the same run.
 
+use crate::common::Random;
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, Condition, Consideration, Curve, FactId, Facts, Input, Pick, Run, Score, StateDef, Status,
     TaskId, Tasks, TreeBuilder, Utility, Vocabulary,
 };
-
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn unit(&mut self) -> f32 {
-        f32::from(u16::try_from(self.next() % 1001).unwrap()) / 1000.0
-    }
-}
 
 struct Sheet([(FactId, f32); 3]);
 
@@ -38,6 +24,8 @@ struct Hashing<'a> {
 }
 
 impl Tasks for Hashing<'_> {
+    fn forget_all(&mut self) {}
+
     fn enter(&mut self, task: TaskId) {
         for byte in self.names.tasks.name(task).unwrap().bytes() {
             *self.hash = (*self.hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);

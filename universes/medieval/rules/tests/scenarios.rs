@@ -13,6 +13,8 @@ struct Log<'a> {
 }
 
 impl Tasks for Log<'_> {
+    fn forget_all(&mut self) {}
+
     fn enter(&mut self, task: TaskId) {
         let name = self.names.tasks.name(task).unwrap();
         self.lines.push(format!("+{name}"));

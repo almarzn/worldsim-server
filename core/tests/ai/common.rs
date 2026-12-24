@@ -41,10 +41,12 @@ impl Facts for Values {
     }
 }
 
-/// Records what a character does: `+task` when entered, `-task` when left, `~task` when resumed.
+/// Records what a character does: `+task` when entered, `-task` when left, `~task` when resumed,
+/// `!task` when dropped because the character starts from the top.
 #[derive(Default)]
 struct Log {
     names: Vocabulary,
+    active: Vec<TaskId>,
     lines: Vec<String>,
     results: BTreeMap<TaskId, Status>,
 }
@@ -57,11 +59,19 @@ impl Log {
 }
 
 impl Tasks for Log {
+    fn forget_all(&mut self) {
+        for task in std::mem::take(&mut self.active) {
+            self.line('!', task);
+        }
+    }
+
     fn enter(&mut self, task: TaskId) {
+        self.active.push(task);
         self.line('+', task);
     }
 
     fn resume(&mut self, task: TaskId) {
+        self.active.push(task);
         self.line('~', task);
     }
 
@@ -70,6 +80,7 @@ impl Tasks for Log {
     }
 
     fn exit(&mut self, task: TaskId) {
+        self.active.retain(|&active| active != task);
         self.line('-', task);
     }
 }
@@ -125,5 +136,29 @@ impl Character {
         self.now += 1;
         ai.step(&mut self.run, &input, &mut self.log);
         std::mem::take(&mut self.log.lines).join(" ")
+    }
+}
+
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub fn unit(&mut self) -> f32 {
+        f32::from(u16::try_from(self.next() % 1001).unwrap()) / 1000.0
+    }
+
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+
+    pub fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        let count = u64::try_from(from.len()).unwrap();
+        from[usize::try_from(self.next() % count).unwrap()]
     }
 }

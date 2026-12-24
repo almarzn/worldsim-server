@@ -113,13 +113,20 @@ pub(crate) enum Kind {
     Leaf,
 }
 
+/// A task with its name, which a save keeps because IDs change from one version to the next.
+#[derive(Clone, Debug)]
+pub(crate) struct Task {
+    pub(crate) id: TaskId,
+    pub(crate) name: String,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub(crate) name: String,
     pub(crate) parent: Option<StateId>,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) utility: Utility,
-    pub(crate) tasks: Vec<TaskId>,
+    pub(crate) tasks: Vec<Task>,
     pub(crate) transitions: Vec<Transition>,
     pub(crate) kind: Kind,
 }
@@ -369,7 +376,11 @@ impl<'a> TreeBuilder<'a> {
                     state: def.name.clone(),
                     task: name.clone(),
                 };
-                self.names.tasks.get(name).ok_or_else(unknown)
+                let named = |id| Task {
+                    id,
+                    name: name.clone(),
+                };
+                self.names.tasks.get(name).map(named).ok_or_else(unknown)
             })
             .collect::<Result<_, _>>()?;
         let transitions = def

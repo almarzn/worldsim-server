@@ -1,23 +1,31 @@
 use super::names::Sealed;
-use super::{Ai, Input, Place, RestoreError, Run, Saved, StateId, Status, TaskId, Tasks};
+use super::tree::Task;
+use super::{
+    Ai, Input, Place, Position, RestoreError, Run, Saved, StateId, Status, TaskId, TaskTable, Tasks,
+};
 use crate::Tick;
 
 /// A fixed list of tasks, played one at a time in a loop. It reads no facts and no events.
 #[derive(Clone, Debug)]
 pub struct Script {
-    tasks: Vec<TaskId>,
+    tasks: Vec<Task>,
 }
 
 impl Script {
-    /// `None` when there is nothing to play, or more tasks than a [`Run`] can point at.
-    pub fn new(tasks: impl IntoIterator<Item = TaskId>) -> Option<Self> {
-        let tasks: Vec<_> = tasks.into_iter().collect();
+    /// `None` when there is nothing to play, a task that `names` does not have, or more tasks than
+    /// a [`Run`] can point at.
+    pub fn new(names: &TaskTable, tasks: impl IntoIterator<Item = TaskId>) -> Option<Self> {
+        let with_name = |id| {
+            let name = names.name(id)?.to_owned();
+            Some(Task { id, name })
+        };
+        let tasks: Vec<_> = tasks.into_iter().map(with_name).collect::<Option<_>>()?;
         let fits = !tasks.is_empty() && tasks.len() <= usize::from(u16::MAX) + 1;
         fits.then_some(Self { tasks })
     }
 
-    fn task(&self, index: u16) -> Option<TaskId> {
-        self.tasks.get(usize::from(index)).copied()
+    fn task(&self, index: u16) -> Option<&Task> {
+        self.tasks.get(usize::from(index))
     }
 }
 
@@ -30,22 +38,23 @@ impl Ai for Script {
         if let Some((_, task)) = current
             && !run.entered
         {
-            tasks.resume(task);
+            tasks.resume(task.id);
         }
 
         let (index, task) = match current {
             Some(current) if run.finished.is_empty() => current,
             _ => {
-                if let Some((_, task)) = current {
-                    tasks.exit(task);
+                match current {
+                    Some((_, task)) => tasks.exit(task.id),
+                    None => tasks.forget_all(),
                 }
                 let (index, task) = current
                     .and_then(|(index, _)| {
                         let next = index.checked_add(1)?;
                         Some((next, self.task(next)?))
                     })
-                    .unwrap_or((0, self.tasks[0]));
-                tasks.enter(task);
+                    .unwrap_or((0, &self.tasks[0]));
+                tasks.enter(task.id);
                 run.since = input.now;
                 (index, task)
             }
@@ -54,7 +63,7 @@ impl Ai for Script {
         run.path = vec![StateId::from_raw(index)];
 
         run.finished.clear();
-        let status = tasks.tick(task);
+        let status = tasks.tick(task.id);
         if status != Status::Running {
             run.finished.push((0, status));
         }
@@ -62,7 +71,10 @@ impl Ai for Script {
 
     fn save(&self, run: &Run) -> Saved {
         let position = match run.path.as_slice() {
-            [state] => self.task(state.raw()).map(|_| state.raw()),
+            [state] => self.task(state.raw()).map(|task| Position {
+                index: state.raw(),
+                task: task.name.clone(),
+            }),
             _ => None,
         };
         // A run of another AI starts over, so it is saved as a new one.
@@ -80,7 +92,7 @@ impl Ai for Script {
         let refused = || RestoreError {
             place: saved.place.clone(),
         };
-        let &Place::Position(position) = &saved.place else {
+        let Place::Position(position) = &saved.place else {
             return Err(refused());
         };
         if !saved.held.is_empty() {
@@ -89,10 +101,12 @@ impl Ai for Script {
         match (position, saved.finished.as_slice()) {
             (None, []) if saved.since == Tick::default() => Ok(Run::default()),
             (Some(position), [] | [(0, Status::Done | Status::Failed)])
-                if self.task(position).is_some() =>
+                if self
+                    .task(position.index)
+                    .is_some_and(|task| task.name == position.task) =>
             {
                 Ok(Run {
-                    path: vec![StateId::from_raw(position)],
+                    path: vec![StateId::from_raw(position.index)],
                     since: saved.since,
                     finished: saved.finished.clone(),
                     held: Vec::new(),

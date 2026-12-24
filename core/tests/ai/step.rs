@@ -286,7 +286,7 @@ fn a_run_of_another_tree_starts_over() {
     let shallow = build(&names, leaf("b"));
     let mut c = Character::new(&names);
     c.step(&deep);
-    assert_eq!(c.step(&shallow), "+b");
+    assert_eq!(c.step(&shallow), "!root !a +b");
 }
 
 #[test]
@@ -407,4 +407,56 @@ fn scores_decide_again_once_a_finished_state_starts_over() {
     assert_eq!(c.step(&tree), "-b +b");
     c.set("x", 1.0);
     assert_eq!(c.step(&tree), "-b +a");
+}
+
+/// `a`, or the group `b` with `b1` inside, chosen by the scores `x` and `y`.
+fn beside_a_group(bonus: f32) -> (Tree, Character) {
+    let names = names(&["root", "a", "b", "b1"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(bonus),
+            [
+                leaf("a").utility(scored_by("x")).on_event("go", "b"),
+                group("b", Pick::First, [leaf("b1")]).utility(scored_by("y")),
+            ],
+        ),
+    );
+    (tree, Character::new(&names))
+}
+
+#[test]
+fn a_finished_child_does_not_undo_the_transition_to_its_parent() {
+    let (tree, mut c) = beside_a_group(0.0);
+    c.set("x", 0.9);
+    c.set("y", 0.3);
+    assert_eq!(c.step(&tree), "+root +a");
+    c.result("b1", Status::Done);
+    assert_eq!(c.step_with(&tree, &["go"]), "-a +b +b1");
+    assert_eq!(c.step(&tree), "-b1 +b1");
+    c.result("b", Status::Done);
+    c.step(&tree);
+    assert_eq!(c.step(&tree), "-b1 -b +a");
+}
+
+#[test]
+fn a_finished_child_leaves_its_parent_the_keep_bonus() {
+    let (tree, mut c) = beside_a_group(0.5);
+    c.set("y", 0.5);
+    c.result("b1", Status::Done);
+    assert_eq!(c.step(&tree), "+root +b +b1");
+    c.set("x", 0.51);
+    assert_eq!(c.step(&tree), "-b1 +b1");
+}
+
+#[test]
+fn a_better_state_wins_even_when_the_child_beside_it_always_finishes() {
+    let (tree, mut c) = beside_a_group(0.1);
+    c.set("y", 0.5);
+    c.result("b1", Status::Done);
+    assert_eq!(c.step(&tree), "+root +b +b1");
+    assert_eq!(c.step(&tree), "-b1 +b1");
+    c.set("x", 0.9);
+    assert_eq!(c.step(&tree), "-b1 -b +a");
 }

@@ -31,6 +31,14 @@ struct Universe<'a> {
 }
 
 impl Tasks for Universe<'_> {
+    fn forget_all(&mut self) {
+        assert_eq!(
+            self.did,
+            &[],
+            "only a new character starts from the top here"
+        );
+    }
+
     fn enter(&mut self, task: TaskId) {
         self.did.push(Did::Start(task));
     }
@@ -151,7 +159,7 @@ fn moves_saves_and_crashes_change_nothing_in_any_order() {
         .build()
         .unwrap();
     let tasks = ["a", "b"].map(|t| names.tasks.get(t).unwrap());
-    let script = Script::new(tasks).unwrap();
+    let script = Script::new(&names.tasks, tasks).unwrap();
 
     let start = Life::default();
     for ai in [&tree as &dyn Ai, &script] {

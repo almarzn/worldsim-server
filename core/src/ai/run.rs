@@ -1,5 +1,5 @@
 use super::score::first_best;
-use super::tree::{Kind, Pick, Trigger, all_hold};
+use super::tree::{Kind, Pick, State, Trigger, all_hold};
 use super::{Ai, Facts, Input, StateId, TaskId, Tree};
 use crate::Tick;
 
@@ -17,6 +17,9 @@ pub enum Status {
 /// [`Status::Done`] or [`Status::Failed`] is still ticked while it stays active, and must keep
 /// returning it.
 pub trait Tasks {
+    /// The character starts from the top of its AI. Whatever tasks it still has end here, without
+    /// `exit`: this AI may not know them. A new character has none.
+    fn forget_all(&mut self);
     fn enter(&mut self, task: TaskId);
     /// The character arrives with this task already active. What `enter` did to the world has
     /// happened, and must not happen again.
@@ -61,14 +64,27 @@ pub struct Saved {
     pub held: Vec<usize>,
 }
 
-/// Where a saved character is, in the terms of its AI.
+/// Where a saved character is, in the terms of its AI. Tasks go with it by name, so that a server
+/// whose AI has changed does not resume a task that never started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// The active states of a [`Tree`] by name, from the root down.
-    States(Vec<String>),
-    /// The position of the current task of a [`Script`](super::Script), in its list. `None`
-    /// before the first step.
-    Position(Option<u16>),
+    /// The active states of a [`Tree`], from the root down.
+    States(Vec<SavedState>),
+    /// The current task of a [`Script`](super::Script). `None` before the first step.
+    Position(Option<Position>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedState {
+    pub name: String,
+    pub tasks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    /// Where the task is in the list.
+    pub index: u16,
+    pub task: String,
 }
 
 /// The saved place of a record that this AI cannot resume.
@@ -108,6 +124,7 @@ impl Ai for Tree {
             *run = Run::default();
         }
         if run.path.is_empty() {
+            tasks.forget_all();
             let path = self.descend(vec![Tree::ROOT], input.facts);
             let change = Change {
                 path,
@@ -118,14 +135,14 @@ impl Ai for Tree {
             run.entered = true;
         } else {
             if !run.entered {
-                for &task in run.path.iter().flat_map(|&s| &self.get(s).tasks) {
-                    tasks.resume(task);
+                for task in run.path.iter().flat_map(|&s| &self.get(s).tasks) {
+                    tasks.resume(task.id);
                 }
                 run.entered = true;
             }
             let change = self
                 .transition(run, input)
-                .or_else(|| self.compare(run, input.facts));
+                .or_else(|| self.choose_again(run, input.facts));
             if let Some(change) = change {
                 self.apply(run, change, input.now, tasks);
             }
@@ -134,9 +151,11 @@ impl Ai for Tree {
     }
 
     fn save(&self, run: &Run) -> Saved {
-        let names = run.path.iter().filter_map(|&s| self.name(s));
+        // A run of another tree starts over, so it is saved as a new one.
+        let new = Run::default();
+        let run = if self.has_path(&run.path) { run } else { &new };
         Saved {
-            place: Place::States(names.map(str::to_owned).collect()),
+            place: Place::States(run.path.iter().map(|&s| saved(self.get(s))).collect()),
             since: run.since,
             finished: run.finished.clone(),
             held: run.held.clone(),
@@ -147,12 +166,15 @@ impl Ai for Tree {
         let refused = || RestoreError {
             place: saved.place.clone(),
         };
-        let Place::States(names) = &saved.place else {
+        let Place::States(states) = &saved.place else {
             return Err(refused());
         };
-        let path = names
+        let path = states
             .iter()
-            .map(|name| self.state(name))
+            .map(|state| {
+                let found = self.state(&state.name)?;
+                (self::saved(self.get(found)) == *state).then_some(found)
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(refused)?;
         if !self.has_path(&path) {
@@ -180,6 +202,13 @@ impl Ai for Tree {
             held: saved.held.clone(),
             entered: false,
         })
+    }
+}
+
+fn saved(state: &State) -> SavedState {
+    SavedState {
+        name: state.name.clone(),
+        tasks: state.tasks.iter().map(|task| task.name.clone()).collect(),
     }
 }
 
@@ -286,54 +315,50 @@ impl Tree {
                 }
             }
         }
-
-        let &(depth, _) = run.finished.first()?;
-        let path = self.descend(vec![Tree::ROOT], facts);
-        let keep = common(&run.path, &path).min(depth);
-        Some(Change {
-            path,
-            keep,
-            held: Vec::new(),
-        })
-    }
-
-    /// Leaves a closed state, or moves to a child that beats the active one and its bonus.
-    /// A state a transition chose only leaves this way when it closes.
-    fn compare(&self, run: &Run, facts: &dyn Facts) -> Option<Change> {
-        let path = &run.path;
-        for depth in 1..path.len() {
-            let (parent, active) = (path[depth - 1], path[depth]);
-            let moves = if !self.open(active, facts) {
-                true
-            } else if let Kind::Group {
-                pick: Pick::Best { keep_bonus },
-                ..
-            } = self.get(parent).kind
-                && !run.held.contains(&depth)
-            {
-                self.choose(parent, facts).is_some_and(|best| {
-                    self.score(best, facts).get()
-                        > self.score(active, facts).get() + keep_bonus.get()
-                })
-            } else {
-                false
-            };
-            if moves {
-                let path = self.descend(path[..depth].to_vec(), facts);
-                let held = held_above(run, depth).collect();
-                return Some(Change {
-                    path,
-                    keep: depth,
-                    held,
-                });
-            }
-        }
         None
     }
 
+    /// Replaces the first state from the root that finished, or that a better one beats. The
+    /// states above it still run, and stay.
+    fn choose_again(&self, run: &Run, facts: &dyn Facts) -> Option<Change> {
+        let finished = run.finished.first().map(|&(depth, _)| depth);
+        let keep = (0..run.path.len())
+            .find(|&depth| finished == Some(depth) || self.beaten(run, depth, facts))?;
+        // Nothing replaces the root, so it only starts over.
+        let above = run.path[..keep.max(1)].to_vec();
+        Some(Change {
+            path: self.descend(above, facts),
+            keep,
+            held: held_above(run, keep).collect(),
+        })
+    }
+
+    /// Whether the state at this depth has closed, or a sibling beats it and its bonus. A state
+    /// that a transition chose is only beaten when it closes.
+    fn beaten(&self, run: &Run, depth: usize, facts: &dyn Facts) -> bool {
+        let active = run.path[depth];
+        let Some(parent) = self.get(active).parent else {
+            return false;
+        };
+        if !self.open(active, facts) {
+            return true;
+        }
+        let Kind::Group {
+            pick: Pick::Best { keep_bonus },
+            ..
+        } = self.get(parent).kind
+        else {
+            return false;
+        };
+        !run.held.contains(&depth)
+            && self.choose(parent, facts).is_some_and(|best| {
+                self.score(best, facts).get() > self.score(active, facts).get() + keep_bonus.get()
+            })
+    }
+
     fn enter(&self, state: StateId, tasks: &mut dyn Tasks) {
-        for &task in &self.get(state).tasks {
-            tasks.enter(task);
+        for task in &self.get(state).tasks {
+            tasks.enter(task.id);
         }
     }
 
@@ -344,8 +369,8 @@ impl Tree {
             return;
         }
         for &state in run.path[keep..].iter().rev() {
-            for &task in self.get(state).tasks.iter().rev() {
-                tasks.exit(task);
+            for task in self.get(state).tasks.iter().rev() {
+                tasks.exit(task.id);
             }
         }
         for &state in &path[keep..] {
@@ -361,8 +386,8 @@ impl Tree {
             let found = self.get(state);
             let mut done = 0;
             let mut failed = false;
-            for &task in &found.tasks {
-                match tasks.tick(task) {
+            for task in &found.tasks {
+                match tasks.tick(task.id) {
                     Status::Running => {}
                     Status::Done => done += 1,
                     Status::Failed => failed = true,

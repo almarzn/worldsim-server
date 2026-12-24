@@ -12,6 +12,7 @@ Some designs can lose, duplicate or separate entities, or repeat what they do, i
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had never moved | "How the AI talks to a universe" and "When a zone server dies" |
+| `proofs/state-tree/StateTree.tla` | Scores never undo a transition, a state that runs does not start over, a result always counts, a better state wins | "Scores depend on the situation and on the person" |
 | `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
@@ -22,7 +23,7 @@ proofs/check.sh            # all
 proofs/check.sh handover   # one
 ```
 
-`ok` on a design means the promise holds for the sizes in its `.cfg` file. `ok` on a broken variant means the checker still catches it. `OPEN` is a known gap in the design. Read a failure with `/pstack:statechart`.
+`ok` on a design means the promise holds for the sizes in its `.cfg` file. `ok` on a broken variant means the checker still catches it. An `accepted-*` variant must fail too: it shows a limit that the design accepts. `OPEN` is a known gap in the design. Read a failure with `/pstack:statechart`.
 
 ## Change a protocol
 
@@ -45,7 +46,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Last compared |
 |---|---|---|
-| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` plays the same story. The store and the zone server do not exist yet | The commit that added the model |
-| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | The commit that added the model |
+| `state-tree` | `step`, `transition`, `choose_again` and `beaten` in `core/src/ai/run.rs`. `core/tests/ai/choices.rs` checks the same promises | @@SHA@@ |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | @@SHA@@ |
+| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `e8f2536` |
 
 No code implements the handover or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

@@ -1,7 +1,8 @@
 use crate::common::{Character, names, scored_by};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Ai, Pick, Place, RestoreError, Saved, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary,
+    Ai, Pick, Place, RestoreError, Saved, SavedState, Score, StateDef, Status, Tree, TreeBuilder,
+    Vocabulary,
 };
 
 fn setup() -> (Vocabulary, Tree) {
@@ -30,8 +31,13 @@ fn setup() -> (Vocabulary, Tree) {
     (names, tree)
 }
 
+/// States that each have one task of the same name.
 fn states(names: &[&str]) -> Place {
-    Place::States(names.iter().map(|s| (*s).to_owned()).collect())
+    let state = |name: &&str| SavedState {
+        name: (*name).to_owned(),
+        tasks: vec![(*name).to_owned()],
+    };
+    Place::States(names.iter().map(state).collect())
 }
 
 /// The same facts, events and results from here on.
@@ -156,4 +162,25 @@ fn a_state_reached_by_a_transition_stays_after_a_restore() {
     restored.run = tree.restore(&tree.save(&original.run)).unwrap();
     assert_eq!(restored.step(&tree), "~b");
     assert_eq!(restored.step(&tree), "");
+}
+
+#[test]
+fn a_state_whose_tasks_changed_is_refused() {
+    let (_, tree) = setup();
+    let saved = |tasks: &[&str]| {
+        let mut saved = Saved {
+            place: states(&["root", "c"]),
+            since: Tick::default(),
+            finished: Vec::new(),
+            held: Vec::new(),
+        };
+        if let Place::States(states) = &mut saved.place {
+            states[1].tasks = tasks.iter().map(|t| (*t).to_owned()).collect();
+        }
+        saved
+    };
+    assert!(tree.restore(&saved(&["c"])).is_ok());
+    for tasks in [&[][..], &["a"], &["c", "a"], &["a", "c"], &["c", "c"]] {
+        assert!(tree.restore(&saved(tasks)).is_err(), "{tasks:?}");
+    }
 }
