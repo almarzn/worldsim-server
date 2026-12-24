@@ -10,9 +10,11 @@
 //! newer message (rule 11).
 
 mod memory;
+mod nats;
 mod zone;
 
 pub use memory::{Faults, MemoryNetwork, MemoryWorldBus, MemoryZoneBus};
+pub use nats::{Nats, NatsError, NatsOptions, NatsWorldBus, NatsZoneBus};
 pub use worldsim_world_messages::WorldBus;
 pub use zone::{Edge, MustArrive, Passing, Place, ZoneBus, ZoneNews};
 

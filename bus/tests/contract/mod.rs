@@ -123,7 +123,11 @@ fn next_message(bench: &mut dyn Bench, bus: &mut dyn WorldBus) -> (Delivery, Wor
 fn drain(bench: &mut dyn Bench, bus: &mut dyn WorldBus) -> Vec<WorldMessage> {
     let mut found: Vec<WorldMessage> = Vec::new();
     let mut quiet = 0;
-    while quiet < bench.long() {
+    for pass in 0.. {
+        assert!(pass < 20 * bench.long(), "messages never stop coming");
+        if quiet == bench.long() {
+            break;
+        }
         quiet += 1;
         while let Some(news) = bus.receive() {
             if let WorldNews::Message { delivery, message } = news {
@@ -183,8 +187,10 @@ pub fn overlapping_filters_change_nothing(bench: &mut dyn Bench) {
     let mut reader = bench.world(
         Reader::Resume(name("reader")),
         &[
+            Filter::events(&event_type("moved")).about(name("group-2")),
             Filter::events(&event_type("moved")),
             Filter::default().about(name("group-1")),
+            Filter::events(&event_type("moved")).about(name("group-1")),
         ],
     );
     let messages = [

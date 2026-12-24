@@ -59,12 +59,9 @@ impl Filter {
             && accepts(self.about.as_ref().map(Name::as_str), about)
     }
 
-    /// Some subject matches both.
-    pub fn overlaps(&self, other: &Self) -> bool {
-        fn meet<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
-            a.zip(b).is_none_or(|(a, b)| a == b)
-        }
-        meet(self.message_type.as_ref(), other.message_type.as_ref())
-            && meet(self.about.as_ref(), other.about.as_ref())
+    /// Every subject that matches `other` also matches this one.
+    pub fn covers(&self, other: &Self) -> bool {
+        (self.message_type.is_none() || self.message_type == other.message_type)
+            && (self.about.is_none() || self.about == other.about)
     }
 }

@@ -67,6 +67,13 @@ pub enum ZoneNews {
 }
 
 impl Passing {
+    pub(crate) fn subject(&self) -> String {
+        match self {
+            Self::Ghosts(edge) => format!("edge.state.{}.{}", edge.from.0, edge.to.0),
+            Self::Load { zone, .. } => format!("control.load.{}", zone.0),
+        }
+    }
+
     pub(crate) fn payload(&self) -> &[u8] {
         match self {
             Self::Ghosts(edge) => &edge.payload,
@@ -83,6 +90,14 @@ impl Passing {
 }
 
 impl MustArrive {
+    pub(crate) fn subject(&self) -> String {
+        let (kind, edge) = match self {
+            Self::Handover(edge) => ("handover", edge),
+            Self::Hit(edge) => ("hit", edge),
+        };
+        format!("edge.{kind}.{}.{}", edge.from.0, edge.to.0)
+    }
+
     pub(crate) fn edge(&self) -> &Edge {
         match self {
             Self::Handover(edge) | Self::Hit(edge) => edge,

@@ -5,6 +5,19 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-nats = { version = "0.53.0", default-features = false, features = [
+  "jetstream",
+  "nuid",
+  "ring",
+  "server_2_10",
+] }
+futures-util = { version = "0.3", default-features = false }
+time = { version = "0.3", default-features = false }
+tokio = { version = "1.55", default-features = false, features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
 worldsim-core = { path = "../core" }
 worldsim-world-messages = { path = "../world-messages" }
 
