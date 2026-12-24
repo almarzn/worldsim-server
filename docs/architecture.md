@@ -252,7 +252,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - The target keeps one list for each zone that shoots at it, because two zones can use the same number. The lists go with the target in the handover, and are saved in the same record as the health.
 - Each hit also says which is the oldest one on this target that the shooter’s zone still sends. The target forgets the numbers of that zone before that one, and refuses them from then on: a late copy does not count.
 - The numbers of a zone always grow. A zone that restarts takes numbers that it has never used.
-- A hit goes to the last owner that the shooter’s zone heard of. A zone that no longer has the target reads the store, and answers with the new owner and its epoch. If the store has no record, or the marker of a removed entity, the zone acknowledges the hit. Otherwise it would be sent for ever.
+- A hit goes to the last owner that the shooter’s zone heard of. A zone that no longer has the target asks the store who does, outside the tick, and answers with the new owner. The shooter’s zone only believes the answer to its last question: a late one names a former owner, and the epochs of two groups cannot be compared. If the store has no record, or the marker of a removed entity, the zone acknowledges the hit. Otherwise it would be sent for ever.
 
 **The band** covers at least the longest sight or weapon range, 300 m to start with. A zone less than 600 m wide would be nothing but band, so that is the smallest useful size.
 
@@ -333,7 +333,7 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
 
-**One record per group and one per entity, never one per zone.** For a character, the state includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+**One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
 The AI is saved by the names of its active states and of their tasks, with the tick of its last change, the results it has not acted on yet and the states that a transition chose. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list and the name of the task there.
 
@@ -361,7 +361,7 @@ The model in `proofs/ai-save` does the same for what the record holds:
 | The record holds the results that the AI has not acted on yet | The character stays on a task that is finished |
 | The record says which states a transition chose | Scores undo the transition after a change of server |
 | The record holds the short memory | The character forgets a player by crossing a border |
-| The store refuses a save older than the one it holds, within the same epoch | A save sent again arrives late, and the next crash goes back further |
+| The store refuses a save based on an old version of the record, as for groups | A save sent again arrives late, and the next crash goes back further |
 
 **After a crash, a shot can count twice, or not at all.** The shooter and the target each have their own record, saved at different ticks. If the target was saved after the hit and the shooter before it, the shooter can fire again: that is a new shot, with a new number. If the target was saved before the hit, the hit is gone. So is a hit that the shooter’s zone was still sending when it died. This is accepted: it only concerns the last few seconds before a crash, and saving everyone at the same tick would send all the saves at once. Money and items are kept by the database, and never go back.
 
@@ -376,6 +376,8 @@ pub trait SnapshotStore {
     fn save(&self, entity: EntityId, group: GroupId, version: Version, snapshot: &Snapshot) -> Result<Version, Refused>;
     fn groups_of(&self, zone: ZoneId) -> Vec<(GroupId, Epoch)>;
     fn members_of(&self, group: GroupId) -> Vec<(EntityId, Version, Snapshot)>;
+    /// Who simulates an entity, through its group. `None` without a record, or with the marker of a removed entity.
+    fn owner_of(&self, entity: EntityId) -> Option<ZoneId>;
 }
 ```
 
@@ -589,7 +591,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Six designs are already checked:
+Seven designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |

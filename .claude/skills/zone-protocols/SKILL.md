@@ -11,10 +11,6 @@ Some designs can lose, duplicate or separate entities, or repeat what they do, i
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
-| `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had never moved | "How the AI talks to a universe" and "When a zone server dies" |
-| `proofs/state-tree/StateTree.tla` | Scores never undo a transition, a state that runs does not start over, a result always counts, a better state wins | "Scores depend on the situation and on the person" |
-| `proofs/hit/Hit.tla` | A shot never counts twice, and always counts until a crash | "Crossing a border", "Shots" |
-| `proofs/hit/Hit.tla` | A shot never counts twice, and counts unless a crash takes it back or the target is gone | "Crossing a border", "Shots" |
 | `proofs/hit/Hit.tla` | A shot never counts twice, counts unless a crash takes it back or the target is gone, and is not sent for ever | "Crossing a border", "Shots" |
 | `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had only paused since its save | "How the AI talks to a universe" and "When a zone server dies" |
 | `proofs/state-tree/StateTree.tla` | A transition is followed and not undone, a state that runs does not start over, a result counts, a better state wins, the character never idles beside an open state, and it settles | "A transition holds" and "One step makes one change" |
@@ -51,8 +47,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Last compared |
 |---|---|---|
-| `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones | `038d415` |
-| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `038d415` |
-| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `e8f2536` |
+| `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones | `de011d3` |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de011d3` |
+| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 
 No code implements the handover, the hits or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
