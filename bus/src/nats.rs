@@ -45,8 +45,13 @@ pub struct NatsOptions {
     pub copies: usize,
     /// How long the `world` messages are kept. The first program to connect decides.
     pub keep_for: Duration,
-    /// How long to wait for an answer before sending again.
+    /// How long to wait for an answer before sending again. 500 ms in production.
     pub retry_after: Duration,
+    /// How long a reader has to acknowledge a message before it comes again. 5 s in production.
+    ///
+    /// A module gets 100 messages at once, so each one can take 50 ms. If it is too short, a module that comes back to
+    /// a backlog gets each message several times. When a module dies, the next one waits this long for what it held.
+    pub answer_within: Duration,
 }
 
 /// One program's connection to NATS.
@@ -103,7 +108,7 @@ impl Nats {
             let config = pull::Config {
                 filter_subjects: filter_subjects(filters),
                 ack_policy: AckPolicy::Explicit,
-                ack_wait: self.options.retry_after,
+                ack_wait: self.options.answer_within,
                 max_ack_pending: i64::try_from(reader.most_unanswered()).unwrap_or(i64::MAX),
                 ..self.start_of(reader)
             };

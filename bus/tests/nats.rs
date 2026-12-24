@@ -29,6 +29,7 @@ const OPTIONS: NatsOptions = NatsOptions {
     copies: 1,
     keep_for: Duration::from_hours(1),
     retry_after: Duration::from_millis(100),
+    answer_within: Duration::from_millis(100),
 };
 
 #[expect(clippy::disallowed_methods, reason = "a real server needs real time")]
@@ -102,8 +103,12 @@ struct NatsBench {
 
 impl NatsBench {
     fn new() -> Self {
+        Self::with(OPTIONS)
+    }
+
+    fn with(options: NatsOptions) -> Self {
         let server = Server::start();
-        let nats = Nats::connect(&[&server.address], OPTIONS).unwrap();
+        let nats = Nats::connect(&[&server.address], options).unwrap();
         Self { nats, server }
     }
 }
@@ -166,15 +171,54 @@ fn wait_until(bench: &mut NatsBench, what: &str, mut step: impl FnMut() -> bool)
     panic!("waited too long for {what}");
 }
 
+fn outcome(id: u128) -> WorldMessage {
+    WorldMessage::Outcome(Outcome {
+        intention: IntentionId(id),
+        about: name("group-1"),
+        ending: Ending::Done,
+    })
+}
+
+#[test]
+fn a_module_that_comes_back_reads_each_message_once() {
+    let mut bench = NatsBench::with(NatsOptions {
+        answer_within: Duration::from_secs(5),
+        ..OPTIONS
+    });
+    let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
+    for id in 0..150 {
+        writer.publish(&outcome(id)).unwrap();
+    }
+    let mut stored = 0;
+    wait_until(&mut bench, "the outcomes to be stored", || {
+        stored += std::iter::from_fn(|| writer.receive()).count();
+        stored == 150
+    });
+
+    let mut module = bench.world(Reader::Resume(name("module")), &[Filter::outcomes()]);
+    let now = bench.now();
+    module.catch_up(now);
+    let mut read = 0;
+    wait_until(&mut bench, "the module to be caught up", || {
+        while let Some(news) = module.receive() {
+            match news {
+                WorldNews::Message { delivery, .. } => {
+                    read += 1;
+                    // One transaction. The last of 100 waits for longer than `retry_after`.
+                    wait(Duration::from_millis(5));
+                    module.acknowledge(delivery);
+                }
+                WorldNews::CaughtUp(_) => return true,
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        false
+    });
+    assert_eq!(read, 150);
+}
+
 #[test]
 fn a_server_that_dies_loses_nothing_that_must_be_kept() {
-    let outcome = |id| {
-        WorldMessage::Outcome(Outcome {
-            intention: IntentionId(id),
-            about: name("group-1"),
-            ending: Ending::Done,
-        })
-    };
     let handover = MustArrive::Handover(Edge {
         from: ZoneId(1),
         to: ZoneId(2),
