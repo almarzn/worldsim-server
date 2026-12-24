@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about three minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about five minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
@@ -13,6 +13,7 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about thre
 | `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
+| `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 
 Each variant removes one precaution:
 
@@ -38,6 +39,22 @@ Each variant removes one precaution:
 | `broken-load-once` | A server goes on loading what the store puts in its groups | An entity is never simulated again |
 | `broken-keep-old-copy` | A group that comes back replaces the old copy | Two zones simulate the entity |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
+| `broken-no-packet-number` | The zone ignores a packet that is not newer | A repeated packet is applied twice |
+| `broken-forget-input` | A handover carries the last input | The next zone applies a packet again |
+| `broken-accept-old-packet` | After a crash, a packet sent before is ignored | The new server applies it again |
+| `broken-forget-load` | A handover carries the tick of the last load | The same, one crossing later |
+| `broken-no-connection` | The zone ignores an earlier connection | Two connections control the entity |
+| `broken-old-connection` | A new server reads the connection number in the store | An old connection takes control back |
+| `broken-no-shot-number` | The zone ignores a shot already fired | A shot counts twice |
+| `broken-new-shot-number` | A shot keeps its number on a new connection | A shot counts twice |
+| `broken-accept-old-shot` | After a crash, a shot fired before is not fired again | A shot counts twice |
+| `broken-shot-sent-once` | A shot is sent until it is answered | A shot is lost without an answer |
+| `broken-answer-frozen` | A frozen entity takes no input | A shot is answered but never fired |
+| `broken-send-frozen` | A zone only sends what it simulates | The screen goes back |
+| `broken-late-clock` | The receiver starts after the tick of the freeze | The screen goes back |
+| `broken-show-last-arrived` | The client only shows a later tick | The screen goes back |
+| `broken-look-once` | A gateway that hears nothing reads the store again | The player never gets control back |
+| `broken-dead-gateway` | A client that hears nothing changes gateway | The player never gets control back |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
@@ -58,6 +75,13 @@ The handover model takes two things for granted, and the code must provide them:
 
 - The store never forgets a save it accepted. That takes three copies on three machines.
 - A zone is given to one new server at a time, and only once the old one has stopped. That takes the assignment key and the lease described in the architecture.
+
+The gateway model takes for granted what `handover/` and `group/` check. The code must also provide two things:
+
+- The store gives each connection a higher number than the one before, and a new server reads the latest one, never an old copy.
+- A new server starts at a later tick than the last one of the server it replaces.
+
+It leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
 
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 

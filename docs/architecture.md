@@ -391,6 +391,27 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - It sends each player only what that player can see.
 - Zones talk to gateways directly. Positions for players never go through the bus.
 
+**To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again. A client that sees no state for 2 s connects through another gateway. Both delays are starting values.
+
+**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
+
+**Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
+
+| Precaution | Without it |
+| --- | --- |
+| The zone ignores a packet that is not newer than the last one | A repeated packet counts twice |
+| The zone ignores an earlier connection | An old connection still moves the entity |
+| A handover carries the connection, the last packet, the last shot and the tick of the last load | The next zone applies an old packet again |
+| A new server reads the number of the connection in the store | An old connection takes control back after a crash |
+| Each packet and each shot carries the tick that was on screen. After a crash, the zone ignores an older packet, and answers an older shot without firing it | The new server applies them a second time |
+| A shot keeps its number when the player changes connection | It is fired twice |
+| A frozen entity takes no input | A shot is answered but never fired |
+| A zone sends gateways only the entities that it simulates, never a ghost or a frozen copy | The screen goes back in time |
+| The receiver of a handover starts after the tick of the freeze | The screen goes back in time |
+| The client only shows a state with a later tick | The screen goes back in time |
+
+After a crash, the new server must start at a later tick than the last one of the dead server. The model in `proofs/gateway` breaks as soon as one precaution is removed.
+
 ## Game mapping
 
 The core says what an entity is and what it does. The mapping is a versioned data table, without code, in two parts.
@@ -527,13 +548,14 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Three protocols are already checked:
+Four protocols are already checked:
 
 | Protocol | What holds | Checked for |
 | --- | --- | --- |
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
+| Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
 

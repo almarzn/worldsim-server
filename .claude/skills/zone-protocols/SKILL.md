@@ -1,22 +1,23 @@
 ---
 name: zone-protocols
-description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, snapshots, crash recovery, leases, the zone map switch or the coordinator, in the code or in docs/architecture.md.
+description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, snapshots, crash recovery, leases, the zone map switch, the coordinator, gateways, player connections or the order of input and states, in the code or in docs/architecture.md.
 ---
 
 # Zone protocols
 
-Three protocols can lose, duplicate or separate entities in ways a test rarely reaches. Each has a model in `proofs/`.
+Four protocols can lose, duplicate or separate entities, or cut a player off, in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
+| `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # all, about three minutes
+proofs/check.sh            # all, about five minutes
 proofs/check.sh handover   # one
 ```
 
