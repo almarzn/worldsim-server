@@ -96,7 +96,7 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 A universe contains three things:
 
 - **Fast rules**, compiled into the zone server: ballistics, driving, carjacking.
-- **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis.
+- **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis. Each one has a small program of its own that connects it to the bus, so a module that crashes stops alone.
 - **A game mapping**, which says how long actions take and how they look.
 
 ```
@@ -509,6 +509,11 @@ The game’s version rarely lasts exactly as long as the server’s. Starting va
 - **Interrupted**, by a shot for example: the server sends the new state, and the client stops the animation wherever it is.
 - **No equivalent in the game:** the client falls back to playing each ID.
 
+Two habits make these cases rare:
+
+- **The sheet starts from the real animation.** Measure it, and write its length in ticks. When two games differ, the sheet follows the one that matters most.
+- **The client adjusts the speed, up to 15%.** An animation of 2.0 s played 11% faster fits in 1.8 s. It does so between two key moments, so that the door opens on the right tick. Beyond 15%, the cases above apply. The limit is a starting value, to correct by eye.
+
 ## Simulation and performance
 
 Two test benches, because one cannot do both jobs: replaying a bug exactly, and measuring a real load.
@@ -597,5 +602,4 @@ They live in [rules.md](rules.md).
 - [ ] **Long paths.** A path over 300 m takes about 0.1 ms, but one over 7 km takes about 25 ms, half a tick, and up to 240 ms. Leading option: follow the road graph from far away, and the navigation mesh for the last few hundred meters.
 - [ ] **How long the bus keeps events.** A module that is down for longer misses some. The time must be far above the longest lifetime of an intention.
 - [ ] **Intentions reach every zone server.** Adding a server does not share that work. The load bench says whether it matters. If it does, the bus can send each intention only to the zones that need it.
-- [ ] **What joins a module to the bus.** A slow module only depends on `world-messages`, and no crate may put a module and a bus together in one program. Leading option: one small program per module, a new kind of crate in the harness.
 - [ ] **Name of the universe.** “Modern urban” is provisional.
