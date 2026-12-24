@@ -424,9 +424,11 @@ The server decides when something starts, who wins and where everyone ends up. C
 **Long interactions are split into phases.** The part that depends on the situation, such as running to the car, is movement and takes as long as it takes. Only the short gestures are actions.
 
 ```toml
+version = 1
+
 [[interaction.carjack.phase]]
 movement = "driver_door"
-give_up_after = 5.0       # seconds
+give_up_after = 100       # ticks, so 5 s
 
 [[interaction.carjack.phase]]
 action = "pull_driver_out"
@@ -435,10 +437,15 @@ action = "pull_driver_out"
 action = "get_in"
 
 [action.pull_driver_out]
-duration = 1.8            # seconds
+duration = 36             # ticks, so 1.8 s
 ends_at = [1.2, 0.0]      # meters from the door
-moments = { door_open = 0.6, driver_out = 1.4 }
+moments = { door_open = 12, driver_out = 28 }
 ```
+
+- **Every time is a whole number of ticks.** The server and the clients have nothing to round, so they cannot disagree.
+- **`ends_at` turns with the car, not with the map.** The first number goes away from the door, the second one to the left with one's back to the car.
+- **The version goes up with every change.** A server and a client with the same version read the same sheet.
+- **A mistake stops the start-up.** The zone server reports every mistake of a sheet at once.
 
 ### Reusing a game’s own animations
 

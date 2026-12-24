@@ -1,6 +1,6 @@
 //! What the loader accepts and what it refuses. The names here are neutral (rule 1).
 
-use std::{path::Path, time::Duration};
+use std::{num::NonZeroU32, path::Path};
 
 use worldsim_mapping::{ActionSheet, Offset, Phase};
 
@@ -18,9 +18,9 @@ action = "second"
 action = "first"
 
 [action.second]
-duration = 1.8
+duration = 36
 ends_at = [1.2, -0.5]
-moments = { start = 0, middle = 0.6, end = 1.8 }
+moments = { start = 0, middle = 12, end = 36 }
 
 [action.first]
 duration = 2
@@ -53,13 +53,13 @@ fn a_valid_sheet_gives_back_what_it_says() {
     assert_eq!(sheet.action_id("third"), None);
 
     let action = sheet.action(second);
-    assert_eq!(action.duration(), Duration::from_millis(1800));
+    assert_eq!(action.duration().get(), 36);
     assert_eq!(action.ends_at(), Offset { x: 1.2, y: -0.5 });
-    assert_eq!(action.moment("start"), Some(Duration::ZERO));
-    assert_eq!(action.moment("middle"), Some(Duration::from_millis(600)));
-    assert_eq!(action.moment("end"), Some(Duration::from_millis(1800)));
+    assert_eq!(action.moment("start"), Some(0));
+    assert_eq!(action.moment("middle"), Some(12));
+    assert_eq!(action.moment("end"), Some(36));
     assert_eq!(action.moment("never"), None);
-    assert_eq!(sheet.action(first).duration(), Duration::from_secs(2));
+    assert_eq!(sheet.action(first).duration().get(), 2);
 
     let interaction = sheet.interaction("take").expect("declared");
     assert_eq!(
@@ -67,7 +67,7 @@ fn a_valid_sheet_gives_back_what_it_says() {
         [
             Phase::Movement {
                 to: "side".to_owned(),
-                give_up_after: Duration::from_secs(5),
+                give_up_after: NonZeroU32::MIN.saturating_add(4),
             },
             Phase::Action(second),
             Phase::Action(first),
@@ -80,18 +80,18 @@ fn an_unknown_field_is_refused_at_every_level() {
     let body = r#"
 looks = 1
 [action.a]
-duration = 1.0
+duration = 1
 ends_at = [0.0, 0.0]
 speed = 2
 [interaction.i]
 cost = 1
 [[interaction.i.phase]]
 movement = "side"
-give_up_after = 1.0
+give_up_after = 1
 speed = 2
 [[interaction.i.phase]]
 action = "a"
-give_up_after = 1.0
+give_up_after = 1
 "#;
     assert_eq!(
         mistakes(body),
@@ -106,8 +106,8 @@ give_up_after = 1.0
 }
 
 #[test]
-fn a_length_of_time_must_be_finite_and_above_zero() {
-    for value in ["0", "0.0", "1e-12", "-1.5", "inf", "nan", "1e300"] {
+fn a_length_of_time_is_a_whole_number_of_ticks_above_zero() {
+    for value in ["0", "-1", "1.8", "2.0", "nan", "4294967296"] {
         let action = format!("[action.a]\nduration = {value}\nends_at = [0, 0]");
         let phase = format!("[[interaction.i.phase]]\nmovement = \"m\"\ngive_up_after = {value}");
         for (body, entry, key) in [
@@ -120,7 +120,7 @@ fn a_length_of_time_must_be_finite_and_above_zero() {
             };
             assert!(
                 only.starts_with(&format!("{entry}: `{key}` is "))
-                    && only.ends_with(": write a number of seconds above zero"),
+                    && only.ends_with(": write a whole number of ticks, 1 or more"),
                 "{value}: {only}"
             );
         }
@@ -129,14 +129,14 @@ fn a_length_of_time_must_be_finite_and_above_zero() {
 
 #[test]
 fn a_moment_outside_the_action_is_refused() {
-    let body = "[action.a]\nduration = 1.5\nends_at = [0, 0]\n\
-                moments = { early = -0.1, late = 1.6, never = nan }";
+    let body = "[action.a]\nduration = 15\nends_at = [0, 0]\n\
+                moments = { early = -1, late = 16, part = 1.5 }";
     assert_eq!(
         mistakes(body),
         [
-            "action.a: `moments.early` is -0.1, outside the action: write a time from 0 to 1.5",
-            "action.a: `moments.late` is 1.6, outside the action: write a time from 0 to 1.5",
-            "action.a: `moments.never` is nan, outside the action: write a time from 0 to 1.5",
+            "action.a: `moments.early` is -1: write a whole number of ticks from 0 to 15",
+            "action.a: `moments.late` is 16: write a whole number of ticks from 0 to 15",
+            "action.a: `moments.part` is 1.5: write a whole number of ticks from 0 to 15",
         ]
     );
 }
@@ -157,7 +157,7 @@ fn an_invalid_action_is_not_also_reported_as_unknown() {
                 [[interaction.i.phase]]\naction = \"a\"";
     assert_eq!(
         mistakes(body),
-        ["action.a: `duration` is 0: write a number of seconds above zero"]
+        ["action.a: `duration` is 0: write a whole number of ticks, 1 or more"]
     );
 }
 
@@ -168,7 +168,7 @@ fn a_phase_is_one_kind_and_not_two() {
 movement = "side"
 action = "a"
 [[interaction.i.phase]]
-give_up_after = 1.0
+give_up_after = 1
 "#;
     assert_eq!(
         mistakes(body),
@@ -196,9 +196,9 @@ fn a_missing_field_is_refused() {
     assert_eq!(
         mistakes(body),
         [
-            "action.a: `duration` is missing: add `duration = <seconds>`",
+            "action.a: `duration` is missing: add `duration = <ticks>`",
             "action.a: `ends_at` is missing: add `ends_at = [x, y]` in meters, `[0.0, 0.0]` if it ends where it starts",
-            "interaction.i.phase 1: `give_up_after` is missing: add `give_up_after = <seconds>`",
+            "interaction.i.phase 1: `give_up_after` is missing: add `give_up_after = <ticks>`",
         ]
     );
 }
@@ -213,19 +213,19 @@ duration = "long"
 ends_at = [1.0]
 moments = 2
 [action.c]
-duration = 1.0
+duration = 1
 ends_at = [inf, 0.0]
 [[interaction.i.phase]]
 movement = 4
-give_up_after = 1.0
+give_up_after = 1
 "#;
     assert_eq!(
         mistakes(body),
         [
             "action.a: is not a table: write it as `[action.a…]`",
-            "action.b: `duration` is \"long\": write a number",
+            "action.b: `duration` is \"long\": write a whole number of ticks, 1 or more",
             "action.b: `ends_at` is [1.0]: write two finite numbers of meters, `[x, y]`",
-            "action.b: `moments` is not a table: write `{ name = seconds }`",
+            "action.b: `moments` is not a table: write `{ name = ticks }`",
             "action.c: `ends_at` is [inf, 0.0]: write two finite numbers of meters, `[x, y]`",
             "interaction.i.phase 1: `movement` is 4: write a name between quotes",
         ]

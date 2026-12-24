@@ -4,7 +4,6 @@ use std::{
     fmt, fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use toml::{Table, Value};
@@ -108,10 +107,7 @@ impl Reader {
     }
 
     fn version(&mut self, value: &Value) -> Option<NonZeroU32> {
-        let version = value
-            .as_integer()
-            .and_then(|number| u32::try_from(number).ok())
-            .and_then(NonZeroU32::new);
+        let version = count(value).and_then(NonZeroU32::new);
         if version.is_none() {
             self.report(
                 "top level",
@@ -174,26 +170,22 @@ impl Reader {
         number
     }
 
-    /// A length of time that must pass: finite and more than zero.
-    fn length(&mut self, entry: &str, key: &str, value: &Value) -> Option<Duration> {
-        let seconds = self.number(entry, key, value)?;
-        let length = Duration::try_from_secs_f64(seconds)
-            .ok()
-            .filter(|length| !length.is_zero());
-        if length.is_none() {
+    fn ticks(&mut self, entry: &str, key: &str, value: &Value) -> Option<NonZeroU32> {
+        let ticks = count(value).and_then(NonZeroU32::new);
+        if ticks.is_none() {
             self.report(
                 entry,
-                format_args!("`{key}` is {value}: write a number of seconds above zero"),
+                format_args!("`{key}` is {value}: write a whole number of ticks, 1 or more"),
             );
         }
-        length
+        ticks
     }
 
     fn action(&mut self, entry: &str, value: Value) -> Option<Action> {
         let mut fields = self.table(entry, value)?;
         let duration = self
-            .required(entry, &mut fields, "duration", "add `duration = <seconds>`")
-            .and_then(|value| self.length(entry, "duration", &value));
+            .required(entry, &mut fields, "duration", "add `duration = <ticks>`")
+            .and_then(|value| self.ticks(entry, "duration", &value));
         let ends_at = self
             .required(
                 entry,
@@ -240,32 +232,24 @@ impl Reader {
         &mut self,
         entry: &str,
         value: Value,
-        duration: Option<Duration>,
-    ) -> BTreeMap<String, Duration> {
+        duration: Option<NonZeroU32>,
+    ) -> BTreeMap<String, u32> {
         let Value::Table(table) = value else {
-            self.report(
-                entry,
-                "`moments` is not a table: write `{ name = seconds }`",
-            );
+            self.report(entry, "`moments` is not a table: write `{ name = ticks }`");
             return BTreeMap::new();
         };
         table
             .into_iter()
             .filter_map(|(name, value)| {
-                let key = format!("moments.{name}");
-                let seconds = self.number(entry, &key, &value)?;
                 // An invalid duration is already reported, and bounds nothing.
-                let end = duration.unwrap_or(Duration::MAX);
-                let time = Duration::try_from_secs_f64(seconds)
-                    .ok()
-                    .filter(|time| *time <= end);
+                let end = duration.map_or(u32::MAX, NonZeroU32::get);
+                let time = count(&value).filter(|time| *time <= end);
                 if time.is_none() {
-                    let end = duration
-                        .map_or_else(|| "its end".to_owned(), |end| end.as_secs_f64().to_string());
+                    let end = duration.map_or_else(|| "its end".to_owned(), |end| end.to_string());
                     self.report(
                         entry,
                         format_args!(
-                            "`{key}` is {value}, outside the action: write a time from 0 to {end}"
+                            "`moments.{name}` is {value}: write a whole number of ticks from 0 to {end}"
                         ),
                     );
                 }
@@ -318,9 +302,9 @@ impl Reader {
                         entry,
                         &mut fields,
                         "give_up_after",
-                        "add `give_up_after = <seconds>`",
+                        "add `give_up_after = <ticks>`",
                     )
-                    .and_then(|value| self.length(entry, "give_up_after", &value));
+                    .and_then(|value| self.ticks(entry, "give_up_after", &value));
                 self.unknown(entry, &fields, "`movement` and `give_up_after`");
                 Some(Phase::Movement {
                     to: to?,
@@ -370,4 +354,10 @@ impl Reader {
             None
         }
     }
+}
+
+fn count(value: &Value) -> Option<u32> {
+    value
+        .as_integer()
+        .and_then(|number| u32::try_from(number).ok())
 }
