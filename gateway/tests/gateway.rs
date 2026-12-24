@@ -1,0 +1,685 @@
+//! What a player and a zone server see of a gateway, on a network that the test holds in its hand.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm,
+    clippy::assert_is_empty,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    net::SocketAddr,
+    time::Duration,
+};
+
+use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
+use worldsim_network::{
+    ConnectionId, Datagrams, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
+    VERSION, ZoneEntity,
+};
+
+const MS: Duration = Duration::from_millis(1);
+
+/// Keeps what is sent, and hands out what was put in.
+#[derive(Default)]
+struct Wire {
+    sent: Vec<(SocketAddr, Vec<u8>)>,
+    arriving: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// Given again and again, as a flood would.
+    flood: Option<(SocketAddr, Vec<u8>)>,
+}
+
+impl Datagrams for Wire {
+    fn send(&mut self, to: SocketAddr, payload: &[u8]) {
+        self.sent.push((to, payload.to_vec()));
+    }
+
+    fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        self.arriving.pop_front().or_else(|| self.flood.clone())
+    }
+}
+
+fn address(n: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 0, n], 4000))
+}
+
+fn zone_address() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 9))
+}
+
+fn numbers(mut state: u64) -> impl FnMut() -> u64 {
+    move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^ (mixed >> 31)
+    }
+}
+
+fn entity(id: u64, x: f32, y: f32) -> ZoneEntity {
+    ZoneEntity {
+        state: EntityState {
+            id: EntityId(id),
+            position: Vec3::new(x, y, 0.0),
+            velocity: Vec3::new(1.0, 0.0, 0.0),
+            heading: 0.0,
+        },
+        controlled: None,
+    }
+}
+
+/// Entities two meters apart, in rows.
+fn crowd(count: u64, row: u64) -> Vec<ZoneEntity> {
+    (1..=count)
+        .map(|id| {
+            let along = |n: u64| f32::from(u16::try_from(n).unwrap()) * 2.0;
+            entity(id, along(id % row), along(id / row))
+        })
+        .collect()
+}
+
+struct Run<R> {
+    gateway: Gateway<R>,
+    players: Wire,
+    zone: Wire,
+    now: Duration,
+    sessions: BTreeMap<u8, Session>,
+}
+
+fn run() -> Run<impl FnMut() -> u64> {
+    run_with(100)
+}
+
+fn run_with(most_players: usize) -> Run<impl FnMut() -> u64> {
+    let config = Config {
+        zone: zone_address(),
+        most_players,
+    };
+    Run {
+        gateway: Gateway::new(config, numbers(7)),
+        players: Wire::default(),
+        zone: Wire::default(),
+        now: Duration::from_secs(1_700_000_000),
+        sessions: BTreeMap::new(),
+    }
+}
+
+impl<R: FnMut() -> u64> Run<R> {
+    fn send(&mut self, from: SocketAddr, bytes: &[u8]) {
+        self.gateway
+            .from_player(self.now, from, bytes, &mut self.players, &mut self.zone);
+    }
+
+    /// What the gateway sent to players since the last call.
+    fn heard(&mut self) -> Vec<(SocketAddr, ToClient)> {
+        self.players
+            .sent
+            .drain(..)
+            .map(|(to, bytes)| (to, ToClient::decode(&bytes).unwrap()))
+            .collect()
+    }
+
+    fn heard_by(&mut self, who: SocketAddr) -> Vec<ToClient> {
+        self.heard()
+            .into_iter()
+            .filter_map(|(to, message)| (to == who).then_some(message))
+            .collect()
+    }
+
+    fn inputs(&mut self) -> Vec<(EntityId, ConnectionId, Sequence)> {
+        self.zone
+            .sent
+            .drain(..)
+            .filter_map(|(_, bytes)| match ToZone::decode(&bytes).unwrap() {
+                ToZone::Input {
+                    entity,
+                    connection,
+                    sequence,
+                    ..
+                } => Some((entity, connection, sequence)),
+                ToZone::Listen => None,
+            })
+            .collect()
+    }
+
+    fn hello(&mut self, from: SocketAddr, nonce: u64, id: u64, cookie: Option<u64>) -> ToClient {
+        let hello = FromClient::Hello {
+            version: VERSION,
+            nonce,
+            entity: EntityId(id),
+            cookie,
+        };
+        self.send(from, &hello.encode());
+        self.heard_by(from).pop().unwrap()
+    }
+
+    fn cookie(&mut self, from: SocketAddr, nonce: u64, id: u64) -> u64 {
+        match self.hello(from, nonce, id, None) {
+            ToClient::Challenge { cookie, .. } => cookie,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn welcome(&mut self, from: SocketAddr, nonce: u64, id: u64) -> Session {
+        let cookie = self.cookie(from, nonce, id);
+        match self.hello(from, nonce, id, Some(cookie)) {
+            ToClient::Welcome { session, .. } => session,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn input(&mut self, from: SocketAddr, session: Session, sequence: u32) {
+        let input = FromClient::Input {
+            session,
+            sequence: Sequence(sequence),
+            seen: Tick(1),
+            wish: Wish::STAY,
+        };
+        self.send(from, &input.encode());
+    }
+
+    /// Connected and playing, as a client that has sent its first input.
+    fn join(&mut self, n: u8, id: u64) -> Session {
+        let session = self.welcome(address(n), 1, id);
+        self.input(address(n), session, 1);
+        self.sessions.insert(n, session);
+        session
+    }
+
+    fn states(&mut self, tick: u64, states: Vec<ZoneEntity>) {
+        let message = FromZone::States {
+            tick: Tick(tick),
+            states,
+        };
+        for datagram in message.encode() {
+            self.gateway.from_zone(self.now, &datagram);
+        }
+    }
+
+    fn pass(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.now < end {
+            self.now += 10 * MS;
+            self.gateway
+                .update(self.now, &mut self.players, &mut self.zone);
+        }
+    }
+
+    /// The zone says this at this tick, and the gateway has a round.
+    fn tick(&mut self, tick: u64, states: Vec<ZoneEntity>) -> Vec<(SocketAddr, ToClient)> {
+        self.players.sent.clear();
+        self.states(tick, states);
+        self.pass(50 * MS);
+        self.heard()
+    }
+}
+
+/// The entities that a player was sent, in order, with the tick of each.
+fn seen(messages: &[(SocketAddr, ToClient)], who: SocketAddr) -> Vec<(u64, u64)> {
+    messages
+        .iter()
+        .filter(|(to, _)| *to == who)
+        .filter_map(|(_, message)| match message {
+            ToClient::State { tick, entities, .. } => {
+                Some(entities.iter().map(|one| (one.id.0, tick.0)))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn ids(messages: &[(SocketAddr, ToClient)], who: SocketAddr) -> Vec<u64> {
+    seen(messages, who).into_iter().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn an_address_without_its_cookie_costs_nothing_and_gets_no_more_than_it_sent() {
+    let mut run = run();
+    let hello = |version| {
+        FromClient::Hello {
+            version,
+            nonce: 1,
+            entity: EntityId(1),
+            cookie: None,
+        }
+        .encode()
+    };
+    let session = Session(u64::MAX);
+    let questions = [
+        hello(VERSION),
+        hello(VERSION + 1),
+        FromClient::Bye { session }.encode(),
+        FromClient::Input {
+            session,
+            sequence: Sequence(0),
+            seen: Tick(0),
+            wish: Wish::STAY,
+        }
+        .encode(),
+        // The shortest datagrams that are still messages: an input and a goodbye with every field at 0.
+        vec![0x12, 0x00],
+        vec![0x1a, 0x00],
+        Vec::new(),
+        vec![0xff; 40],
+    ];
+    for (n, question) in (0..).zip(&questions) {
+        run.send(address(n), question);
+        let answered: usize = run.players.sent.drain(..).map(|(_, a)| a.len()).sum();
+        assert!(answered <= question.len(), "{question:?} got {answered}");
+    }
+    assert_eq!(run.gateway.players(), 0);
+    assert!(run.inputs().is_empty());
+    assert_eq!(
+        run.hello(address(1), 1, 1, None),
+        run.hello(address(1), 1, 1, None),
+        "a challenge needs nothing to be kept"
+    );
+    run.send(address(1), &hello(VERSION + 1));
+    assert_eq!(
+        run.heard_by(address(1)),
+        [ToClient::Refused {
+            nonce: 1,
+            reason: Refusal::Version
+        }]
+    );
+}
+
+#[test]
+fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
+    let mut run = run();
+    let cookie = run.cookie(address(1), 1, 1);
+    let challenged = |answer| matches!(answer, ToClient::Challenge { .. });
+
+    assert!(challenged(run.hello(address(2), 1, 1, Some(cookie))));
+    assert!(challenged(run.hello(address(1), 1, 1, Some(cookie ^ 1))));
+    let mut other = Gateway::new(
+        Config {
+            zone: zone_address(),
+            most_players: 10,
+        },
+        numbers(8),
+    );
+    let hello = FromClient::Hello {
+        version: VERSION,
+        nonce: 1,
+        entity: EntityId(1),
+        cookie: Some(cookie),
+    };
+    let mut wire = Wire::default();
+    let bytes = hello.encode();
+    other.from_player(run.now, address(1), &bytes, &mut wire, &mut Wire::default());
+    assert!(challenged(ToClient::decode(&wire.sent[0].1).unwrap()));
+
+    run.now += Duration::from_secs(9);
+    assert!(matches!(
+        run.hello(address(1), 2, 1, Some(cookie)),
+        ToClient::Welcome { .. }
+    ));
+    run.now += Duration::from_secs(11);
+    assert!(challenged(run.hello(address(1), 3, 1, Some(cookie))));
+}
+
+#[test]
+fn the_same_hello_twice_is_one_session() {
+    let mut run = run();
+    let cookie = run.cookie(address(1), 5, 1);
+    let first = run.hello(address(1), 5, 1, Some(cookie));
+    let again = run.hello(address(1), 5, 1, Some(cookie));
+    assert_eq!(first, again);
+    assert_eq!(run.gateway.players(), 1);
+}
+
+#[test]
+fn sessions_come_from_the_numbers_that_the_caller_gives() {
+    let mut run = run();
+    let mut expected = numbers(7);
+    let _secret = [expected(), expected()];
+    assert_eq!(run.welcome(address(1), 1, 1), Session(expected()));
+    assert_eq!(run.welcome(address(2), 1, 2), Session(expected()));
+}
+
+#[test]
+fn a_packet_from_another_address_moves_nothing_and_a_new_hello_does() {
+    let mut run = run();
+    let session = run.join(1, 1);
+    run.inputs();
+
+    run.input(address(2), session, 2);
+    assert_eq!(run.heard_by(address(2)), [ToClient::Gone { session }]);
+    run.send(address(2), &FromClient::Bye { session }.encode());
+    assert!(run.inputs().is_empty());
+    let round = run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    assert_eq!(ids(&round, address(1)), [1]);
+    assert!(seen(&round, address(2)).is_empty());
+
+    // The phone says hello from where it is now.
+    let new = run.join(2, 1);
+    assert_ne!(new, session);
+    let round = run.tick(101, vec![entity(1, 0.0, 0.0)]);
+    assert_eq!(ids(&round, address(2)), [1]);
+    assert!(seen(&round, address(1)).is_empty());
+}
+
+#[test]
+fn a_later_connection_has_a_higher_number_and_the_first_is_told() {
+    let mut run = run();
+    let first = run.join(1, 1);
+    let second = run.welcome(address(2), 9, 1);
+    assert!(run.heard_by(address(1)).is_empty(), "not before its input");
+    run.input(address(2), second, 1);
+    assert_eq!(
+        run.heard_by(address(1)),
+        [ToClient::Gone { session: first }]
+    );
+    let inputs = run.inputs();
+    let [(_, one, _), (_, two, _)] = inputs[..] else {
+        panic!("{inputs:?}")
+    };
+    assert!(two > one, "{one:?} {two:?}");
+    run.input(address(1), first, 2);
+    assert!(run.inputs().is_empty());
+}
+
+#[test]
+fn a_session_that_is_older_than_the_one_that_plays_takes_nothing() {
+    let mut run = run();
+    let early = run.welcome(address(1), 1, 1);
+    let late = run.join(2, 1);
+    run.inputs();
+    run.heard();
+    run.input(address(1), early, 1);
+    assert_eq!(
+        run.heard_by(address(1)),
+        [ToClient::Gone { session: early }]
+    );
+    assert!(run.inputs().is_empty());
+    run.input(address(2), late, 2);
+    assert_eq!(run.inputs().len(), 1);
+}
+
+#[test]
+fn a_late_copy_of_an_old_hello_takes_nothing_from_the_one_who_plays() {
+    let mut run = run();
+    let cookie = run.cookie(address(1), 1, 1);
+    let ToClient::Welcome { session: old, .. } = run.hello(address(1), 1, 1, Some(cookie)) else {
+        panic!("no welcome")
+    };
+    run.input(address(1), old, 1);
+    let new = run.join(2, 1);
+    run.heard();
+    // The network repeats the first hello.
+    run.hello(address(1), 1, 1, Some(cookie));
+    run.inputs();
+    run.input(address(2), new, 2);
+    assert_eq!(run.inputs().len(), 1);
+    assert!(run.heard_by(address(2)).is_empty());
+}
+
+#[test]
+fn the_number_of_a_connection_never_goes_back_with_the_clock() {
+    let mut run = run();
+    run.join(1, 1);
+    run.now -= Duration::from_secs(1);
+    run.join(2, 1);
+    let inputs = run.inputs();
+    assert!(inputs[1].1 > inputs[0].1, "{inputs:?}");
+}
+
+#[test]
+fn applied_is_only_given_for_the_connection_that_the_zone_has() {
+    let mut run = run();
+    run.join(1, 1);
+    let (_, first, _) = run.inputs()[0];
+    let applied = |round: &[(SocketAddr, ToClient)], who| {
+        round
+            .iter()
+            .find_map(|(to, message)| match message {
+                ToClient::State { applied, .. } if *to == who => Some(*applied),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let controlled = |connection| ZoneEntity {
+        controlled: Some((connection, Sequence(40))),
+        ..entity(1, 0.0, 0.0)
+    };
+    let round = run.tick(100, vec![controlled(first)]);
+    assert_eq!(applied(&round, address(1)), Some(Sequence(40)));
+
+    run.join(2, 1);
+    // The zone has not heard of the new connection yet.
+    let round = run.tick(101, vec![controlled(first)]);
+    assert_eq!(applied(&round, address(2)), None);
+}
+
+#[test]
+fn a_player_gets_its_own_entity_then_the_nearest_within_sight() {
+    let mut run = run();
+    run.join(1, 50);
+    let world = vec![
+        entity(10, 200.0, 0.0),
+        entity(11, 0.0, SIGHT + 0.1),
+        entity(12, 3.0, 4.0),
+        entity(13, -100.0, 0.0),
+        entity(14, 250.0, 250.0),
+        entity(15, -SIGHT, 0.0),
+        entity(50, 0.0, 0.0),
+    ];
+    let round = run.tick(100, world);
+    assert_eq!(ids(&round, address(1)), [50, 12, 13, 10, 15]);
+}
+
+/// Many players in a crowd that no budget can show whole.
+#[test]
+fn each_player_of_a_crowd_stays_within_its_budget_and_none_starves() {
+    let mut run = run();
+    let world = crowd(600, 25);
+    for n in 1..=20 {
+        run.join(n, u64::from(n));
+    }
+    let mut bytes = BTreeMap::new();
+    let mut shown = BTreeMap::new();
+    let mut first_served = BTreeSet::new();
+    let seconds = 2;
+    for tick in 0..20 * seconds {
+        for n in 1..=20 {
+            let session = run.sessions[&n];
+            run.input(address(n), session, tick + 2);
+        }
+        run.players.sent.clear();
+        run.states(u64::from(tick) + 100, world.clone());
+        run.pass(50 * MS);
+        first_served.insert(run.players.sent[0].0);
+        for (to, datagram) in run.players.sent.drain(..) {
+            *bytes.entry(to).or_insert(0) += datagram.len() as u64 + 28;
+            if let ToClient::State { entities, .. } = ToClient::decode(&datagram).unwrap() {
+                *shown.entry(to).or_insert(0) += entities.len();
+            }
+        }
+    }
+    assert_eq!(bytes.len(), 20);
+    for (to, bytes) in &bytes {
+        let most = BYTES_PER_SECOND * u64::from(seconds);
+        assert!(*bytes <= most + BYTES_PER_SECOND / 20, "{to}: {bytes}");
+        assert!(*bytes >= most * 9 / 10, "{to}: {bytes}");
+    }
+    let (least, most) = (shown.values().min(), shown.values().max());
+    assert!(least.unwrap() * 10 >= most.unwrap() * 9, "{shown:?}");
+    assert!(first_served.len() > 5, "{first_served:?}");
+}
+
+#[test]
+fn something_arrives_every_200_ms_and_a_silent_zone_disconnects_nobody() {
+    let mut run = run();
+    let session = run.join(1, 1);
+    let welcomed_only = run.welcome(address(2), 1, 2);
+    run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    // The zone says nothing for much longer than it takes to forget a silent client.
+    let mut last = BTreeMap::from([(address(1), run.now), (address(2), run.now)]);
+    for step in 0..2000_u32 {
+        run.players.sent.clear();
+        if step % 5 == 0 {
+            run.input(address(1), session, step + 2);
+            run.input(address(2), welcomed_only, step + 2);
+        }
+        run.pass(10 * MS);
+        for (to, message) in run.heard() {
+            assert_eq!(message, ToClient::Alive);
+            last.insert(to, run.now);
+        }
+        for (who, at) in &last {
+            assert!(
+                run.now.saturating_sub(*at) <= 200 * MS,
+                "{who} at step {step}"
+            );
+        }
+    }
+    assert_eq!(run.gateway.players(), 2);
+}
+
+#[test]
+fn late_and_split_states_never_send_a_player_back_in_time() {
+    let mut run = run();
+    run.join(1, 1);
+    let at = |x| vec![entity(1, 0.0, 0.0), entity(2, x, 0.0)];
+    let round = run.tick(100, at(1.0));
+    assert_eq!(seen(&round, address(1)), [(1, 100), (2, 100)]);
+    let round = run.tick(102, at(3.0));
+    assert_eq!(seen(&round, address(1)), [(1, 102), (2, 102)]);
+    // The states of tick 101 come late, and those of tick 102 come again.
+    assert!(seen(&run.tick(101, at(2.0)), address(1)).is_empty());
+    assert!(seen(&run.tick(102, at(3.0)), address(1)).is_empty());
+
+    // Half of tick 103 is lost: the other half is sent, and the next tick has both again.
+    let round = run.tick(103, vec![entity(1, 0.0, 0.0)]);
+    assert_eq!(seen(&round, address(1)), [(1, 103)]);
+    let round = run.tick(104, at(5.0));
+    assert_eq!(seen(&round, address(1)), [(1, 104), (2, 104)]);
+
+    // Entity 2 leaves. A datagram from long ago that names it, and one never heard of, says nothing.
+    for tick in 105..130 {
+        run.tick(tick, vec![entity(1, 0.0, 0.0)]);
+    }
+    let mut old = at(1.0);
+    old.push(entity(3, 1.0, 1.0));
+    assert!(seen(&run.tick(120, old), address(1)).is_empty());
+}
+
+/// The datagrams of one tick can be further apart than the gateway waits. What is left goes in the next round, under
+/// its own tick.
+#[test]
+fn a_datagram_that_is_a_round_late_keeps_its_tick() {
+    let mut run = run();
+    run.join(1, 1);
+    run.tick(100, vec![entity(1, 0.0, 0.0), entity(2, 1.0, 0.0)]);
+    run.states(101, vec![entity(1, 0.0, 0.0)]);
+    run.pass(20 * MS);
+    run.heard();
+    run.states(101, vec![entity(2, 1.0, 0.0)]);
+    let round = run.tick(102, vec![entity(1, 0.0, 0.0)]);
+    assert_eq!(seen(&round, address(1)), [(1, 102), (2, 101)]);
+}
+
+#[test]
+fn what_is_forgotten_stays_so_and_nothing_grows_without_end() {
+    let mut run = run_with(3);
+    let session = run.join(1, 1);
+    run.join(2, 2);
+    run.join(3, 3);
+    let cookie = run.cookie(address(4), 1, 4);
+    assert_eq!(
+        run.hello(address(4), 1, 4, Some(cookie)),
+        ToClient::Refused {
+            nonce: 1,
+            reason: Refusal::Full
+        }
+    );
+    let third = run.sessions[&3];
+    run.send(address(3), &FromClient::Bye { session: third }.encode());
+    assert_eq!(run.gateway.players(), 2);
+
+    // Player 1 keeps talking, player 2 does not.
+    for sequence in 0..6 {
+        run.pass(SILENCE / 5);
+        run.input(address(1), session, sequence + 2);
+    }
+    assert_eq!(run.gateway.players(), 1);
+
+    // One socket with many hellos takes one place, not all of them.
+    for nonce in 0..100 {
+        run.welcome(address(5), nonce, 5);
+    }
+    assert_eq!(run.gateway.players(), 2);
+
+    for tick in 0..100 {
+        run.states(tick * 10, vec![entity(1000 + tick, 0.0, 0.0)]);
+        run.pass(50 * MS);
+    }
+    assert!(run.gateway.entities() <= 3, "{}", run.gateway.entities());
+}
+
+/// A flood that never ends must not keep the gateway from the rest of its work.
+#[test]
+fn a_flood_of_hellos_does_not_stop_the_states() {
+    let mut run = run();
+    run.join(1, 1);
+    let hello = FromClient::Hello {
+        version: VERSION,
+        nonce: 3,
+        entity: EntityId(9),
+        cookie: None,
+    };
+    run.players.flood = Some((address(9), hello.encode()));
+    let states = FromZone::States {
+        tick: Tick(100),
+        states: vec![entity(1, 0.0, 0.0)],
+    };
+    for datagram in states.encode() {
+        run.zone.arriving.push_back((zone_address(), datagram));
+    }
+    let mut got = false;
+    for _ in 0..3 {
+        run.players.sent.clear();
+        run.now += 50 * MS;
+        run.gateway.step(run.now, &mut run.players, &mut run.zone);
+        got |= run.players.sent.iter().any(|(to, _)| *to == address(1));
+    }
+    assert!(got);
+    assert_eq!(run.gateway.players(), 1);
+}
+
+#[test]
+fn only_the_zone_server_speaks_for_the_zone() {
+    let mut run = run();
+    run.join(1, 1);
+    let states = FromZone::States {
+        tick: Tick(100),
+        states: vec![entity(1, 0.0, 0.0)],
+    };
+    let [datagram] = &states.encode()[..] else {
+        panic!("one datagram")
+    };
+    run.zone.arriving.push_back((address(1), datagram.clone()));
+    run.players
+        .arriving
+        .push_back((address(1), datagram.clone()));
+    run.gateway.step(run.now, &mut run.players, &mut run.zone);
+    assert_eq!(run.gateway.entities(), 0);
+}
+
+#[test]
+fn the_same_calls_give_the_same_bytes() {
+    let once = || {
+        let mut run = run();
+        for n in 1..=10 {
+            run.join(n, u64::from(n));
+        }
+        run.players.sent.clear();
+        run.states(100, crowd(200, 14));
+        run.pass(100 * MS);
+        run.players.sent
+    };
+    assert_eq!(once(), once());
+}
