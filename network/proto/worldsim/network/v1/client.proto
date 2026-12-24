@@ -57,6 +57,7 @@ message ToClient {
     State state = 4;
     Alive alive = 5;
     Gone gone = 6;
+    Replaced replaced = 7;
   }
 }
 
@@ -90,5 +91,9 @@ message State {
 message Alive {}
 
 message Gone {
+  fixed64 session = 1;
+}
+
+message Replaced {
   fixed64 session = 1;
 }

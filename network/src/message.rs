@@ -68,6 +68,11 @@ pub enum ToClient {
     Gone {
         session: Session,
     },
+    /// A later connection controls the entity. The gateway says so to every input of an earlier one, once the later
+    /// one has sent input, never for its hello alone: a hello that arrives late must not put out the client that plays.
+    Replaced {
+        session: Session,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

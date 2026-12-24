@@ -182,6 +182,7 @@ impl ToClient {
             }),
             Self::Alive => M::Alive(proto::Alive {}),
             &Self::Gone { session } => M::Gone(proto::Gone { session: session.0 }),
+            &Self::Replaced { session } => M::Replaced(proto::Replaced { session: session.0 }),
         };
         vec![wrap(message)]
     }
@@ -220,6 +221,9 @@ impl ToClient {
             M::Alive(proto::Alive {}) => Self::Alive,
             M::Gone(gone) => Self::Gone {
                 session: Session(gone.session),
+            },
+            M::Replaced(replaced) => Self::Replaced {
+                session: Session(replaced.session),
             },
         })
     }
