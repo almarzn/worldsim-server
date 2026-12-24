@@ -74,7 +74,7 @@ Each part of the core is behind an interface and can be replaced alone.
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
 | Navigation and collisions | Paths, rays, contacts | rerecast and Rapier |
-| AI | Picks an action, then carries it out | Written for the project |
+| AI | Picks what a character does next. The universe carries it out | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
 | Snapshot store | Brings entities back when a server dies | In memory for tests, the key-value store of NATS for real |
@@ -94,7 +94,7 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 
 A universe contains three things:
 
-- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking.
+- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees.
 - **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis.
 - **A game mapping**, which says how long actions take and how they look.
 
@@ -116,14 +116,16 @@ worldsim-server/
 
 ## How the AI talks to a universe
 
-The AI never sees the word “pistol”. A universe registers what its entities can do, as numbers and tags, and the AI picks the best option from those.
+The AI never sees the word “pistol”. It reads numbers and tags, and answers in two steps:
+
+1. **What to do.** The universe describes its characters as state trees. The AI walks the tree and picks a state, such as fleeing or fighting.
+2. **With what, or on whom.** The universe registers what its entities can do, as abilities. The AI gives each option a score and picks the best one.
 
 ```rust
 /// What a universe plugs into the zone server.
 pub trait Universe {
     fn abilities(&self, entity: &Entity) -> &[Ability];
     fn interactions(&self) -> &[Interaction];
-    fn apply(&self, action: &Action, world: &mut ZoneWorld) -> Outcome;
 }
 
 pub struct Ability {
@@ -132,9 +134,29 @@ pub struct Ability {
     pub cooldown: Ticks,
     pub tags: Tags,         // ranged, loud, lethal
 }
+
+/// What one character knows right now, as numbers. A tag is worth 0 or 1.
+pub trait Facts {
+    fn number(&self, fact: FactId) -> f32;
+}
+
+/// How a state touches the world.
+pub trait Tasks {
+    fn enter(&mut self, task: TaskId);
+    fn tick(&mut self, task: TaskId) -> Status;     // running, done or failed
+    fn exit(&mut self, task: TaskId);
+}
 ```
 
 The universe is compiled into the zone server, so these are plain function calls, with no message and no waiting.
+
+**A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game.
+
+**Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state gets a small bonus, so that nobody hesitates between two close scores.
+
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state.
+
+**Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, and how fast each person forgets. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
 **Interactions** cover concrete things such as carjacking. The core only supplies the mechanism: one entity does something to another, and the victim picks a reaction. The universe supplies the content.
 
@@ -283,7 +305,9 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
 
-**One record per group and one per entity, never one per zone.** “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+**One record per group and one per entity, never one per zone.** For a character, the state includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+
+The AI is saved by the names of its active states. A server whose tree no longer has one of them starts that character again from the top of its tree.
 
 In the rest of this section, an entity moves with its group, and the epoch is the one of the group. These precautions keep an entity from being lost or simulated twice. The model in `proofs/handover` breaks as soon as one is removed.
 
@@ -321,7 +345,7 @@ If the whole of NATS goes down, every zone stops, then loads its entities again 
 
 | Data | Where | After a crash |
 | --- | --- | --- |
-| Position, health, current action | Memory of the zone server, and the snapshot store | A few seconds back |
+| Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
 | Events and intentions | JetStream | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
 | Zone map, leases, verdicts | Key-value store of NATS | Nothing lost |
@@ -354,7 +378,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 An intention is always short. It says what a module wants now, such as “ambush player 42”, and expires on its own.
 
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
-- **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge.
+- **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge. What a character itself remembers lasts 10 minutes at most.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
 - **Silence means expired.** If the zone died, no outcome comes. Once the deadline has passed, the module counts the intention as expired. If two outcomes come, the first one counts.
 
