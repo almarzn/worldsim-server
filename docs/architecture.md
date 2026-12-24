@@ -154,9 +154,17 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game.
 
-**Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state can get a small bonus, so that nobody hesitates between two close scores. A state that a transition chose, such as shooting after reloading, stays until it finishes or its conditions stop holding: a better score next to it does not undo the transition. When only a state inside it finishes, the AI chooses again inside it, and the states around it go on.
+**Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state can get a small bonus, so that nobody hesitates between two close scores.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. When the character changes server, the new one **resumes** the task and never starts it again. A move never fires a shot twice. A crash can, see [When a zone server dies](#when-a-zone-server-dies).
+**A transition holds.** A state that a transition chose, such as shooting after reloading, is protected from the scores of the states next to it until it finishes. A group with no task of its own never finishes, so it is protected until the state inside it does. The protection does not cover everything:
+
+- A state whose conditions stop holding, or whose score falls to 0, is left at once.
+- A better state further up wins, unless a transition also chose the group on the way.
+- Another transition wins. An event that names a state already active only protects it.
+
+**One step makes one change**, in this order. An event comes first. Then the AI looks from the root down for the first state that finished, or that a better one beats. It replaces that state, and the states around it go on. A finished state follows its transition, or the AI chooses again in its place. A group with nothing open inside counts as failed. If no transition handles that, it goes on until something opens.
+
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
 
 **Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
@@ -200,7 +208,7 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 
 **The load bench still has to confirm it.** The prototype counts players, not milliseconds. If the bench disagrees, weighted Voronoi is the second choice, behind the same interface.
 
-**Switching maps at the same instant.** All zones share one tick counter.
+**Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts.
 
 1. Each zone publishes its load once per second.
 2. The coordinator computes map version 7 and announces it for tick 50,000, a few seconds ahead.
@@ -221,12 +229,16 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 1. **Far from the border:** zone A simulates the entity, zone B does not know it.
 2. **In the shared band:** A simulates it and sends its state to B 20 times per second. B holds a ghost that can be seen and shot at.
-3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees nothing: an event that happens around it at that moment is lost on it.
+3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees and hears nothing, so it never knows what happened around it at that moment. A hit is not lost, see below.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
-**Shots** are resolved in the shooter’s zone, against the real target or its ghost. The result (“hit, 40 points”) goes to the zone that owns the target. Only that zone removes health and declares a death. Each shot has an identifier, so a repeated message never counts twice.
+**Shots** are resolved in the shooter’s zone, against the real target or its ghost. The result (“hit, 40 points”) goes to the zone that owns the target. Only that zone removes health and declares a death. The shooter’s zone sends the result again until the owner acknowledges it. Each shot has an identifier, and the target keeps the list of those it took. So a repeated message never counts twice. Three rules make this hold when the target changes zone:
+
+- A zone does not answer a hit on a frozen target. The next owner takes it when it is sent again.
+- The list goes with the target in the handover.
+- The list is saved in the same record as the health. An identifier stays in the list for as long as its shot can still be sent again.
 
 **The band** covers at least the longest sight or weapon range, 300 m to start with. A zone less than 600 m wide would be nothing but band, so that is the smallest useful size.
 
@@ -335,9 +347,9 @@ The model in `proofs/ai-save` does the same for what the record holds:
 | The record holds the results that the AI has not acted on yet | The character stays on a task that is finished |
 | The record says which states a transition chose | Scores undo the transition after a change of server |
 | The record holds the short memory | The character forgets a player by crossing a border |
-| The store refuses a save older than the one it holds | A save sent again arrives late, and the next crash goes back further |
+| The store refuses a save older than the one it holds, within the same epoch | A save sent again arrives late, and the next crash goes back further |
 
-**After a crash, a shot can count twice, or not at all.** The shooter and the target each have their own record, saved at different ticks. If the target was saved after the hit and the shooter before it, the shooter can fire again. If it is the other way around, the hit is gone. This is accepted: it only concerns the last few seconds before a crash, and saving everyone at the same tick would send all the saves at once. Money and items are kept by the database, and never go back.
+**After a crash, a shot can count twice, or not at all.** The shooter and the target each have their own record, saved at different ticks. If the target was saved after the hit and the shooter before it, the shooter can fire again: that is a new shot, with a new identifier. If the target was saved before the hit, the hit is gone. This is accepted: it only concerns the last few seconds before a crash, and saving everyone at the same tick would send all the saves at once. Money and items are kept by the database, and never go back.
 
 In the first table, the fourth precaution needs clocks that run at the same speed, not clocks that show the same time.
 
@@ -563,18 +575,19 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Five designs are already checked:
+Six designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
-| Choosing a state | A state that a transition chose stays until it finishes. A state that still runs does not start over because of what is inside it. A better state wins at once | Every situation of a tree with one group |
-| Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. What it does to others counts once, until a crash | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
+| Hits | A shot never counts twice, even when messages are lost or repeated, when the target changes zone or when its server crashes. Until a crash, a shot always counts | 2 shots, 2 moves, 1 crash |
+| Choosing a state | Scores never undo a transition while it is protected. A state that still runs does not start over. A result counts at the next step, unless an event leads elsewhere. The best state wins at once, unless a transition leads elsewhere | Every situation of a tree with two groups, one inside the other |
+| Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the AI has changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | Short memory | The order and the repetition of what a character learns change nothing, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 
-Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. Tests already do part of it for the AI: every situation of the tree in the model, every sequence of 4 ticks for a simple AI that is moved, saved and crashed, and the same on 2,000 random trees.
+Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. Tests already do part of it for the AI: every situation of the tree in the model, with the same count, every sequence of 4 ticks for a simple AI that is moved, saved and crashed, and the same on 2,000 random trees.
 
 ## Project rules
 

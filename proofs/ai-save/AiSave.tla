@@ -5,6 +5,8 @@
 (* a transition leads to "b".                                               *)
 (*                                                                         *)
 (* A twin lives through the same inputs without ever leaving its server.    *)
+(* The twin is told right, whatever the switches say: the promises compare  *)
+(* the character with it.                                                   *)
 (* The character must always be where its twin is, and what a task does     *)
 (* when it starts or ends must have happened exactly once.                  *)
 (* A move takes time. The character is frozen meanwhile and sees nothing,   *)
@@ -40,6 +42,7 @@ CONSTANTS
     CheckTasks,      \* a server compares the tasks of the active states with the save
     ForgetTasks,     \* a character that starts again from the top drops its old tasks first
     RefuseOlder,     \* the store refuses a save older than the one it holds
+    RecordHold,      \* the AI notes that a transition chose the active state
     HoldTransitions  \* scores leave a state alone when a transition chose it
 
 VARIABLES
@@ -117,19 +120,19 @@ Init ==
 
 \* `best` is the state with the best score, `done` what the task answers, and
 \* `sees` whether the character learns something.
-Changes(x, best) == x.at = "top" \/ x.done \/ (best # x.at /\ ~(x.held /\ HoldTransitions))
+Changes(x, best, holds) == x.at = "top" \/ x.done \/ (best # x.at /\ ~(x.held /\ holds))
 
-NextAi(x, best, done, sees) ==
+NextAi(x, best, done, sees, holds, records) ==
     LET byTransition == x.done /\ x.at = "a" IN
-    [at    |-> IF byTransition THEN "b" ELSE IF Changes(x, best) THEN best ELSE x.at,
-     n     |-> IF Changes(x, best) THEN x.n + 1 ELSE x.n,
+    [at    |-> IF byTransition THEN "b" ELSE IF Changes(x, best, holds) THEN best ELSE x.at,
+     n     |-> IF Changes(x, best, holds) THEN x.n + 1 ELSE x.n,
      done  |-> done,
-     held  |-> IF Changes(x, best) THEN byTransition ELSE x.held,
+     held  |-> IF Changes(x, best, holds) THEN byTransition /\ records ELSE x.held,
      knows |-> IF sees THEN clock + 1 ELSE x.knows]
 
 \* What an old task left behind ends when the universe is told to forget it.
-NextWorld(w, x, best, forgets) ==
-    IF Changes(x, best)
+NextWorld(w, x, best, holds, forgets) ==
+    IF Changes(x, best, holds)
     THEN [starts |-> Add(w.starts, x.n + 1),
           ends   |-> IF x.at = "top" /\ ~forgets THEN w.ends ELSE Add(w.ends, x.n)]
     ELSE w
@@ -139,16 +142,17 @@ Tick(best, done, sees) ==
     /\ ai.n + 1 \in Tasks /\ twin.ai.n + 1 \in Tasks
     /\ clock' = clock + 1
     /\ lastAi' = IF SaveTogether THEN FirstAi ELSE ai
-    /\ ai' = NextAi(ai, best, done, sees)
+    /\ ai' = NextAi(ai, best, done, sees, HoldTransitions, RecordHold)
     /\ LET w == IF entered \/ ResumeTasks \/ ai.at = "top" THEN world
                 ELSE [world EXCEPT !.starts = Add(@, ai.n)]
-       IN world' = NextWorld(w, ai, best, ForgetTasks)
+       IN world' = NextWorld(w, ai, best, HoldTransitions, ForgetTasks)
     /\ other' = [other EXCEPT !.now = [n \in Tasks |->
                     @[n] + world'.starts[n] - world.starts[n]]]
     /\ entered' = TRUE
-    /\ twin' = [ai    |-> NextAi(twin.ai, best, done, sees),
-                world |-> NextWorld(twin.world, twin.ai, best, TRUE)]
-    /\ undone' = (undone \/ (ai.held /\ ~ai.done /\ Changes(ai, best)))
+    /\ twin' = [ai    |-> NextAi(twin.ai, best, done, sees, TRUE, TRUE),
+                world |-> NextWorld(twin.world, twin.ai, best, TRUE, TRUE)]
+    /\ undone' = (undone \/ (/\ twin.ai.held /\ ~twin.ai.done
+                             /\ Changes(ai, best, HoldTransitions)))
     /\ UNCHANGED <<moving, epoch, store, net, newest, saves, moves, crashes, changes, otherSaves>>
 
 Restart(x) == [x EXCEPT !.at = "top", !.done = FALSE, !.held = FALSE]
@@ -249,11 +253,13 @@ NeverSkipped == \A n \in Tasks :
     /\ n < ai.n => world.ends[n] >= 1
 
 \* Same life: the character is where its twin is, who never moved nor crashed
-\* since the save, with the same results, choices and memory.
+\* since the save, with the same results, choices and memory. When a server runs an AI with
+\* other tasks, both start again from the top.
 SameLife == ai = twin.ai
 
-\* Another entity receives each start exactly once.
-OthersOnce == other.now = world.starts
+\* Another entity receives each start exactly as often as from the twin: once. How a message
+\* gets there when the network loses or repeats it is in proofs/hit.
+OthersOnce == other.now = twin.world.starts
 
 \* What the design promises about it: that holds until a server dies.
 OthersOnceUntilCrash == crashes = 0 => OthersOnce
