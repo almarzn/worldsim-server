@@ -12,11 +12,15 @@ pub enum Status {
 
 /// How tasks touch the world. The universe implements it.
 ///
-/// A task is entered, then ticked at each step, then exited. A task that returned
+/// A task is entered, then ticked at each step, then exited. On another server, or after a crash,
+/// it is resumed instead of entered. A task that returned
 /// [`Status::Done`] or [`Status::Failed`] is still ticked while it stays active, and must keep
 /// returning it.
 pub trait Tasks {
     fn enter(&mut self, task: TaskId);
+    /// The character arrives with this task already active. What `enter` did to the world has
+    /// happened, and must not happen again.
+    fn resume(&mut self, task: TaskId);
     fn tick(&mut self, task: TaskId) -> Status;
     fn exit(&mut self, task: TaskId);
 }
@@ -114,8 +118,8 @@ impl Ai for Tree {
             run.entered = true;
         } else {
             if !run.entered {
-                for &state in &run.path {
-                    self.enter(state, tasks);
+                for &task in run.path.iter().flat_map(|&s| &self.get(s).tasks) {
+                    tasks.resume(task);
                 }
                 run.entered = true;
             }

@@ -18,6 +18,8 @@ impl Tasks for Log<'_> {
         self.lines.push(format!("+{name}"));
     }
 
+    fn resume(&mut self, _: TaskId) {}
+
     fn tick(&mut self, _: TaskId) -> Status {
         Status::Running
     }

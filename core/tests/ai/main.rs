@@ -7,6 +7,7 @@
 mod ai_contract;
 mod common;
 mod determinism;
+mod exhaustive;
 mod memory;
 mod restore;
 mod scores;

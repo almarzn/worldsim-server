@@ -41,7 +41,7 @@ impl Facts for Values {
     }
 }
 
-/// Records what a character does: `+task` when entered, `-task` when left.
+/// Records what a character does: `+task` when entered, `-task` when left, `~task` when resumed.
 #[derive(Default)]
 struct Log {
     names: Vocabulary,
@@ -59,6 +59,10 @@ impl Log {
 impl Tasks for Log {
     fn enter(&mut self, task: TaskId) {
         self.line('+', task);
+    }
+
+    fn resume(&mut self, task: TaskId) {
+        self.line('~', task);
     }
 
     fn tick(&mut self, task: TaskId) -> Status {

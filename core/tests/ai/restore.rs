@@ -69,7 +69,7 @@ fn a_run_restored_elsewhere_makes_the_same_choices() {
     let original_log = rest_of_the_story(&mut original, &tree);
     let restored_log = rest_of_the_story(&mut restored, &tree);
     assert_eq!(original_log[0], "-b -g +c");
-    assert_eq!(restored_log[0], "+root +g +b -b -g +c");
+    assert_eq!(restored_log[0], "~root ~g ~b -b -g +c");
     assert_eq!(restored_log[1..], original_log[1..]);
 }
 
@@ -86,7 +86,7 @@ fn the_keep_bonus_holds_after_a_restore() {
     restored.set("y", 0.7);
     restored.run = tree.restore(&tree.save(&original.run)).unwrap();
     // A new character would take `b`, the best. This one stays on `a`.
-    assert_eq!(restored.step(&tree), "+root +g +a");
+    assert_eq!(restored.step(&tree), "~root ~g ~a");
     assert_eq!(restored.step(&tree), "");
 }
 
@@ -154,6 +154,6 @@ fn a_state_reached_by_a_transition_stays_after_a_restore() {
     assert_eq!(original.step_with(&tree, &["go"]), "-a +b");
 
     restored.run = tree.restore(&tree.save(&original.run)).unwrap();
-    assert_eq!(restored.step(&tree), "+b");
+    assert_eq!(restored.step(&tree), "~b");
     assert_eq!(restored.step(&tree), "");
 }

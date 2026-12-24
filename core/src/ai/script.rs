@@ -30,7 +30,7 @@ impl Ai for Script {
         if let Some((_, task)) = current
             && !run.entered
         {
-            tasks.enter(task);
+            tasks.resume(task);
         }
 
         let (index, task) = match current {

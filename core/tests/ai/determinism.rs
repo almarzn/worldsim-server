@@ -53,6 +53,8 @@ impl Tasks for Hashing<'_> {
         }
     }
 
+    fn resume(&mut self, _: TaskId) {}
+
     fn exit(&mut self, _: TaskId) {}
 }
 

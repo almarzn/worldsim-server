@@ -30,7 +30,7 @@ pub trait Ai {
 
     /// Refuses a record that this AI cannot resume. The caller then starts from a new `Run`.
     ///
-    /// The first step of a restored run enters its active tasks again.
+    /// The first step of a restored run resumes its active tasks, without entering them.
     fn restore(&self, saved: &Saved) -> Result<Run, RestoreError>;
 }
 

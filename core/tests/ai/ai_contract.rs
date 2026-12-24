@@ -114,11 +114,11 @@ fn a_restored_run_goes_on_like_the_original() {
     for (kind, ai) in players(&names, &["a", "b", "c"]) {
         let ai = ai.as_ref();
         // Not started, running, just finished, and just after a change.
-        for (steps, entered_again) in [
+        for (steps, resumed) in [
             (&[][..], ""),
-            (&[None, None], "+a"),
-            (&[None, done], "+a"),
-            (&[None, done, None], "+b"),
+            (&[None, None], "~a"),
+            (&[None, done], "~a"),
+            (&[None, done, None], "~b"),
         ] {
             let mut original = after(&names, ai, steps);
             let mut restored = after(&names, ai, steps);
@@ -127,8 +127,8 @@ fn a_restored_run_goes_on_like_the_original() {
 
             let expected = rest_of_the_story(&mut original, ai);
             let mut found = rest_of_the_story(&mut restored, ai);
-            if !entered_again.is_empty() {
-                let first = found[0].0.strip_prefix(entered_again);
+            if !resumed.is_empty() {
+                let first = found[0].0.strip_prefix(resumed);
                 let first = first.map(|rest| rest.trim_start().to_owned());
                 assert!(first.is_some(), "{kind} {steps:?}: {found:?}");
                 found[0].0 = first.unwrap_or_default();
@@ -147,7 +147,7 @@ fn a_result_not_yet_acted_on_is_not_lost() {
         // Here `a` still runs: only the saved result can move this character on.
         let mut restored = Character::new(&names);
         restored.run = ai.restore(&ai.save(&original.run)).unwrap();
-        assert_eq!(restored.step(ai), "+a -a +b", "{kind}");
+        assert_eq!(restored.step(ai), "~a -a +b", "{kind}");
     }
 }
 
@@ -227,7 +227,7 @@ fn a_script_resumes_at_the_position_not_at_the_first_such_task() {
 
     let mut restored = Character::new(&names);
     restored.run = script.restore(&saved).unwrap();
-    assert_eq!(restored.step(&script), "+a -a +c");
+    assert_eq!(restored.step(&script), "~a -a +c");
 }
 
 #[test]
