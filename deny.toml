@@ -1,0 +1,14 @@
+[graph]
+all-features = true
+
+[licenses]
+allow = ["MIT", "Unicode-3.0"]
+private = { ignore = true }
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,10 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Rule 23: the replay bench simulates the clock, so code must not read or wait on the real one.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "rule 23: take the time as an argument, so that the replay bench can simulate the clock" },
+  { path = "std::time::SystemTime::now", reason = "rule 23: take the time as an argument, so that the replay bench can simulate the clock" },
+  { path = "std::thread::sleep", reason = "rule 23: wait on the clock that the caller provides, so that the replay bench can simulate it" },
+]

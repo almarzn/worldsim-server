@@ -1,0 +1,31 @@
+name: CI
+
+# Agents work on branches without a PR, so every push is checked.
+on:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      # Avoids the anonymous rate limit of the GitHub API when mise downloads tools.
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm install -g @jdxcode/mise@2026.12.16
+      - run: rustup toolchain install
+      - run: mise trust && mise install
+      - run: mise run check
+
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: proofs/check.sh
