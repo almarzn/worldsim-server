@@ -19,5 +19,5 @@ moments = { door_open = 12, driver_out = 28 }
 
 [action.get_in]
 duration = 24
-ends_at = [0.6, 0.0]
+ends_at = [-0.6, 0.0]
 moments = { door_closed = 20 }

@@ -11,5 +11,5 @@ action = "mount"
 
 [action.mount]
 duration = 30
-ends_at = [0.4, 0.0]
+ends_at = [-0.4, 0.0]
 moments = { in_saddle = 22 }

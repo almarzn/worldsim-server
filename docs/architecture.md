@@ -443,7 +443,7 @@ moments = { door_open = 12, driver_out = 28 }
 ```
 
 - **Every time is a whole number of ticks.** The server and the clients have nothing to round, so they cannot disagree.
-- **`ends_at` turns with the car, not with the map.** The first number goes away from the door, the second one to the left with one's back to the car.
+- **`ends_at` turns with the car, not with the map.** The first number goes away from the door, so it is negative for someone who gets in. The second one goes to the left, with one's back to the car.
 - **The version goes up with every change.** A server and a client with the same version read the same sheet.
 - **A mistake stops the start-up.** The zone server reports every mistake of a sheet at once.
 
