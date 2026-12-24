@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use prost::Message;
 use worldsim_world_messages::{
-    CLOCK_GAP, CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId,
+    CLOCK_GAP, CharacterId, Duty, Ending, Event, EventId, EventType, Intention, IntentionId,
     IntentionType, Invalid, Lifetime, MARGIN, Name, Outcome, Position, Timestamp, WorldMessage,
 };
 
@@ -209,7 +209,18 @@ fn the_type_sets_the_deadline() {
         panic!("a valid intention is refused");
     };
     assert_eq!(intention.deadline(), Timestamp(61_000));
-    assert_eq!(intention.zones_stop_at(), Timestamp(46_000));
+    let duties = [45_999, 46_000, 60_999, 61_000, u64::MAX];
+    assert_eq!(
+        duties.map(|clock| intention.duty_at(Timestamp(clock))),
+        [
+            Duty::CarryOut,
+            Duty::Expire,
+            Duty::Expire,
+            Duty::Drop,
+            Duty::Drop
+        ]
+    );
+    assert_eq!(intention.end_forgotten_at(), Timestamp(76_000));
 }
 
 /// Whatever the clock of the module says, nothing stays open for longer than the longest lifetime (rule 14).

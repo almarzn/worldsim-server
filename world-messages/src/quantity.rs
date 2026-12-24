@@ -1,7 +1,7 @@
 use std::{error::Error, fmt, time::Duration};
 
-/// How long before the deadline of an intention the zones stop carrying it out. A zone remembers how it ended until the
-/// deadline.
+/// How long before the deadline of an intention the zones stop carrying it out, and how long after it they remember how
+/// it ended.
 ///
 /// It must be longer than the gap between two clocks, plus a handover, plus the time to send an outcome again until it
 /// is stored (`proofs/intention`). It starts above the 10 s that a zone may take to come back after a crash, so that

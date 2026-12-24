@@ -85,10 +85,32 @@ impl Intention {
         self.sent_at.after(self.intention_type.lifetime.get())
     }
 
-    /// The zone carries nothing out from here on: [`MARGIN`] before the deadline, so that the module hears in time.
-    pub fn zones_stop_at(&self) -> Timestamp {
-        self.deadline().before(MARGIN)
+    /// `clock` is the time on the clock of the zone.
+    pub fn duty_at(&self, clock: Timestamp) -> Duty {
+        if clock < self.deadline().before(MARGIN) {
+            Duty::CarryOut
+        } else if clock < self.deadline() {
+            Duty::Expire
+        } else {
+            Duty::Drop
+        }
     }
+
+    /// Until then, on the clock of the zone, the saved state of the character says how the intention ended. The deadline
+    /// has then passed on every clock, so no zone takes a forgotten end for one that never came.
+    pub fn end_forgotten_at(&self) -> Timestamp {
+        self.deadline().after(MARGIN)
+    }
+}
+
+/// What a zone does with an intention, as long as the state of the character does not say how it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duty {
+    CarryOut,
+    /// End it as [`Ending::Expired`]. [`MARGIN`] is left for the module to hear it.
+    Expire,
+    /// Say nothing. The state may have forgotten how it ended, and the module counts silence as expired.
+    Drop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
