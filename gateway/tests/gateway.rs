@@ -293,6 +293,8 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
     let challenged = |answer| matches!(answer, ToClient::Challenge { .. });
 
     assert!(challenged(run.hello(address(2), 1, 1, Some(cookie))));
+    let other_port = SocketAddr::new(address(1).ip(), address(1).port() + 1);
+    assert!(challenged(run.hello(other_port, 1, 1, Some(cookie))));
     assert!(challenged(run.hello(address(1), 1, 1, Some(cookie ^ 1))));
     let mut other = Gateway::new(
         Config {
