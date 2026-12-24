@@ -4,5 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+prost = "0.14.6"
+worldsim-core = { path = "../core" }
+
+[build-dependencies]
+prost-build = "0.14.6"
+protox = "0.10.0"
+
 [lints]
 workspace = true

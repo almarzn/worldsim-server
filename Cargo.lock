@@ -2334,6 +2334,12 @@ dependencies = [
 [[package]]
 name = "worldsim-network"
 version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-build",
+ "protox",
+ "worldsim-core",
+]
 
 [[package]]
 name = "worldsim-simulator"

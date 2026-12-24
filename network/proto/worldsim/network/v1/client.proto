@@ -1,0 +1,94 @@
+// Between a player and a gateway, over UDP. One datagram holds one FromClient or one ToClient.
+// No field names a zone (rule 6).
+syntax = "proto3";
+
+package worldsim.network.v1;
+
+// How an entity stands and moves.
+message Entity {
+  uint64 id = 1;
+  // Centimeters. x goes east, y goes north, z goes up.
+  sint32 x_cm = 2;
+  sint32 y_cm = 3;
+  sint32 z_cm = 4;
+  // Centimeters per second.
+  sint32 east_cm_s = 5;
+  sint32 north_cm_s = 6;
+  sint32 up_cm_s = 7;
+  // From the east, counterclockwise, in 1/16384 of a turn.
+  uint32 heading = 8;
+}
+
+message FromClient {
+  oneof message {
+    Hello hello = 1;
+    Input input = 2;
+    Bye bye = 3;
+  }
+}
+
+message Hello {
+  uint32 version = 1;
+  fixed64 nonce = 2;
+  uint64 entity = 3;
+  optional fixed64 cookie = 4;
+  // Makes the datagram at least as long as any answer to it.
+  bytes padding = 5;
+}
+
+message Input {
+  fixed64 session = 1;
+  uint32 sequence = 2;
+  uint64 seen = 3;
+  // Thousandths of the top speed.
+  sint32 east = 4;
+  sint32 north = 5;
+}
+
+message Bye {
+  fixed64 session = 1;
+}
+
+message ToClient {
+  oneof message {
+    Challenge challenge = 1;
+    Welcome welcome = 2;
+    Refused refused = 3;
+    State state = 4;
+    Alive alive = 5;
+    Gone gone = 6;
+  }
+}
+
+message Challenge {
+  fixed64 nonce = 1;
+  fixed64 cookie = 2;
+}
+
+message Welcome {
+  fixed64 nonce = 1;
+  fixed64 session = 2;
+}
+
+enum Refusal {
+  REFUSAL_UNSPECIFIED = 0;
+  REFUSAL_VERSION = 1;
+  REFUSAL_FULL = 2;
+}
+
+message Refused {
+  fixed64 nonce = 1;
+  Refusal reason = 2;
+}
+
+message State {
+  uint64 tick = 1;
+  optional uint32 applied = 2;
+  repeated Entity entities = 3;
+}
+
+message Alive {}
+
+message Gone {
+  fixed64 session = 1;
+}

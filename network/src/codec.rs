@@ -1,0 +1,453 @@
+//! Messages to bytes and back. This is the only place that reads bytes from the network.
+//!
+//! Decoding gives a value or an error, whatever the bytes. An input longer than [`MAX_DATAGRAM`] is refused before
+//! anything is read, which bounds what decoding allocates.
+//!
+//! Positions and velocities are rounded to 1 cm and 1 cm/s, headings to 1/16384 of a turn, wishes to 1/1000.
+//! Encoding brings a value outside the limits back to the limit, and a value that is not a number to 0.
+
+use std::{error::Error, f32::consts::TAU, fmt};
+
+use prost::Message;
+use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+
+use crate::{
+    ConnectionId, FromClient, FromZone, MAX_DATAGRAM, Refusal, Sequence, Session, ToClient, ToZone,
+    ZoneEntity, proto,
+};
+
+/// A coordinate is at most this far from the origin, in meters.
+pub const MAX_COORDINATE: f32 = 100_000.0;
+/// No part of a velocity is larger, in meters per second.
+pub const MAX_SPEED: f32 = 200.0;
+/// No tick is later. At 20 per second this is millions of years, and JavaScript holds it exactly.
+pub const MAX_TICK: Tick = Tick(1 << 53);
+/// The least length of a [`FromClient::Hello`] datagram. No answer to it is longer.
+pub const HELLO_SIZE: usize = 64;
+/// The most that one entity adds to a [`ToClient::State`] datagram. A typical one adds about 30.
+pub const MAX_ENTITY_BYTES: usize = 43;
+
+const HEADINGS: u32 = 1 << 14;
+const CENTIMETERS: f32 = 100.0;
+const THOUSANDTHS: f32 = 1000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// Longer than [`MAX_DATAGRAM`].
+    TooLong,
+    /// A hello shorter than [`HELLO_SIZE`].
+    ShortHello,
+    /// Not the protobuf of this message.
+    Malformed,
+    /// A field is missing, or holds a value outside its limits.
+    Invalid,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooLong => "datagram longer than the maximum",
+            Self::ShortHello => "hello without its padding",
+            Self::Malformed => "not a message",
+            Self::Invalid => "a field is missing or out of range",
+        })
+    }
+}
+
+impl Error for DecodeError {}
+
+impl FromClient {
+    pub fn encode(&self) -> Vec<u8> {
+        use proto::from_client::Message as M;
+        let message = match *self {
+            Self::Hello {
+                version,
+                nonce,
+                entity,
+                cookie,
+            } => return encode_hello(version, nonce, entity, cookie),
+            Self::Input {
+                session,
+                sequence,
+                seen,
+                wish,
+            } => {
+                let (east, north) = encode_wish(wish);
+                M::Input(proto::Input {
+                    session: session.0,
+                    sequence: sequence.0,
+                    seen: seen.0.min(MAX_TICK.0),
+                    east,
+                    north,
+                })
+            }
+            Self::Bye { session } => M::Bye(proto::Bye { session: session.0 }),
+        };
+        proto::FromClient {
+            message: Some(message),
+        }
+        .encode_to_vec()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        use proto::from_client::Message as M;
+        let message = read::<proto::FromClient>(bytes)?
+            .message
+            .ok_or(DecodeError::Invalid)?;
+        Ok(match message {
+            M::Hello(hello) => {
+                if bytes.len() < HELLO_SIZE {
+                    return Err(DecodeError::ShortHello);
+                }
+                Self::Hello {
+                    version: hello.version,
+                    nonce: hello.nonce,
+                    entity: EntityId(hello.entity),
+                    cookie: hello.cookie,
+                }
+            }
+            M::Input(input) => Self::Input {
+                session: Session(input.session),
+                sequence: Sequence(input.sequence),
+                seen: decode_tick(input.seen)?,
+                wish: decode_wish(input.east, input.north)?,
+            },
+            M::Bye(bye) => Self::Bye {
+                session: Session(bye.session),
+            },
+        })
+    }
+}
+
+fn encode_hello(version: u32, nonce: u64, entity: EntityId, cookie: Option<u64>) -> Vec<u8> {
+    let mut hello = proto::Hello {
+        version,
+        nonce,
+        entity: entity.0,
+        cookie,
+        padding: Vec::new(),
+    };
+    let wrap = |hello: proto::Hello| proto::FromClient {
+        message: Some(proto::from_client::Message::Hello(hello)),
+    };
+    // The padding costs its tag, its length and its bytes.
+    let padding = HELLO_SIZE.saturating_sub(wrap(hello.clone()).encoded_len() + 2);
+    hello.padding = vec![0; padding];
+    wrap(hello).encode_to_vec()
+}
+
+impl ToClient {
+    /// One datagram, or several for a state with many entities. Never none.
+    pub fn encode(&self) -> Vec<Vec<u8>> {
+        use proto::to_client::Message as M;
+        let wrap = |message| {
+            proto::ToClient {
+                message: Some(message),
+            }
+            .encode_to_vec()
+        };
+        let message = match self {
+            Self::State {
+                tick,
+                applied,
+                entities,
+            } => {
+                let empty = proto::State {
+                    tick: tick.0.min(MAX_TICK.0),
+                    applied: applied.map(|sequence| sequence.0),
+                    entities: Vec::new(),
+                };
+                return split(empty.encoded_len(), entities.iter().map(encode_entity))
+                    .into_iter()
+                    .map(|entities| {
+                        wrap(M::State(proto::State {
+                            entities,
+                            ..empty.clone()
+                        }))
+                    })
+                    .collect();
+            }
+            &Self::Challenge { nonce, cookie } => M::Challenge(proto::Challenge { nonce, cookie }),
+            &Self::Welcome { nonce, session } => M::Welcome(proto::Welcome {
+                nonce,
+                session: session.0,
+            }),
+            &Self::Refused { nonce, reason } => M::Refused(proto::Refused {
+                nonce,
+                reason: match reason {
+                    Refusal::Version => proto::Refusal::Version,
+                    Refusal::Full => proto::Refusal::Full,
+                }
+                .into(),
+            }),
+            Self::Alive => M::Alive(proto::Alive {}),
+            &Self::Gone { session } => M::Gone(proto::Gone { session: session.0 }),
+        };
+        vec![wrap(message)]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        use proto::to_client::Message as M;
+        let message = read::<proto::ToClient>(bytes)?
+            .message
+            .ok_or(DecodeError::Invalid)?;
+        Ok(match message {
+            M::Challenge(challenge) => Self::Challenge {
+                nonce: challenge.nonce,
+                cookie: challenge.cookie,
+            },
+            M::Welcome(welcome) => Self::Welcome {
+                nonce: welcome.nonce,
+                session: Session(welcome.session),
+            },
+            M::Refused(refused) => Self::Refused {
+                nonce: refused.nonce,
+                reason: match proto::Refusal::try_from(refused.reason) {
+                    Ok(proto::Refusal::Version) => Refusal::Version,
+                    Ok(proto::Refusal::Full) => Refusal::Full,
+                    Ok(proto::Refusal::Unspecified) | Err(_) => return Err(DecodeError::Invalid),
+                },
+            },
+            M::State(state) => Self::State {
+                tick: decode_tick(state.tick)?,
+                applied: state.applied.map(Sequence),
+                entities: state
+                    .entities
+                    .iter()
+                    .map(decode_entity)
+                    .collect::<Result<_, _>>()?,
+            },
+            M::Alive(proto::Alive {}) => Self::Alive,
+            M::Gone(gone) => Self::Gone {
+                session: Session(gone.session),
+            },
+        })
+    }
+}
+
+impl ToZone {
+    pub fn encode(&self) -> Vec<u8> {
+        use proto::to_zone::Message as M;
+        let message = match *self {
+            Self::Listen => M::Listen(proto::Listen {}),
+            Self::Input {
+                entity,
+                connection,
+                sequence,
+                seen,
+                wish,
+            } => {
+                let (east, north) = encode_wish(wish);
+                M::Input(proto::ZoneInput {
+                    entity: entity.0,
+                    connection: connection.0,
+                    sequence: sequence.0,
+                    seen: seen.0.min(MAX_TICK.0),
+                    east,
+                    north,
+                })
+            }
+        };
+        proto::ToZone {
+            message: Some(message),
+        }
+        .encode_to_vec()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        use proto::to_zone::Message as M;
+        let message = read::<proto::ToZone>(bytes)?
+            .message
+            .ok_or(DecodeError::Invalid)?;
+        Ok(match message {
+            M::Listen(proto::Listen {}) => Self::Listen,
+            M::Input(input) => Self::Input {
+                entity: EntityId(input.entity),
+                connection: ConnectionId(input.connection),
+                sequence: Sequence(input.sequence),
+                seen: decode_tick(input.seen)?,
+                wish: decode_wish(input.east, input.north)?,
+            },
+        })
+    }
+}
+
+impl FromZone {
+    /// One datagram, or several for many entities. Never none.
+    pub fn encode(&self) -> Vec<Vec<u8>> {
+        let Self::States { tick, states } = self;
+        let empty = proto::States {
+            tick: tick.0.min(MAX_TICK.0),
+            entities: Vec::new(),
+        };
+        let entities = states.iter().map(|entity| proto::ZoneEntity {
+            state: Some(encode_entity(&entity.state)),
+            controlled: entity
+                .controlled
+                .map(|(connection, sequence)| proto::Controlled {
+                    connection: connection.0,
+                    sequence: sequence.0,
+                }),
+        });
+        split(empty.encoded_len(), entities)
+            .into_iter()
+            .map(|entities| {
+                proto::FromZone {
+                    message: Some(proto::from_zone::Message::States(proto::States {
+                        entities,
+                        ..empty.clone()
+                    })),
+                }
+                .encode_to_vec()
+            })
+            .collect()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let proto::from_zone::Message::States(states) = read::<proto::FromZone>(bytes)?
+            .message
+            .ok_or(DecodeError::Invalid)?;
+        Ok(Self::States {
+            tick: decode_tick(states.tick)?,
+            states: states
+                .entities
+                .iter()
+                .map(|entity| {
+                    Ok(ZoneEntity {
+                        state: decode_entity(entity.state.as_ref().ok_or(DecodeError::Invalid)?)?,
+                        controlled: entity.controlled.map(|controlled| {
+                            (
+                                ConnectionId(controlled.connection),
+                                Sequence(controlled.sequence),
+                            )
+                        }),
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+fn read<M: Message + Default>(bytes: &[u8]) -> Result<M, DecodeError> {
+    if bytes.len() > MAX_DATAGRAM {
+        return Err(DecodeError::TooLong);
+    }
+    M::decode(bytes).map_err(|_| DecodeError::Malformed)
+}
+
+/// Shares `entities` out so that each datagram fits. `empty` is the length of the message without entities.
+fn split<E: Message>(empty: usize, entities: impl Iterator<Item = E>) -> Vec<Vec<E>> {
+    // The tag and the length of the message around it all.
+    const AROUND: usize = 3;
+    let mut parts = vec![Vec::new()];
+    let mut length = empty + AROUND;
+    for entity in entities {
+        let own = entity.encoded_len();
+        let cost = 1 + prost::length_delimiter_len(own) + own;
+        if length + cost > MAX_DATAGRAM {
+            parts.push(Vec::new());
+            length = empty + AROUND;
+        }
+        length += cost;
+        if let Some(part) = parts.last_mut() {
+            part.push(entity);
+        }
+    }
+    parts
+}
+
+/// `value` times `scale`, within `limit` times `scale`. The cast turns a value that is not a number into 0.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the limits are far inside an i32"
+)]
+fn whole(value: f32, scale: f32, limit: f32) -> i32 {
+    (value.clamp(-limit, limit) * scale).round() as i32
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a value within its limit is exact in an f32"
+)]
+fn real(value: i32, scale: f32, limit: f32) -> Result<f32, DecodeError> {
+    let most = whole(limit, scale, limit);
+    if value < -most || value > most {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(value as f32 / scale)
+}
+
+fn decode_tick(tick: u64) -> Result<Tick, DecodeError> {
+    if tick > MAX_TICK.0 {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(Tick(tick))
+}
+
+fn encode_wish(wish: Wish) -> (i32, i32) {
+    (
+        whole(wish.east(), THOUSANDTHS, 1.0),
+        whole(wish.north(), THOUSANDTHS, 1.0),
+    )
+}
+
+fn decode_wish(east: i32, north: i32) -> Result<Wish, DecodeError> {
+    Wish::new(
+        real(east, THOUSANDTHS, 1.0)?,
+        real(north, THOUSANDTHS, 1.0)?,
+    )
+    .ok_or(DecodeError::Invalid)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a part of a turn times 16384 is between 0 and 16384"
+)]
+fn encode_heading(radians: f32) -> u32 {
+    // Not a number stays so through both operations, and the cast makes it 0.
+    (radians.rem_euclid(TAU) / TAU * HEADINGS as f32).round() as u32 % HEADINGS
+}
+
+#[expect(clippy::cast_precision_loss, reason = "below 16384, exact in an f32")]
+fn decode_heading(heading: u32) -> Result<f32, DecodeError> {
+    if heading >= HEADINGS {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(heading as f32 / HEADINGS as f32 * TAU)
+}
+
+fn encode_entity(state: &EntityState) -> proto::Entity {
+    let position = |value| whole(value, CENTIMETERS, MAX_COORDINATE);
+    let velocity = |value| whole(value, CENTIMETERS, MAX_SPEED);
+    proto::Entity {
+        id: state.id.0,
+        x_cm: position(state.position.x),
+        y_cm: position(state.position.y),
+        z_cm: position(state.position.z),
+        east_cm_s: velocity(state.velocity.x),
+        north_cm_s: velocity(state.velocity.y),
+        up_cm_s: velocity(state.velocity.z),
+        heading: encode_heading(state.heading),
+    }
+}
+
+fn decode_entity(entity: &proto::Entity) -> Result<EntityState, DecodeError> {
+    let position = |value| real(value, CENTIMETERS, MAX_COORDINATE);
+    let velocity = |value| real(value, CENTIMETERS, MAX_SPEED);
+    Ok(EntityState {
+        id: EntityId(entity.id),
+        position: Vec3::new(
+            position(entity.x_cm)?,
+            position(entity.y_cm)?,
+            position(entity.z_cm)?,
+        ),
+        velocity: Vec3::new(
+            velocity(entity.east_cm_s)?,
+            velocity(entity.north_cm_s)?,
+            velocity(entity.up_cm_s)?,
+        ),
+        heading: decode_heading(entity.heading)?,
+    })
+}
