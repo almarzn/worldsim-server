@@ -1,6 +1,8 @@
 # worldsim-server
 
-A Rust simulation server for open, multiplayer worlds.
+A multiplayer simulation server in Rust, for people who make MMO-type games.
+
+It runs the world: characters, vehicles, sight, shots and everything that remembers what players did. The game shows it. You bring your own world and your own rules, as a universe that plugs into a neutral core.
 
 | Read | For |
 |---|---|

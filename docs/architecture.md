@@ -2,7 +2,7 @@
 
 ## At a glance
 
-worldsim-server is a simulation server in Rust for open, multiplayer worlds, aiming at 10,000 players. A neutral core runs the world, and a swappable universe gives it its flavor. The first universe is modern urban.
+worldsim-server is a multiplayer simulation server in Rust, for people who make MMO-type games. It runs an open world, aiming at 10,000 players, and the game shows it. A neutral core runs the world, and a swappable universe gives it its flavor. The first universe is modern urban.
 
 - **The core** only knows entities, zones, paths, events and intentions.
 - **The universe** brings weapons, vehicles, police and economy. A medieval one could take its place.

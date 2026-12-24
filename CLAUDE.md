@@ -1,6 +1,6 @@
 # worldsim-server
 
-A Rust simulation server for open, multiplayer worlds, written from scratch.
+A multiplayer simulation server in Rust, for people who make MMO-type games. Written from scratch.
 
 1. Follow `docs/rules.md`. No exceptions. If a rule blocks you, stop and ask.
 2. Read `docs/architecture.md` before you touch a design.
