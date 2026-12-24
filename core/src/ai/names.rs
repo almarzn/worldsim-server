@@ -31,6 +31,7 @@ macro_rules! ids {
     )+};
 }
 pub(crate) use ids;
+pub(crate) use sealed::Sealed;
 
 /// Names declared at start-up, each with its own ID.
 #[derive(Clone, Debug)]
