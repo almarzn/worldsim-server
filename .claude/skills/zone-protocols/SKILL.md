@@ -48,8 +48,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Last compared |
 |---|---|---|
-| `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `52f3018` |
-| `reaction` | `lead`, `Tree::next`, `Tree::set_aside` and `Tree::note` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `52f3018` |
+| `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `3894dae` |
+| `reaction` | `lead`, `Tree::next`, `Tree::set_aside` and `Tree::note` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `3894dae` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `52f3018` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 
