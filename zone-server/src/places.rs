@@ -1,0 +1,127 @@
+//! Where entities appear: the free places around the start of the world, nearest first.
+
+use std::collections::BTreeMap;
+
+use worldsim_core::Vec3;
+
+use crate::{Body, World};
+
+/// How far from the start an entity can appear, in meters.
+const REACH: f32 = 100.0;
+
+#[derive(Clone, Copy)]
+enum Spot {
+    Untried,
+    /// Nobody can appear there.
+    Unusable,
+    Free(Vec3),
+}
+
+pub(crate) struct Places {
+    /// Offsets from the start on a square grid, nearest first.
+    offsets: Vec<(i16, i16)>,
+    spacing: f32,
+    /// What each offset is, in the same order.
+    known: Vec<Spot>,
+    /// The first place found. The others can be walked to from it.
+    anchor: Option<Vec3>,
+}
+
+impl Places {
+    pub(crate) fn new(body: Body) -> Self {
+        let spacing = 2.0 * body.radius() + 0.1;
+        let mut side: i16 = 0;
+        while side < 500 && f32::from(side) * spacing < REACH {
+            side += 1;
+        }
+        let square = |(east, north): (i16, i16)| {
+            i32::from(east) * i32::from(east) + i32::from(north) * i32::from(north)
+        };
+        let mut offsets: Vec<(i16, i16)> = (-side..=side)
+            .flat_map(|east| (-side..=side).map(move |north| (east, north)))
+            .filter(|&offset| square(offset) <= square((side, 0)))
+            .collect();
+        offsets.sort_by_key(|&offset| (square(offset), offset));
+        Self {
+            known: vec![Spot::Untried; offsets.len()],
+            offsets,
+            spacing,
+            anchor: None,
+        }
+    }
+
+    /// The nearest place that nobody stands on. `None` when all are taken.
+    pub(crate) fn free(&mut self, world: &World, body: Body, taken: &Taken) -> Option<Vec3> {
+        for number in 0..self.offsets.len() {
+            if let Spot::Untried = self.known[number] {
+                let spot = self.look(world, body, self.offsets[number]);
+                self.known[number] = spot.map_or(Spot::Unusable, Spot::Free);
+            }
+            if let Spot::Free(place) = self.known[number]
+                && !taken.covers(place)
+            {
+                return Some(place);
+            }
+        }
+        None
+    }
+
+    /// The place at this offset, if the body fits there and can walk from the other places.
+    fn look(&mut self, world: &World, body: Body, (east, north): (i16, i16)) -> Option<Vec3> {
+        let start = world.start;
+        let spot = Vec3::new(
+            start.x + f32::from(east) * self.spacing,
+            start.y + f32::from(north) * self.spacing,
+            start.z,
+        );
+        let spot = body.fits(world.collisions.as_ref(), spot)?;
+        let way = world.paths.path(self.anchor.unwrap_or(spot), spot).ok()?;
+        let end = way.last()?;
+        let there = (end.x - spot.x).hypot(end.y - spot.y) <= 2.0 * body.radius();
+        there.then(|| {
+            self.anchor.get_or_insert(spot);
+            spot
+        })
+    }
+}
+
+/// Where entities stand, to find the ones near a place.
+pub(crate) struct Taken {
+    /// Two bodies closer than this overlap, and no cell is smaller.
+    apart: f32,
+    cells: BTreeMap<(i32, i32), Vec<Vec3>>,
+}
+
+impl Taken {
+    pub(crate) fn new(body: Body, standing: impl Iterator<Item = Vec3>) -> Self {
+        let mut taken = Self {
+            apart: 2.0 * body.radius(),
+            cells: BTreeMap::new(),
+        };
+        standing.for_each(|position| taken.add(position));
+        taken
+    }
+
+    pub(crate) fn add(&mut self, position: Vec3) {
+        let cell = self.cell(position);
+        self.cells.entry(cell).or_default().push(position);
+    }
+
+    fn cell(&self, position: Vec3) -> (i32, i32) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a map is a few kilometers wide"
+        )]
+        let along = |value: f32| (value / self.apart).floor() as i32;
+        (along(position.x), along(position.y))
+    }
+
+    fn covers(&self, place: Vec3) -> bool {
+        let (x, y) = self.cell(place);
+        (x - 1..=x + 1)
+            .flat_map(|x| (y - 1..=y + 1).map(move |y| (x, y)))
+            .filter_map(|cell| self.cells.get(&cell))
+            .flatten()
+            .any(|other| (other.x - place.x).hypot(other.y - place.y) < self.apart)
+    }
+}

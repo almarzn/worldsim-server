@@ -4,5 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+worldsim-core = { version = "0.1.0", path = "../core" }
+worldsim-navigation = { version = "0.1.0", path = "../navigation" }
+
 [lints]
 workspace = true

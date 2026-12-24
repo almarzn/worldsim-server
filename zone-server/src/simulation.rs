@@ -1,0 +1,212 @@
+//! The players of one zone, one tick at a time.
+
+use std::collections::BTreeMap;
+
+use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, Wish};
+
+use crate::{
+    Body, World,
+    places::{Places, Taken},
+    walk,
+};
+
+/// Without input for this long, an entity stops: 500 ms.
+const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
+/// Without input for this long, it leaves: 10 s.
+const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
+/// How long the last packet of an entity that left is remembered: 60 s.
+const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
+
+/// What a gateway passes on from a player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Input {
+    pub entity: EntityId,
+    /// Each new connection of an entity has a higher number.
+    pub connection: u64,
+    /// Of the packet, within its connection.
+    pub sequence: u32,
+    /// The tick on screen when the packet left.
+    pub seen: Tick,
+    pub wish: Wish,
+}
+
+impl Input {
+    /// The order of packets: by connection, then by sequence.
+    fn number(&self) -> (u64, u32) {
+        (self.connection, self.sequence)
+    }
+}
+
+/// An entity and the last input that moved it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Walker {
+    pub state: EntityState,
+    pub connection: u64,
+    pub sequence: u32,
+}
+
+struct Player {
+    position: Vec3,
+    velocity: Vec3,
+    heading: f32,
+    wish: Wish,
+    number: (u64, u32),
+    heard: Tick,
+}
+
+pub struct Simulation {
+    world: World,
+    body: Body,
+    places: Places,
+    /// The tick of the load: what was sent before it was aimed at another world.
+    loaded: Tick,
+    tick: Tick,
+    players: BTreeMap<EntityId, Player>,
+    /// The last packet of those that left, and when they did.
+    left: BTreeMap<EntityId, ((u64, u32), Tick)>,
+    turned_away: u64,
+}
+
+impl Simulation {
+    pub fn new(world: World, body: Body, loaded: Tick) -> Self {
+        Self {
+            world,
+            body,
+            places: Places::new(body),
+            loaded,
+            tick: loaded,
+            players: BTreeMap::new(),
+            left: BTreeMap::new(),
+            turned_away: 0,
+        }
+    }
+
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
+
+    /// In the order of their IDs.
+    pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
+        self.players.iter().map(|(&id, player)| Walker {
+            state: EntityState {
+                id,
+                position: player.position,
+                velocity: player.velocity,
+                heading: player.heading,
+            },
+            connection: player.number.0,
+            sequence: player.number.1,
+        })
+    }
+
+    /// How many times an entity could not appear because every place was taken.
+    pub fn turned_away(&self) -> u64 {
+        self.turned_away
+    }
+
+    /// Applies `inputs` in order, then moves everyone by one tick. The new tick is `now`, or the
+    /// one after the last if `now` is not later.
+    pub fn step(&mut self, now: Tick, inputs: &[Input]) {
+        self.tick = now.max(Tick(self.tick.0 + 1));
+        let tick = self.tick;
+        // In the order of their first input.
+        let mut new: Vec<Input> = Vec::new();
+        let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
+        for &input in inputs {
+            if input.seen < self.loaded {
+                continue;
+            }
+            if let Some(player) = self.players.get_mut(&input.entity) {
+                if input.number() > player.number {
+                    player.number = input.number();
+                    player.wish = input.wish;
+                    player.heard = tick;
+                }
+            } else if let Some(&at) = waiting.get(&input.entity) {
+                if input.number() > new[at].number() {
+                    new[at] = input;
+                }
+            } else if self
+                .left
+                .get(&input.entity)
+                .is_none_or(|&(number, _)| input.number() > number)
+            {
+                waiting.insert(input.entity, new.len());
+                new.push(input);
+            }
+        }
+        self.remove_silent();
+        self.walk_all();
+        // After the others have moved, so that nobody walks onto a newcomer in its first state.
+        self.appear(&new);
+    }
+
+    fn remove_silent(&mut self) {
+        let tick = self.tick;
+        let left = &mut self.left;
+        self.players.retain(|&id, player| {
+            let silent = tick.0 - player.heard.0 >= LEAVES_AFTER;
+            if silent {
+                left.insert(id, (player.number, tick));
+            }
+            !silent
+        });
+        left.retain(|_, &mut (_, when)| tick.0 - when.0 < REMEMBERED);
+    }
+
+    fn walk_all(&mut self) {
+        #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
+        let per_second = TICKS_PER_SECOND as f32;
+        let stride = self.body.top_speed() / per_second;
+        for player in self.players.values_mut() {
+            if self.tick.0 - player.heard.0 >= STOPS_AFTER {
+                player.wish = Wish::STAY;
+            }
+            let (east, north) = (player.wish.east(), player.wish.north());
+            if east != 0.0 || north != 0.0 {
+                player.heading = north.atan2(east);
+            }
+            let from = player.position;
+            player.position = walk(
+                self.world.collisions.as_ref(),
+                self.body,
+                from,
+                east * stride,
+                north * stride,
+            );
+            player.velocity = Vec3::new(
+                (player.position.x - from.x) * per_second,
+                (player.position.y - from.y) * per_second,
+                (player.position.z - from.z) * per_second,
+            );
+        }
+    }
+
+    fn appear(&mut self, new: &[Input]) {
+        if new.is_empty() {
+            return;
+        }
+        let standing = self.players.values().map(|player| player.position);
+        let mut taken = Taken::new(self.body, standing);
+        for input in new {
+            // An entity with no place stays out. Its next input asks again.
+            let Some(position) = self.places.free(&self.world, self.body, &taken) else {
+                self.turned_away += 1;
+                continue;
+            };
+            taken.add(position);
+            self.left.remove(&input.entity);
+            self.players.insert(
+                input.entity,
+                Player {
+                    position,
+                    velocity: Vec3::default(),
+                    heading: 0.0,
+                    wish: input.wish,
+                    number: input.number(),
+                    heard: self.tick,
+                },
+            );
+        }
+    }
+}
