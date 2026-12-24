@@ -18,7 +18,7 @@ const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
 
 const canvas = document.getElementById("view");
-const context = canvas.getContext("2d");
+const context = canvas.getContext("2d", { alpha: false });
 const light = document.getElementById("light");
 const line = document.getElementById("line");
 const notice = document.getElementById("notice");
@@ -108,10 +108,14 @@ function drawLayer(now) {
   const stretch = zoom / layer.zoom;
   const w = (layer.canvas.width / ratio) * stretch;
   const h = (layer.canvas.height / ratio) * stretch;
-  const left = width / 2 + (layer.x - camera.x) * zoom - w / 2;
-  const top = height / 2 - (layer.y - camera.y) * zoom - h / 2;
-  context.fillStyle = colors.water;
-  context.fillRect(0, 0, width, height);
+  // On whole device pixels: a picture moved by a part of one is resampled, at several times the cost.
+  const whole = (value) => Math.round(value * ratio) / ratio;
+  const left = whole(width / 2 + (layer.x - camera.x) * zoom - w / 2);
+  const top = whole(height / 2 - (layer.y - camera.y) * zoom - h / 2);
+  if (stretch !== 1) {
+    context.fillStyle = colors.water;
+    context.fillRect(0, 0, width, height);
+  }
   context.drawImage(layer.canvas, left, top, w, h);
 }
 
@@ -447,24 +451,50 @@ function between(samples, at) {
 
 // ---- Pictures ----
 
+// A drop whose point shows where the player looks. Drawing hundreds of shapes 60 times a second is slow without a
+// graphics card: each one is drawn once per direction, then copied.
+const DIRECTIONS = 48;
+const sprites = new Map();
+
+function sprite(direction, radius, color) {
+  const key = `${color} ${radius} ${ratio} ${direction}`;
+  let picture = sprites.get(key);
+  if (picture) return picture;
+  if (sprites.size > 1000) sprites.clear(); // after many zooms
+  picture = document.createElement("canvas");
+  const half = Math.ceil((radius * 1.85 + 2) * ratio);
+  picture.width = picture.height = 2 * half;
+  const target = picture.getContext("2d");
+  target.translate(half, half);
+  target.scale(ratio, ratio);
+  target.rotate((-direction / DIRECTIONS) * 2 * Math.PI);
+  target.fillStyle = color;
+  target.strokeStyle = colors.ring;
+  target.lineWidth = 1.5;
+  target.beginPath();
+  target.arc(0, 0, radius, 0.7, 2 * Math.PI - 0.7);
+  target.lineTo(radius * 1.85, 0);
+  target.closePath();
+  target.fill();
+  target.stroke();
+  sprites.set(key, picture);
+  return picture;
+}
+
 function marker(x, y, heading, radius, color) {
   const sx = width / 2 + (x - camera.x) * zoom;
   const sy = height / 2 - (y - camera.y) * zoom;
   if (sx < -20 || sy < -20 || sx > width + 20 || sy > height + 20) return;
-  context.save();
-  context.translate(sx, sy);
-  context.rotate(-heading);
-  context.fillStyle = color;
-  context.strokeStyle = colors.ring;
-  context.lineWidth = 1.5;
-  // A drop whose point shows where the player looks.
-  context.beginPath();
-  context.arc(0, 0, radius, 0.7, 2 * Math.PI - 0.7);
-  context.lineTo(radius * 1.85, 0);
-  context.closePath();
-  context.fill();
-  context.stroke();
-  context.restore();
+  const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
+  const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, Math.round(radius * 2) / 2, color);
+  const size = picture.width / ratio;
+  context.drawImage(
+    picture,
+    Math.round(sx * ratio - picture.width / 2) / ratio,
+    Math.round(sy * ratio - picture.height / 2) / ratio,
+    size,
+    size,
+  );
 }
 
 let lastFrame = performance.now();
@@ -563,6 +593,7 @@ function theme() {
   for (const name of ["water", "ground", "building", "edge", "own", "other", "ring"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
+  sprites.clear();
   layer.zoom = 0;
 }
 
