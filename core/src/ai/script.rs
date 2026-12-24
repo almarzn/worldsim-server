@@ -85,6 +85,9 @@ impl Ai for Script {
             since: run.since,
             finished: run.finished.clone(),
             held: Vec::new(),
+            firm: Vec::new(),
+            conditions: Vec::new(),
+            aside: Vec::new(),
         }
     }
 
@@ -95,7 +98,8 @@ impl Ai for Script {
         let Place::Position(position) = &saved.place else {
             return Err(refused());
         };
-        if !saved.held.is_empty() {
+        let transitions = saved.held.len() + saved.firm.len() + saved.conditions.len();
+        if transitions + saved.aside.len() > 0 {
             return Err(refused());
         }
         match (position, saved.finished.as_slice()) {
@@ -109,8 +113,8 @@ impl Ai for Script {
                     path: vec![StateId::from_raw(position.index)],
                     since: saved.since,
                     finished: saved.finished.clone(),
-                    held: Vec::new(),
                     entered: false,
+                    ..Run::default()
                 })
             }
             _ => Err(refused()),

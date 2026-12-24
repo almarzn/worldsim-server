@@ -12,7 +12,9 @@ mod tree;
 pub use facts::{FactId, Facts};
 pub use memory::{Memory, Retention, RetentionTooLong, Trace};
 pub use names::{FactTable, Id, NameError, Table};
-pub use run::{Place, Position, RestoreError, Run, Saved, SavedState, Status, Tasks};
+pub use run::{
+    Place, Position, RestoreError, Run, Saved, SavedCondition, SavedState, Status, Tasks,
+};
 pub use score::{Consideration, Curve, Score, Utility};
 pub use script::Script;
 pub use tree::{

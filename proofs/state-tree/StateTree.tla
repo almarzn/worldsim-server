@@ -32,7 +32,7 @@ CONSTANTS
     CloseEmpty,      \* a group with nothing open inside is closed
     RulesFromRoot,   \* the condition nearest to the root wins as long as it holds
     RulesHold,       \* scores leave alone the state that a condition names, while it holds
-    RulesKeep        \* ... and so does the end of that state, or of one around it
+    RulesKeep        \* ... and a group around it that starts over goes back there
 
 VARIABLES
     path,            \* the active states below the root, from the top down
@@ -123,14 +123,13 @@ Jump(p, target, limit, best, shut) ==
 
 Choice(to, from) == [to |-> to, from |-> from, new |-> {}]
 
-\* The finished state nearest to the root is replaced: by its transition, or by scores. It only
-\* leaves the first `stay` states to enter them again.
+\* The finished state nearest to the root is replaced: by its transition, or by scores. Scores go
+\* back to the first `stay` states.
 Result(p, ends, after, stay, best, shut) ==
     LET first == Least(ends)
         base  == IF ChooseBelow THEN first ELSE 1
         kept  == IF RulesKeep THEN stay ELSE 0
-        stays == after # None /\ (kept > 0 => Active(PathTo[after], p[kept]))
-    IN IF stays /\ Opens(after, shut) /\ FollowResults THEN Jump(p, after, first, best, shut)
+    IN IF after # None /\ Opens(after, shut) /\ FollowResults THEN Jump(p, after, first, best, shut)
        ELSE IF ReplaceFinished THEN Choice(Descend(Top(p, Max(base - 1, kept)), best, shut), base)
        ELSE Choice(p, Never)
 
@@ -201,9 +200,7 @@ Checks(event, after, stay, best, shut, to, from) ==
         lost   == {d \in DOMAIN path : \/ ~CanOpen(path[d], shut)
                                        \/ d \notin safe /\ d > stay /\ path[d] # BestOpen(Above(path, d), best, shut)}
         first  == IF finished = {} THEN Never ELSE Least(finished)
-        \* The result has a transition, which does not leave the state that a condition names.
-        leads  == /\ ~jumps /\ finished # {} /\ after # None /\ Reachable(after, shut)
-                  /\ stay > 0 => Active(PathTo[after], path[stay])
+        leads  == ~jumps /\ finished # {} /\ after # None /\ Reachable(after, shut)
         \* A better state above the finished one comes before it.
         moves  == jumps \/ (leads /\ \A d \in lost : d >= first)
         target == IF jumps THEN event ELSE after
@@ -216,8 +213,8 @@ Checks(event, after, stay, best, shut, to, from) ==
             (IF moves => to = Whole(target, best, shut) THEN {} ELSE {"TransitionFollowed"}) \cup
             \* Scores never end a state that a transition chose, unless it is closed.
             (IF scores /\ from \in safe => ~CanOpen(path[from], shut) THEN {} ELSE {"TransitionKept"}) \cup
-            \* Only an event ends the state that a condition names, or it starts over.
-            (IF stay > 0 => Active(to, path[stay]) THEN {} ELSE {"ConditionKept"}) \cup
+            \* Only a transition takes the character out of the state that a condition names.
+            (IF stay > 0 /\ ~moves => Active(to, path[stay]) THEN {} ELSE {"ConditionKept"}) \cup
             \* A state that still runs does not start over.
             (IF from \in DOMAIN path \ finished /\ from \in DOMAIN to => to[from] # path[from]
              THEN {} ELSE {"RunningKept"}) \cup
@@ -243,6 +240,8 @@ Next ==
         /\ event # None /\ Reachable(event, shut) /\ ~Active(path, event)
               => after = None /\ stay = 0
         /\ stay > 0 => Reachable(path[stay], shut)
+        \* A condition whose state finished does not count any more, see proofs/reaction.
+        /\ stay \notin finished
         \* A closed target counts for nothing, so one such case is enough.
         /\ event # None /\ ~Reachable(event, shut) => after = None /\ stay = 0
         /\ after # None /\ ~Reachable(after, shut) => event = None /\ stay = 0
@@ -277,7 +276,8 @@ NeverEmpty         == "NeverEmpty" \notin broken
 ConditionKept      == "ConditionKept" \notin broken
 
 \* Where three conditions lead, in the words of the promises. Any number of them can hold.
-\* A target that is closed counts for nothing. Only the path matters here.
+\* A target that is closed counts for nothing. Only the path matters here: which conditions wait
+\* or do not count any more is in proofs/reaction.
 ConditionLeads ==
     finished = {} /\ empty = {} /\ held = {} =>
         \A shut \in Shuts, r1, r2, r3 \in States \cup {None} :
@@ -293,8 +293,7 @@ ConditionLeads ==
                /\ rule.stay > 0 => \E i \in here : rule.stay = Len(PathTo[all[i]])
 
 \* While nothing changes around the character, it settles: with any two conditions on the root
-\* and one on "g", no state keeps ending and starting. Two groups or states whose conditions lead
-\* to each other are not covered: they do take turns.
+\* and one on "g", no state keeps ending and starting.
 Quiet(now, r1, r2, r3, best, shut) ==
     LET rule  == Rule(now.path, r1, r2, r3, shut)
         step  == Decide(now.path, {}, now.held, rule.leads, None, rule.stay, best, shut)

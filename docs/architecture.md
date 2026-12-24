@@ -160,15 +160,23 @@ The universe is compiled into the zone server, so these are plain function calls
 
 - A state that closes is left at once: its conditions stop holding, its score falls to 0, or it is a group with nothing open inside. Nothing leads into a closed state either.
 - A better state further up wins, unless a transition also chose the group on the way.
-- Another event or condition that leads elsewhere wins.
+- Another event wins, and so does a condition that leads elsewhere. If an event or the end of a state led here, only a condition that starts to hold does. The others wait until the state finishes.
 
 A state whose task never ends, or that has no task, stays protected until one of these happens. To protect a whole sequence, such as aiming then shooting, give the group around it a task that ends with the sequence, and let a transition choose the group. When scores choose it, nothing is protected.
 
 **One step makes one change**, in this order:
 
 1. **An event.** The deepest active state that handles it decides. If it names a state that is already active, it only protects that state. If two events of the same tick lead to different places, the one that the deepest state handles wins, and the other is lost.
-2. **A condition that leads somewhere**, such as “flee when there is a threat”. It only counts while the state that it is written on is active, so it only leads inside that state. As long as it holds, only an event takes the character out of the state it names, and the condition brings it back at the next tick. If the task there finishes, it starts again. The condition nearest to the root wins, then the first one written, and the others can only lead inside its target. So two conditions that hold together never pull a character back and forth.
-3. **A result or a better score.** From the root down, the AI takes the first state that finished, or that a better one beats by more than its bonus. It replaces that state, and the states around it go on. A finished state follows its transition, or that of the nearest group around it that has one, even if the task of that group still runs. Without any, the AI chooses again in its place.
+2. **A condition that leads somewhere**, such as “flee when there is a threat”. It only counts while the state that it is written on is active, so it only leads inside that state. While it holds, scores leave the state it names alone. The condition nearest to the root wins, then the first one written, and the others can only lead inside its target. So two conditions that hold together never pull a character back and forth.
+3. **A result or a better score.** From the root down, the AI takes the first state that finished, or that a better one beats by more than its bonus. It replaces that state, and the states around it go on. A finished state follows its transition, or that of the nearest group around it that has one, even if the task of that group still runs. Without any, the next condition that holds leads, and then the AI chooses again in its place.
+
+**A reaction goes to its end.** A soldier under threat who is hit staggers, then goes back to the fight. The threat was there before the hit, so it does not cut the stagger. A new threat does.
+
+**A condition leads once.** With “when there is a threat, call the police” and “after the call, flee”, the character calls once, then flees. The condition has had its turn when the state it names finishes, or when the end of a state inside it leads out. It counts again after it has stopped holding. If the threat is still there after the flight, scores decide. To stay somewhere for as long as a condition holds, name a state whose task does not finish, or a group without a task.
+
+A condition has no margin. A fact that goes back and forth around its limit starts it again each time, and cuts the reaction under way. The universe must smooth such a fact.
+
+**A state that fails is left aside for a while**, so that the next best one gets its chance. An attack that cannot reach anyone does not start again at every tick. It lasts one second, unless the author says otherwise. Scores then skip that state, and a group that would only try it again. This does not apply when a transition says what to do after the failure, or when nothing else is open. It only changes choices by score: a group that takes its first open state still takes it.
 
 A transition whose target is closed counts for nothing: the next one written is tried, then those of the group around.
 
@@ -340,7 +348,7 @@ A group is never handed over before each member has its record. Saving everyone 
 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
-The AI is saved by the names of its active states and of their tasks, with the tick of its last change, the results it has not acted on yet and the states that a transition chose. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list and the name of the task there.
+The AI is saved by the names of its active states and of their tasks, with the tick of its last change, the results it has not acted on yet, the states that a transition chose, the conditions that held and those that have had their turn, and the states left aside after a failure. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list and the name of the task there.
 
 **When the AI has changed** between two versions of a server, an active state may be gone, or have other tasks. The new server does not guess. It tells the universe to drop every task that the character still has, then starts that character again from the top of its AI. The character keeps its short memory. What a task did when it started can then happen a second time, since it is a new start.
 
@@ -365,6 +373,7 @@ The model in `proofs/ai-save` does the same for what the record holds:
 | The universe drops the old tasks before the AI starts from the top | What an old task was doing never ends |
 | The record holds the results that the AI has not acted on yet | The character stays on a task that is finished |
 | The record says which states a transition chose | Scores undo the transition after a change of server |
+| The record holds the conditions that held, and the states left aside | The character does again what it has just done, or what has just failed. See `proofs/reaction` |
 | The record holds the short memory | The character forgets a player by crossing a border |
 | The store refuses a save based on an old version of the record, as for groups | A save sent again arrives late, and the next crash goes back further |
 
@@ -604,7 +613,8 @@ Seven designs are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
-| Choosing a state | A transition leads where it says, and scores never undo it while it is protected. Only an event leaves the state that a condition names. A state that still runs does not start over. A finished state is replaced at the next step, unless an event, a condition or a better state further up leads elsewhere. A better state wins, unless a transition leads elsewhere. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other. 11 sets of closed states, one event at a time, up to three conditions |
+| Choosing a state | A transition leads where it says, and scores never undo it while it is protected. Only a transition leaves the state that a condition names. A state that still runs does not start over. A finished state is replaced at the next step, unless an event, a condition or a better state further up leads elsewhere. A better state wins, unless a transition leads elsewhere. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other. 11 sets of closed states, one event at a time, up to three conditions |
+| Interrupting a character | A reaction goes to its end unless something new happens. A condition leads at once when it starts to hold, and once. The end of the state it names is followed. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a failure that lasts 3 steps, a move at any step |
 | Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the tasks of its active states have changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | Short memory | The order and the repetition of what a character learns change nothing, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 

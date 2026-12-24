@@ -104,6 +104,9 @@ fn an_unknown_path_is_refused() {
         since: Tick::default(),
         finished: finished.to_vec(),
         held: Vec::new(),
+        firm: Vec::new(),
+        conditions: Vec::new(),
+        aside: Vec::new(),
     };
     for bad in [
         saved(&["root", "g", "gone"], &[]),
@@ -173,6 +176,9 @@ fn a_state_whose_tasks_changed_is_refused() {
             since: Tick::default(),
             finished: Vec::new(),
             held: Vec::new(),
+            firm: Vec::new(),
+            conditions: Vec::new(),
+            aside: Vec::new(),
         };
         if let Place::States(states) = &mut saved.place {
             states[1].tasks = tasks.iter().map(|t| (*t).to_owned()).collect();

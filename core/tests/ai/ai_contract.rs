@@ -203,6 +203,9 @@ fn a_script_refuses_what_it_can_never_save() {
         since: Tick(since),
         finished: finished.to_vec(),
         held: held.to_vec(),
+        firm: Vec::new(),
+        conditions: Vec::new(),
+        aside: Vec::new(),
     };
     assert!(script.restore(&saved(None, 0, &[], &[])).is_ok());
     assert!(

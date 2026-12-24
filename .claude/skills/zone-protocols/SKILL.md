@@ -14,6 +14,7 @@ Some designs can lose, duplicate or separate entities, or repeat what they do, i
 | `proofs/hit/Hit.tla` | A shot never counts twice, counts unless a crash takes it back or the target is gone, and is not sent for ever | "Crossing a border", "Shots" |
 | `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had only paused since its save | "How the AI talks to a universe" and "When a zone server dies" |
 | `proofs/state-tree/StateTree.tla` | A transition is followed and not undone, a state that runs does not start over, a result counts, a better state wins, the character never idles beside an open state, and it settles | "A transition holds" and "One step makes one change" |
+| `proofs/reaction/Reaction.tla` | A reaction goes to its end, a condition leads once, a state that failed is left aside for a while | "A reaction goes to its end", "A condition leads once" and "A state that fails is left aside" |
 | `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
@@ -48,6 +49,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | Model | Code | Last compared |
 |---|---|---|
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `52f3018` |
+| `reaction` | `lead`, `Tree::next`, `Tree::set_aside` and `Tree::note` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `52f3018` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `52f3018` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 

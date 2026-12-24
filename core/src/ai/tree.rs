@@ -1,5 +1,7 @@
 use super::names::ids;
 use super::score::Utility;
+use crate::TICKS_PER_SECOND;
+
 use super::{Consideration, FactId, FactTable, Facts, NameError, Score, Status, Table, traps};
 
 ids!(
@@ -138,6 +140,7 @@ pub(crate) struct State {
     pub(crate) utility: Utility,
     pub(crate) tasks: Vec<Task>,
     pub(crate) transitions: Vec<Transition>,
+    pub(crate) retry_after: u64,
     pub(crate) kind: Kind,
 }
 
@@ -214,6 +217,7 @@ pub struct StateDef {
     utility: Utility<String>,
     tasks: Vec<String>,
     transitions: Vec<(Trigger<String, String>, String)>,
+    retry_after: u64,
     group: Option<(Pick, Vec<StateDef>)>,
 }
 
@@ -225,6 +229,7 @@ impl StateDef {
             utility: Utility::default(),
             tasks: Vec::new(),
             transitions: Vec::new(),
+            retry_after: TICKS_PER_SECOND,
             group: None,
         }
     }
@@ -262,6 +267,13 @@ impl StateDef {
         self
     }
 
+    /// When the state fails and no [`on_failed`](Self::on_failed) says what to do, scores leave it
+    /// aside for this many ticks, unless nothing else is open. One second by default.
+    pub fn retry_after(mut self, ticks: u64) -> Self {
+        self.retry_after = ticks;
+        self
+    }
+
     pub fn on_done(self, to: impl Into<String>) -> Self {
         self.on(Trigger::Done, to)
     }
@@ -276,9 +288,17 @@ impl StateDef {
         self.on(Trigger::Event(event.into()), to)
     }
 
-    /// While all the conditions hold, leads to `to`, and only an event takes the character out of it.
-    /// The one nearest to the root wins, then the first one written. The others can then only lead
-    /// inside `to`.
+    /// Leads to `to` when all the conditions hold. The one nearest to the root wins, then the first
+    /// one written. While it holds and `to` is active, scores leave `to` alone, and the others can
+    /// only lead inside it.
+    ///
+    /// Conditions that start to hold lead at once. After an event or the end of a state led
+    /// somewhere, those that held already wait until that state finishes.
+    ///
+    /// They lead there once. When `to` finishes, or when the end of a state inside it leads
+    /// elsewhere, they have to stop holding before they count again. So `to` can be the start of a
+    /// sequence. To stay in `to` for as long as they hold, use a task that does not finish, or a
+    /// group without a task.
     ///
     /// `to` must be inside this state, since the conditions only count while this state is active.
     /// To lead from one state to another, write them on the group around both.
@@ -477,6 +497,7 @@ impl<'a> TreeBuilder<'a> {
             utility: Utility::new(def.utility.weight, considerations),
             tasks,
             transitions,
+            retry_after: def.retry_after,
             kind,
         })
     }

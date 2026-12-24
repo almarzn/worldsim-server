@@ -754,7 +754,7 @@ fn a_transition_inside_a_group_keeps_the_transition_to_that_group() {
 }
 
 #[test]
-fn a_condition_keeps_its_target_when_the_task_there_finishes() {
+fn the_end_of_the_state_of_a_condition_leads_where_it_says() {
     let names = names(&["fight", "flee", "calm"]);
     let root = StateDef::group(
         "root",
@@ -775,10 +775,9 @@ fn a_condition_keeps_its_target_when_the_task_there_finishes() {
     assert_eq!(c.step(&tree), "-fight +flee");
     c.result("flee", Status::Done);
     assert_eq!(c.step(&tree), "");
-    // The threat is still there, so the character flees again.
-    assert_eq!(c.step(&tree), "-flee +flee");
-    c.set("z", 0.0);
+    // The threat is still there, but fleeing once was the answer to it.
     assert_eq!(c.step(&tree), "-flee +calm");
+    assert_eq!(c.step(&tree), "");
 }
 
 #[test]

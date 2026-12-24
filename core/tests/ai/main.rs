@@ -12,6 +12,7 @@ mod exhaustive;
 mod memory;
 mod oracle;
 mod random_trees;
+mod reaction;
 mod restore;
 mod scores;
 mod settles;

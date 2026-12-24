@@ -372,7 +372,9 @@ fn a_refused_tree_can_forget_the_state_it_names() {
         // Nothing beats the forgotten state. The other scores, and how each task ends, are drawn
         // until the character turns round without it.
         let forgets = (0..3_000).any(|_| {
-            shape.scores.fill_with(|| 0.1 + 0.8 * random.unit());
+            // Often equal, since a ring through two groups can need both to be the best.
+            let scores = &mut shape.scores;
+            scores.fill_with(|| random.pick(&[0.2, 0.4, 0.6, 0.8]));
             shape.scores[forgotten] = 1.0;
             let root = shape.describe(0).on_event("go", &ring[0]);
             let builder = TreeBuilder::new(&names, root).allow_rings();
