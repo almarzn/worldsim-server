@@ -25,6 +25,8 @@ pub enum Connection {
     #[default]
     Connecting,
     Connected,
+    /// Another connection controls the entity. The client says nothing until [`Client::take_back`].
+    Replaced,
     /// The last answer to a hello. The client keeps trying.
     Refused(Refusal),
 }
@@ -87,6 +89,8 @@ enum Link {
         session: Session,
         next_input: Duration,
     },
+    /// Nothing to say, and nothing to wait for.
+    Replaced,
 }
 
 #[derive(Debug)]
@@ -145,7 +149,7 @@ impl Client {
     }
 
     /// Call often, with a time that never goes back. It reads what came, says hello, sends input 20 times per second,
-    /// and takes another gateway when it has heard nothing at all for 1 s.
+    /// and takes another gateway when it has heard nothing at all for 1 s. A replaced client does none of this.
     pub fn update(&mut self, now: Duration, net: &mut impl Datagrams) {
         let Some(mut gateway) = self.gateway() else {
             return;
@@ -161,7 +165,9 @@ impl Client {
                 self.hear(now, message);
             }
         }
-        if self.heard.is_some_and(|heard| now >= heard + SILENCE) {
+        if !matches!(self.link, Link::Replaced)
+            && self.heard.is_some_and(|heard| now >= heard + SILENCE)
+        {
             self.current = (self.current + 1) % self.gateways.len();
             gateway = self.gateways[self.current];
             self.heard = Some(now);
@@ -169,6 +175,17 @@ impl Client {
         }
         self.speak(now, gateway, net);
         self.expire(now);
+    }
+
+    /// Takes control of a replaced entity again: the next update says hello. It does nothing to a client that was not
+    /// replaced.
+    pub fn take_back(&mut self) {
+        if matches!(self.link, Link::Replaced) {
+            self.link = greeting(&mut self.random, Duration::ZERO);
+            self.view.connection = Connection::Connecting;
+            // The silence counts from the next update.
+            self.heard = None;
+        }
     }
 
     /// Tells the gateway that the player is leaving. It may not arrive; the gateway then forgets the client by itself.
@@ -242,14 +259,21 @@ impl Client {
             {
                 self.greet(now);
             }
+            (Link::Connected { session, .. }, ToClient::Replaced { session: replaced })
+                if replaced == *session =>
+            {
+                self.link = Link::Replaced;
+                self.view.connection = Connection::Replaced;
+            }
             (
-                Link::Greeting { .. } | Link::Connected { .. },
+                Link::Greeting { .. } | Link::Connected { .. } | Link::Replaced,
                 ToClient::Challenge { .. }
                 | ToClient::Welcome { .. }
                 | ToClient::Refused { .. }
                 | ToClient::State { .. }
                 | ToClient::Alive
-                | ToClient::Gone { .. },
+                | ToClient::Gone { .. }
+                | ToClient::Replaced { .. },
             ) => return,
         }
         self.heard = Some(now);
@@ -293,6 +317,7 @@ impl Client {
                     net.send(gateway, &input.encode());
                 }
             }
+            Link::Replaced => {}
         }
     }
 

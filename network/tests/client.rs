@@ -45,6 +45,8 @@ struct Gateway {
     socket: MemorySocket,
     /// The session of each address, with the nonce that asked for it.
     sessions: BTreeMap<SocketAddr, (u64, Session, Option<Sequence>)>,
+    /// The latest session that has sent input. All the clients of a test play the same entity.
+    control: Option<Session>,
     next_session: u64,
     next_state: Duration,
     /// The entities to send at a tick. `None` sends only that the gateway lives.
@@ -58,6 +60,7 @@ impl Gateway {
         Self {
             socket: network.socket(address(port)),
             sessions: BTreeMap::new(),
+            control: None,
             next_session: u64::from(port) << 32,
             next_state: Duration::ZERO,
             world: |_| Some(vec![1, 2]),
@@ -98,6 +101,11 @@ impl Gateway {
                     wish,
                 } => match self.sessions.get_mut(&from) {
                     Some(known) if known.1 == session => {
+                        if self.control.is_some_and(|latest| latest.0 > session.0) {
+                            self.send(from, &ToClient::Replaced { session });
+                            continue;
+                        }
+                        self.control = Some(session);
                         known.2 = known.2.max(Some(sequence));
                         self.inputs.push((sequence, seen, wish));
                     }
@@ -279,6 +287,101 @@ fn a_client_that_leaves_says_goodbye() {
     assert!(run.gateways[0].sessions.is_empty());
 }
 
+/// Two devices of one player. `run.client` is the first one.
+struct TwoDevices {
+    run: Run,
+    other: Client,
+    other_socket: MemorySocket,
+}
+
+const OTHER: u16 = 4;
+
+impl TwoDevices {
+    fn new(seed: u64) -> Self {
+        let run = Run::new(seed, BAD);
+        Self {
+            other: Client::new(OWN, vec![address(A), address(B)], seed + 1000),
+            other_socket: run.network.socket(address(OTHER)),
+            run,
+        }
+    }
+
+    fn run_for(&mut self, duration: Duration) {
+        let end = self.run.now + duration;
+        while self.run.now < end {
+            self.run.step();
+            self.other.update(self.run.now, &mut self.other_socket);
+        }
+    }
+
+    fn connections(&self) -> [Connection; 2] {
+        [&self.run.client, &self.other].map(|client| client.view().connection())
+    }
+}
+
+#[test]
+fn of_two_devices_of_one_entity_one_ends_up_in_control_and_stays() {
+    use Connection::{Connected, Replaced};
+    for seed in 0..50 {
+        let mut two = TwoDevices::new(seed);
+        two.run_for(Duration::from_secs(5));
+        let settled = two.connections();
+        assert!(
+            settled == [Connected, Replaced] || settled == [Replaced, Connected],
+            "seed {seed}: {settled:?}"
+        );
+        let hellos = two.run.gateways[0].hellos;
+        for _ in 0..100 {
+            two.run_for(Duration::from_millis(100));
+            assert_eq!(two.connections(), settled, "seed {seed}");
+        }
+        assert_eq!(two.run.gateways[0].hellos, hellos, "seed {seed}");
+
+        // The one put out takes control back, and only then.
+        if settled[0] == Replaced {
+            two.run.client.take_back();
+        } else {
+            two.other.take_back();
+        }
+        two.run_for(Duration::from_secs(5));
+        let back = [settled[1], settled[0]];
+        assert_eq!(two.connections(), back, "seed {seed}");
+        two.run_for(Duration::from_secs(5));
+        assert_eq!(two.connections(), back, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_replaced_client_does_not_take_another_gateway_however_long_it_hears_nothing() {
+    let mut two = TwoDevices::new(1);
+    two.run_for(Duration::from_secs(5));
+    let settled = two.connections();
+    assert!(settled.contains(&Connection::Replaced), "{settled:?}");
+    let first_is_out = settled[0] == Connection::Replaced;
+    two.run.gateways.remove(0);
+    two.run_for(Duration::from_secs(10));
+    // The one in control takes the other gateway. The one put out stays where it is.
+    assert_eq!(two.connections(), settled);
+    let (out, playing) = if first_is_out {
+        (&two.run.client, &two.other)
+    } else {
+        (&two.other, &two.run.client)
+    };
+    assert_eq!(out.gateway(), Some(address(A)));
+    assert_eq!(playing.gateway(), Some(address(B)));
+}
+
+#[test]
+fn take_back_does_nothing_to_a_client_that_was_not_replaced() {
+    let mut run = Run::new(1, Faults::NONE);
+    run.run_for(Duration::from_secs(1));
+    let hellos = run.gateways[0].hellos;
+    run.client.take_back();
+    run.run_for(Duration::from_secs(1));
+    assert_eq!(run.gateways[0].hellos, hellos);
+    assert_eq!(run.client.view().connection(), Connection::Connected);
+}
+
 /// A gateway played by hand: what the client sends it, and what it answers.
 struct Hand(MemorySocket);
 
@@ -399,6 +502,28 @@ fn a_late_gone_for_an_earlier_session_changes_nothing() {
     run.after(STEP);
     assert_eq!(run.client.view().connection(), Connection::Connected);
     assert_eq!(run.a.hello(), None);
+}
+
+#[test]
+fn a_replaced_for_an_earlier_session_changes_nothing() {
+    let mut run = ByHand::new();
+    run.after(Duration::ZERO);
+    let (nonce, _) = run.a.hello().unwrap_or_else(|| unreachable!("no hello"));
+    run.a.say(&ToClient::Welcome {
+        nonce,
+        session: Session(2),
+    });
+    run.after(STEP);
+    run.a.say(&ToClient::Replaced {
+        session: Session(1),
+    });
+    run.after(STEP);
+    assert_eq!(run.client.view().connection(), Connection::Connected);
+    run.a.say(&ToClient::Replaced {
+        session: Session(2),
+    });
+    run.after(STEP);
+    assert_eq!(run.client.view().connection(), Connection::Replaced);
 }
 
 #[test]
