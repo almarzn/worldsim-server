@@ -13,19 +13,27 @@ It runs the world: characters, vehicles, sight, shots and everything that rememb
 
 ## Set up
 
-1. In a terminal, in this folder, run `claude` and trust the folder.
-2. In Claude Code:
+1. Install [mise](https://mise.jdx.dev), for instance with `npm install -g @jdxcode/mise@2026.12.16`. You also need [rustup](https://rustup.rs), and Java 11 or later for the protocols.
+2. In this folder, install the tools and turn on the pre-commit hook:
+
+   ```bash
+   mise trust && mise install && mise run setup
+   ```
+
+3. Check everything, then the protocols:
+
+   ```bash
+   mise run check
+   mise run proofs
+   ```
+
+4. In a terminal, in this folder, run `claude` and trust the folder.
+5. In Claude Code:
 
    ```
    /plugin marketplace add michael-denyer/pstack-claude
    /plugin install pstack@pstack-claude
    /pstack:setup-pstack
-   ```
-
-3. Check the protocols. This needs Java 11 or later:
-
-   ```bash
-   proofs/check.sh
    ```
 
 ### In the cloud

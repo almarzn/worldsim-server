@@ -100,15 +100,18 @@ A universe contains three things:
 
 ```
 worldsim-server/
+  world-messages/     events, intentions, outcomes
   core/               entities, ticks, AI, traits
   zones/              ZoneLayout trait, single zone, fixed grid
   navigation/  bus/  network/  snapshots/
+  mapping/            loads a universe's game mapping
   zone-server/        program: core + fast rules of one universe
   gateway/            program
   coordinator/        program
-  universes/urban/    fast rules, slow modules, mapping
-  universes/medieval/ tiny, tests the boundary
+  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), mapping
+  universes/medieval/ rules/, tiny, tests the boundary
   simulator/          bots, scenarios, measurements
+  harness/            checks the crate graph against the rules
 ```
 
 ## How the AI talks to a universe
