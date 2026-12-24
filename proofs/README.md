@@ -4,13 +4,13 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about ten seconds. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about a minute and a half. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
 | Model | In plain words | Explored |
 |---|---|---|
-| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered | 3 zones, 3 handovers |
+| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 
 Each variant removes one precaution:
@@ -21,8 +21,20 @@ Each variant removes one precaution:
 | `broken-no-epoch-check` | An old handover is ignored | A repeated message creates a second copy |
 | `broken-no-ack` | The sender keeps its copy until the acknowledgment | No server holds the entity any more |
 | `broken-no-resend` | The handover is sent again | One lost message freezes the entity for good |
+| `broken-no-store` | A new server loads the entities of the dead one | The entity vanishes |
+| `broken-save-later` | A zone saves an entity before it simulates it | The replacement loads what another zone already has |
+| `broken-late-snapshot` | The store refuses a save from a former owner | The entity goes back to a zone that no longer has it |
+| `broken-same-epoch` | Loading an entity gives it a new epoch | A late handover creates a second copy |
+| `broken-no-stop` | A server that is cut off stops by itself | The old and the new server both simulate |
+| `broken-load-only-missing` | A server also loads over an older, frozen copy | One lost answer freezes the entity for good |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
-| `open-dead-zone` | Zone servers never die | The entity vanishes. **This gap is open**, see "To decide" in the architecture |
+
+"Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back.
+
+The handover model takes two things for granted, and the code must provide them:
+
+- The store never forgets a save it accepted. That takes three copies on three machines.
+- A zone is given to one new server at a time, and only once the old one has stopped. That takes the assignment key and the lease described in the architecture.
 
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 

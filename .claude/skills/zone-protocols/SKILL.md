@@ -1,6 +1,6 @@
 ---
 name: zone-protocols
-description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, the zone map switch or the coordinator, in the code or in docs/architecture.md.
+description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, snapshots, crash recovery, leases, the zone map switch or the coordinator, in the code or in docs/architecture.md.
 ---
 
 # Zone protocols
@@ -9,13 +9,13 @@ Two protocols can lose or duplicate an entity in ways a test rarely reaches. Eac
 
 | Model | Promise | Design it follows |
 |---|---|---|
-| `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck | "Crossing a border" in `docs/architecture.md` |
+| `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # both, about ten seconds
+proofs/check.sh            # both, about a minute and a half
 proofs/check.sh handover   # one
 ```
 

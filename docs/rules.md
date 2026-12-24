@@ -1,6 +1,6 @@
 # Rules
 
-These rules are fixed. An agent never works around one, never softens one, and never edits this file. When a rule blocks the work, stop, say which rule and why, and wait for an answer.
+These rules are fixed. They protect the five critical requirements of the [architecture](architecture.md): distributed, modular, fast, highly available, recoverable. An agent never works around one, never softens one, and never edits this file. When a rule blocks the work, stop, say which rule and why, and wait for an answer.
 
 Each rule has a check. While the check does not exist yet, building it is part of the first task that touches the rule.
 
@@ -23,8 +23,8 @@ Each rule has a check. While the check does not exist yet, building it is part o
    Check: no zone field in the `world` messages.
 7. **An entity has one owner at any time.** A handover is acknowledged and carries an epoch number.
    Check: `proofs/check.sh`, and an assertion at every tick of the replay bench.
-8. **The coordinator and any gateway can die at any time without stopping the game.** A gateway holds no game state.
-   Check: the failure scenarios of the replay bench.
+8. **Adding a server adds capacity.** No part is built to run as a single copy that everything depends on.
+   Check: the growth scenario of the load bench, with twice the zone servers.
 
 ## Time and messages
 
@@ -38,19 +38,32 @@ Each rule has a check. While the check does not exist yet, building it is part o
     Check: bots with early, late and missing animations all end in the server's state.
 13. **The game mapping is data loaded at start-up.** No packet goes through it.
     Check: the gateway crate does not depend on the mapping.
+14. **An intention is short.** Its type sets its lifetime, it has an ID, and it gets one outcome: done, failed or expired. Long memory stays in the module.
+    Check: a type without a lifetime is refused. On the replay bench, no intention is still open after its deadline.
+
+## State and failures
+
+15. **Any program can die at any time without stopping the game.** What only it knew is a few seconds old at most. A gateway or a coordinator knows nothing that another one cannot find again.
+    Check: the failure scenarios of both benches, which kill each program in turn.
+16. **A zone saves an entity it receives before it simulates it, and loads one with a new epoch.** The store refuses a save from a former owner. A server that cannot reach the store stops by itself.
+    Check: `proofs/check.sh`, and the crash scenarios of the replay bench.
+17. **What a player earned never goes back.** Money and items change in one database transaction, made by the slow module in charge.
+    Check: a zone killed in the middle of a sale ends with the money and the item on the same side.
+18. **The tick never waits for the snapshot store or the database.**
+    Check: the tick code depends on neither client. With a slow store, tick time stays the same on the load bench.
 
 ## Proof
 
-14. **A protocol between servers is modeled before it is coded.**
+19. **A protocol between servers is modeled before it is coded.**
     Check: its model is in `proofs/`, the design passes and every broken variant fails.
-15. **Never weaken a model, a proof or a test to make it pass.** A failure is a finding. Report it.
+20. **Never weaken a model, a proof or a test to make it pass.** A failure is a finding. Report it.
     Check: review of every PR that touches `proofs/` or a test.
-16. **Same seed, same run, on the replay bench.**
+21. **Same seed, same run, on the replay bench.**
     Check: two runs with the same seed end with the same state hash.
-17. **No performance gain without a measurement** before and after, on the same scenario.
+22. **No performance gain without a measurement** before and after, on the same scenario.
     Check: the load bench report is in the PR.
 
 ## Origin
 
-18. **No code, file or name from an existing game enters this repository.** Behaviors are designed here.
+23. **No code, file or name from an existing game enters this repository.** Behaviors are designed here.
     Check: review of every PR.

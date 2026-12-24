@@ -28,6 +28,16 @@ It runs the world: characters, vehicles, sight, shots and everything that rememb
    proofs/check.sh
    ```
 
+### In the cloud
+
+To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
+
+1. On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), add the marketplace `michael-denyer/pstack-claude` and turn on `pstack`. A cloud session does not add the marketplace that this repository declares, so this step is needed once per account.
+2. Start a new session on this repository.
+3. Optional: run `/pstack:setup-pstack` to choose the models, and pick the project sheet when it asks. Once committed, it reaches every cloud session.
+
+`CLAUDE.md`, the rules and `zone-protocols` come with the clone. Java is already installed there.
+
 ## Playbooks
 
 Playbooks are step lists that the agent follows. Type `/pstack:poteto-mode` and your request, and it picks one. To force one, name it in the request.
@@ -61,8 +71,8 @@ Split the work yourself and run as much as possible in parallel, one worktree pe
 - Run proofs/check.sh in CI.
 - Leave the items under "To decide" open. Bring me what would settle them.
 
-Done when the replay bench loses and duplicates no entity on every failure scenario except the death
-of a zone server, and the load bench reports every measurement in the architecture for 10,000 bots.
+Done when the replay bench loses and duplicates no entity on every failure scenario, and the load
+bench reports every measurement in the architecture for 10,000 bots.
 
 Show me your split before you launch the agents.
 ```

@@ -8,7 +8,24 @@ worldsim-server is a multiplayer simulation server in Rust, for people who make 
 - **The universe** brings weapons, vehicles, police and economy. A medieval one could take its place.
 - **Zones** split the world between servers. Work starts with a single zone, and a dedicated task finds the best way to split it. A coordinator adjusts the zones, and the game keeps running if it dies.
 - **Gateways** keep players connected while zones change around them.
+- **Losing a server** costs a few seconds. Another one loads its entities from the store and carries on.
 - **Tests come first:** 10,000 bots on a real map, with measurements that block any regression.
+
+## Critical requirements
+
+Everything below serves these five. When two designs compete, the one that serves them better wins.
+
+| Requirement | What it means | How it is measured |
+| --- | --- | --- |
+| **Distributed** | The load spreads over as many servers as it needs. Adding a server adds capacity | Twice the zone servers carry at least 1.7 times the players, for the same tick time |
+| **Modular** | Any game, new gameplay modules and new ways to interact plug in without changing the core | The medieval universe and a new slow module are added without touching the core |
+| **Fast** | 10,000 players in one world | 99% of ticks under 35 ms, with 10,000 bots |
+| **Highly available** | Losing a machine never stops the game | Each program is killed in turn, then a whole machine. Its zones are back within 10 s |
+| **Recoverable** | A failure costs a few seconds at most, never a player's progress | The world goes back by less than 5 s. Money and items never go back |
+
+The numbers are starting limits, to correct once the benches run.
+
+**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every second.
 
 ## Overview
 
@@ -20,7 +37,9 @@ flowchart TB
     economy[Economy] ~~~ gangs[Gang war] ~~~ police[Police] ~~~ nemesis[Nemesis]
   end
   bus[NATS bus]
-  coordinator[Coordinator]
+  coordinator[Coordinator, plus one waiting]
+  store[(Snapshot store)]
+  database[(PostgreSQL)]
   subgraph zone[Zone server, one per zone, 20 ticks per second]
     core[Core: entities, AI, paths, collisions]
     fast[Universe: fast rules]
@@ -35,6 +54,8 @@ flowchart TB
   bus -- intentions --> zone
   coordinator <-- load, zone map --> bus
   neighbor <-- ghosts, handovers --> bus
+  zone <-- snapshots --> store
+  universe_slow <-- money, items, grudges --> database
   zone -- entity states --> gateways
   gateways -- moves, shots --> zone
   neighbor -- entity states --> gateways
@@ -56,7 +77,8 @@ Each part of the core is behind an interface and can be replaced alone.
 | AI | Picks an action, then carries it out | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
-| Persistence | Keeps money, reputation, grudges | JetStream, then a database |
+| Snapshot store | Brings entities back when a server dies | In memory for tests, the key-value store of NATS for real |
+| Database | Keeps money, items, accounts, grudges | PostgreSQL, used by slow modules only |
 
 ## Core and universes
 
@@ -80,7 +102,7 @@ A universe contains three things:
 worldsim-server/
   core/               entities, ticks, AI, traits
   zones/              ZoneLayout trait, single zone, fixed grid
-  navigation/  bus/  network/  persistence/
+  navigation/  bus/  network/  snapshots/
   zone-server/        program: core + fast rules of one universe
   gateway/            program
   coordinator/        program
@@ -159,7 +181,7 @@ Waiting for a “committed” message is not enough. If it reaches one zone late
 
 Entities then change server in small batches, not all at once. A zone that cannot reach the store pauses until it can, which is why it reads the verdict a little early.
 
-**If the coordinator dies**, zones keep the current map and the game goes on. A restarted coordinator reads the last verdict from the store.
+**If the coordinator dies**, zones keep the current map and the game goes on. A second coordinator is always waiting. It takes the lead when the first one stops renewing its lease, and reads the last verdict from the store.
 
 ## Crossing a border
 
@@ -167,10 +189,10 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 1. **Far from the border:** zone A simulates the entity, zone B does not know it.
 2. **In the shared band:** A simulates it and sends its state to B 20 times per second. B holds a ghost that can be seen and shot at.
-3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B simulates it as soon as it arrives.
+3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
-**A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the highest one wins.
+**A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
 **Shots** are resolved in the shooter’s zone, against the real target or its ghost. The result (“hit, 40 points”) goes to the zone that owns the target. Only that zone removes health and declares a death. Each shot has an identifier, so it never counts twice.
 
@@ -185,6 +207,57 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 Planes are the worst case. A separate air layer with very large zones would spare them a server change every four seconds.
 
+## When a zone server dies
+
+Each zone server saves its entities once per second. When it dies, another server loads them and carries on, a second or two behind.
+
+1. The dead server stops renewing its lease, a key that expires after 5 s.
+2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
+3. The new server loads every entity that the store gives to its zone, each with a new epoch.
+4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
+
+**One record per entity, not per zone.** The record holds the state, the zone that owns it and the epoch. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
+
+These precautions keep an entity from being lost or simulated twice. The model in `proofs/handover` breaks as soon as one is removed.
+
+| Precaution | Without it |
+| --- | --- |
+| A zone saves an entity it receives **before** it simulates it | The old zone dies, its replacement loads the entity again, and two servers simulate it |
+| The store refuses a save from a former owner | A late save gives the entity back to a zone that no longer has it |
+| Loading an entity gives it a new epoch | A handover sent by the dead server arrives late and creates a second copy |
+| A server that cannot reach the store stops by itself after 3 s, before its lease ends | The old server was only cut off, and it simulates the same entities as the new one |
+| A server also loads an entity when it holds an older, frozen copy | The answer to a save gets lost, and the entity stays frozen for good |
+
+The fourth one needs clocks that run at the same speed, not clocks that show the same time.
+
+```rust
+pub trait SnapshotStore {
+    /// Refused if the store holds a higher epoch, or another owner for this one.
+    fn save(&self, entity: EntityId, snapshot: &Snapshot) -> Result<(), Refused>;
+    fn owned_by(&self, zone: ZoneId) -> Vec<(EntityId, Snapshot)>;
+}
+```
+
+- **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
+- **One store or several:** both work, but several are split by entity ID, never by zone. Two zones must compare the same record during a handover.
+- **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
+- **The cost:** 50,000 entities of 200 bytes make 50,000 writes and 10 MB per second. The load bench must confirm that the store keeps up. If it does not, untouched passers-by can be saved less often than players.
+
+If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
+
+## What is kept where
+
+| Data | Where | After a crash |
+| --- | --- | --- |
+| Position, health, current action | Memory of the zone server, and the snapshot store | A few seconds back |
+| Events and intentions | JetStream | Nothing lost |
+| Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
+| Zone map, leases, verdicts | Key-value store of NATS | Nothing lost |
+
+- Each slow module owns its data. No other program reads its tables.
+- A sale is one transaction: the money and the item change hands together.
+- NATS runs as three servers, PostgreSQL with a second one ready to take over.
+
 ## Bus
 
 One bus, three branches of subjects. The message type always comes second, so a module can listen to a whole type at once.
@@ -193,6 +266,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | --- | --- | --- |
 | `world.murder.gang-7` | A gameplay fact, with its position | JetStream: kept and replayable |
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
+| `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
 | `edge.handover.12.13` | An entity changing zone | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
@@ -202,6 +276,17 @@ One bus, three branches of subjects. The message type always comes second, so a 
 - `world.murder.*` returns every murder, `world.*.gang-7` the whole story of one gang.
 - Messages use Protobuf, through the Rust library `prost`.
 - A module that restarts picks up where it stopped, and tolerates receiving the same message twice.
+
+### Intentions
+
+An intention is always short. It says what a module wants now, such as “ambush player 42”, and expires on its own.
+
+- **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
+- **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge.
+- **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
+- **Silence means expired.** If the zone died, no outcome comes. Once the deadline has passed, the module counts the intention as expired. If two outcomes come, the first one counts.
+
+If a module dies, the world goes on. Nobody decides on revenge until it is back.
 
 ## Gateways
 
@@ -309,13 +394,17 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 - Quiet city, then rush hour.
 - Concert: 2,000 bots converge on one square.
 - Convoy: 200 motorbikes together on the A9.
-- Loss of a zone, then the coordinator, then a gateway, then NATS.
+- Loss of a zone server, then the coordinator, a gateway, a slow module and NATS, then a whole machine.
+- Growth: the same players with twice the zone servers.
 
 **The measurements**, exposed to Prometheus and shown in Grafana:
 
 | Measurement | Starting limit |
 | --- | --- |
-| Entities lost or duplicated | 0, no tolerance |
+| Entities lost or duplicated, crashes included | 0, no tolerance |
+| How far the world goes back after a crash | Under 5 s |
+| Zone back after losing its server | Under 10 s |
+| Players carried by twice the zone servers | At least 1.7 times as many |
 | Tick time, 99% of ticks | Under 35 ms, out of 50 available |
 | Zone crossings per bot per minute | Tracked per profile |
 | Bounces: back in its old zone within 5 s | Under 1% of crossings |
@@ -342,7 +431,7 @@ Two protocols are already checked:
 
 | Protocol | What holds | Checked for |
 | --- | --- | --- |
-| Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered | 3 zones, 3 handovers |
+| Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
@@ -353,7 +442,7 @@ They live in [rules.md](rules.md).
 
 ## To decide
 
-- [ ] **Death of a zone server.** Its entities vanish with it today, and the model confirms it. Options: a snapshot every second, or a neighbor that keeps a full copy. A new epoch must keep the old server out if it was only cut off.
+- [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Planes.** A separate air layer, or the same zones as the ground? To settle with the load bench figures.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert.
 - [ ] **Name of the universe.** “Modern urban” is provisional.
