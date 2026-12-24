@@ -4,6 +4,7 @@
 //! [`OpenIntentions`] to end up with one outcome for each intention.
 
 mod bus;
+mod filter;
 mod message;
 mod name;
 mod open_intentions;
@@ -11,6 +12,7 @@ mod quantity;
 pub mod schema;
 
 pub use bus::{CaughtUp, Delivery, MAX_MESSAGE, Ticket, TooLarge, WorldBus, WorldNews};
+pub use filter::Filter;
 pub use message::{
     CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType, Invalid,
     Outcome, WorldMessage,

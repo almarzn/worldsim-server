@@ -8,6 +8,7 @@ use crate::{CaughtUp, Ending, IntentionId, MARGIN, Outcome, Timestamp};
 /// prevents:
 ///
 /// - Record an intention **before** publishing it. Otherwise a restart forgets it.
+/// - After a restart, publish the open ones again, with the same IDs. Otherwise one that never reached the bus expires.
 /// - Act on an outcome and close the intention in **one transaction**. Otherwise a restart acts twice.
 /// - Acknowledge the outcome **after** that transaction. Otherwise a restart loses it.
 #[derive(Clone, Debug, Default)]

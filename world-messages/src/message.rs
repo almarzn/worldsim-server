@@ -13,8 +13,8 @@ mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.world.v1.rs"));
 }
 
-const INTENT: &str = "intent";
-const OUTCOME: &str = "outcome";
+pub(crate) const INTENT: &str = "intent";
+pub(crate) const OUTCOME: &str = "outcome";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventId(pub u128);
