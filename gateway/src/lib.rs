@@ -11,7 +11,7 @@ mod nearby;
 mod round;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
     time::Duration,
 };
@@ -42,6 +42,18 @@ const BETWEEN_ROUNDS: Duration = Duration::from_millis(40);
 const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How many datagrams of each side one [`Gateway::step`] reads before it goes on, so that a flood cannot hold it.
 const PER_STEP: usize = 4096;
+/// A round can take longer than a socket can hold what arrives. So it stops this often, in players, to empty both.
+const READ_EVERY: usize = 16;
+/// How many datagrams of each side it takes each time.
+const PER_READ: usize = 256;
+/// The most that waits for the end of a round. What comes beyond is lost, as in a full socket.
+const MOST_WAITING: usize = 4 * PER_STEP;
+
+/// A datagram read in the middle of a round.
+enum Waiting {
+    Zone(Vec<u8>),
+    Player(SocketAddr, Vec<u8>),
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -117,6 +129,7 @@ pub struct Gateway<R> {
     round_at: Duration,
     rounds: u64,
     listened_at: Option<Duration>,
+    waiting: VecDeque<Waiting>,
 }
 
 impl<R: FnMut() -> u64> Gateway<R> {
@@ -135,6 +148,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
             round_at: Duration::ZERO,
             rounds: 0,
             listened_at: None,
+            waiting: VecDeque::new(),
         }
     }
 
@@ -150,6 +164,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
 
     /// Reads what came on both sides, then [`update`](Self::update). Call it every few milliseconds.
     pub fn step(&mut self, now: Duration, players: &mut impl Datagrams, zone: &mut impl Datagrams) {
+        self.handle_waiting(now, players, zone);
         for _ in 0..PER_STEP {
             let Some((from, bytes)) = zone.receive() else {
                 break;
@@ -165,6 +180,20 @@ impl<R: FnMut() -> u64> Gateway<R> {
             self.from_player(now, from, &bytes, players, zone);
         }
         self.update(now, players, zone);
+    }
+
+    fn handle_waiting(
+        &mut self,
+        now: Duration,
+        players: &mut impl Datagrams,
+        zone: &mut impl Datagrams,
+    ) {
+        while let Some(waiting) = self.waiting.pop_front() {
+            match waiting {
+                Waiting::Zone(bytes) => self.from_zone(now, &bytes),
+                Waiting::Player(from, bytes) => self.from_player(now, from, &bytes, players, zone),
+            }
+        }
     }
 
     /// One datagram from the zone server.
@@ -365,6 +394,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
         players: &mut impl Datagrams,
         zone: &mut impl Datagrams,
     ) {
+        self.handle_waiting(now, players, zone);
         if self
             .listened_at
             .is_none_or(|at| now.saturating_sub(at) >= LISTEN_EVERY)
@@ -388,7 +418,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
         {
             self.news_since = None;
             self.round_at = now;
-            self.round(now, players);
+            self.round(now, players, zone);
         }
 
         for player in self.players.values_mut() {
@@ -403,7 +433,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
         }
     }
 
-    fn round(&mut self, now: Duration, players: &mut impl Datagrams) {
+    fn round(&mut self, now: Duration, players: &mut impl Datagrams, zone: &mut impl Datagrams) {
         let round = self.heard.round();
         let playing: BTreeSet<Session> = self.playing.values().copied().collect();
         if playing.is_empty() {
@@ -419,7 +449,11 @@ impl<R: FnMut() -> u64> Gateway<R> {
             .copied()
             .unwrap_or(Session(0));
         let mut found = Vec::new();
-        for session in playing.range(start..).chain(playing.range(..start)) {
+        let order = playing.range(start..).chain(playing.range(..start));
+        for (served, session) in order.enumerate() {
+            if served % READ_EVERY == READ_EVERY - 1 {
+                read_ahead(&mut self.waiting, self.config.zone, players, zone);
+            }
             let Some(player) = self.players.get_mut(session) else {
                 continue;
             };
@@ -435,6 +469,31 @@ impl<R: FnMut() -> u64> Gateway<R> {
             for datagram in datagrams {
                 player.send(now, &datagram, players);
             }
+        }
+    }
+}
+
+/// Empties the sockets without acting on anything yet: the round goes on with what it started with.
+fn read_ahead(
+    waiting: &mut VecDeque<Waiting>,
+    zone_address: SocketAddr,
+    players: &mut impl Datagrams,
+    zone: &mut impl Datagrams,
+) {
+    for _ in 0..PER_READ {
+        let Some((from, bytes)) = zone.receive() else {
+            break;
+        };
+        if from == zone_address && waiting.len() < MOST_WAITING {
+            waiting.push_back(Waiting::Zone(bytes));
+        }
+    }
+    for _ in 0..PER_READ {
+        let Some((from, bytes)) = players.receive() else {
+            break;
+        };
+        if waiting.len() < MOST_WAITING {
+            waiting.push_back(Waiting::Player(from, bytes));
         }
     }
 }

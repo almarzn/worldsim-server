@@ -29,11 +29,20 @@ struct Wire {
     arriving: VecDeque<(SocketAddr, Vec<u8>)>,
     /// Given again and again, as a flood would.
     flood: Option<(SocketAddr, Vec<u8>)>,
+    /// What arrives while the gateway sends, one datagram for each that it sends.
+    coming: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// How many datagrams the socket holds. What comes when it is full is lost.
+    holds: Option<usize>,
 }
 
 impl Datagrams for Wire {
     fn send(&mut self, to: SocketAddr, payload: &[u8]) {
         self.sent.push((to, payload.to_vec()));
+        if let Some(next) = self.coming.pop_front()
+            && self.holds.is_none_or(|holds| self.arriving.len() < holds)
+        {
+            self.arriving.push_back(next);
+        }
     }
 
     fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
@@ -691,6 +700,31 @@ fn a_flood_of_hellos_does_not_stop_the_states() {
     }
     assert!(got);
     assert_eq!(run.gateway.players(), 1);
+}
+
+/// A round for many players takes longer than a socket can hold what keeps coming in.
+#[test]
+fn what_arrives_while_a_round_is_sent_is_not_lost() {
+    let mut run = run_with(200);
+    for n in 1..=200 {
+        run.join(n, u64::from(n));
+    }
+    run.inputs();
+    for n in 1..=200 {
+        let input = FromClient::Input {
+            session: run.sessions[&n],
+            sequence: Sequence(2),
+            seen: Tick(1),
+            wish: Wish::STAY,
+        };
+        run.players.coming.push_back((address(n), input.encode()));
+    }
+    run.players.holds = Some(50);
+    run.states(100, crowd(200, 14));
+    run.now += 50 * MS;
+    run.gateway.step(run.now, &mut run.players, &mut run.zone);
+    run.gateway.step(run.now, &mut run.players, &mut run.zone);
+    assert_eq!(run.inputs().len(), 200);
 }
 
 #[test]
