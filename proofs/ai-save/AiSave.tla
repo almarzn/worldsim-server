@@ -7,6 +7,12 @@
 (* A twin lives through the same inputs without ever leaving its server.    *)
 (* The character must always be where its twin is, and what a task does     *)
 (* when it starts or ends must have happened exactly once.                  *)
+(* A move takes time. The character is frozen meanwhile and sees nothing,   *)
+(* so its twin pauses for as long.                                          *)
+(*                                                                         *)
+(* The next server can run another version of the AI, where the active      *)
+(* state has other tasks. The character then starts again from the top, and *)
+(* so does its twin.                                                        *)
 (*                                                                         *)
 (* Design: docs/architecture.md, "How the AI talks to a universe" and       *)
 (* "When a zone server dies". The switches are all TRUE in the design.      *)
@@ -14,26 +20,36 @@
 (* Taken for granted, because proofs/handover shows it: one server at a     *)
 (* time simulates the character, and the store refuses a former owner.      *)
 (*                                                                         *)
-(* A crash takes the character and what it did to the world back to the     *)
-(* same save, so "once" is about the life that the store kept. What left    *)
-(* the zone before the crash, such as an event on the bus, is not modeled.  *)
+(* A crash takes the character and what its tasks did to it back to the     *)
+(* same save, so "once" is about the life that the store kept. Another      *)
+(* entity that a task touched, such as the target of a shot, has a record   *)
+(* of its own, saved at another tick. After a crash, what it received can   *)
+(* count twice or be lost: that is accepted, and accepted-other-entity.cfg  *)
+(* shows it.                                                                *)
 EXTENDS Naturals
 
 CONSTANTS
     MaxTicks, MaxSaves, MaxMoves, MaxCrashes,
+    MaxOtherSaves,   \* saves of another entity. They only matter after a crash
+    MaxChanges,      \* how many times the next server runs another version of the AI
     ResumeTasks,     \* a new server resumes the active task instead of starting it again
     SaveTogether,    \* a save holds the AI and the world of the same tick
     SaveResult,      \* a save holds the result that the AI has not acted on yet
     SaveHold,        \* a save says whether a transition chose the active state
     SaveMemory,      \* a save holds the short memory
+    CheckTasks,      \* a server compares the tasks of the active states with the save
+    ForgetTasks,     \* a character that starts again from the top drops its old tasks first
     RefuseOlder,     \* the store refuses a save older than the one it holds
     HoldTransitions  \* scores leave a state alone when a transition chose it
 
 VARIABLES
     clock,           \* the tick, which never goes back
     ai,              \* where the character is in its AI, and what it remembers
-    lastAi,          \* the same, one tick earlier
+    lastAi,          \* the same, one tick earlier. Only followed when a save can use it
     world,           \* world.starts[n], world.ends[n]: how often the n-th task started and ended
+    other,           \* other.now[n]: how often another entity received the start of the n-th
+                     \* task. other.saved: the same, in the record of that entity
+    moving,          \* the character is frozen, on its way to another server
     entered,         \* this server has told the universe about the active task
     twin,            \* [ai, world] of the twin
     epoch,           \* grows each time another server takes over
@@ -41,15 +57,15 @@ VARIABLES
     net,             \* saves in flight. They stay, so they can arrive late or twice
     newest,          \* the latest tick of a save that the store has accepted
     undone,          \* scores took the character out of a state that a transition had chosen
-    saves, moves, crashes
+    saves, moves, crashes, changes, otherSaves
 
-vars == <<clock, ai, lastAi, world, entered, twin, epoch, store, net, newest, undone,
-          saves, moves, crashes>>
+vars == <<clock, ai, lastAi, world, other, moving, entered, twin, epoch, store, net, newest,
+          undone, saves, moves, crashes, changes, otherSaves>>
 
-States == {"a", "b"}
-Tasks  == 1..(MaxTicks + 1)      \* at most one change per tick
+States == {"a", "b"}             \* "top": it starts again, and has not chosen yet
+Tasks  == 1..(MaxTicks + MaxChanges + 1)      \* at most one change per tick
 Counts == [Tasks -> 0..3]
-Ais    == [at : States, n : Tasks, done : BOOLEAN, held : BOOLEAN, knows : 0..MaxTicks]
+Ais    == [at : States \cup {"top"}, n : Tasks, done : BOOLEAN, held : BOOLEAN, knows : 0..MaxTicks]
 Worlds == [starts : Counts, ends : Counts]
 Twins  == [ai : Ais, world : Worlds]
 Saves  == [epoch : 0..(MaxMoves + MaxCrashes), tick : 0..MaxTicks,
@@ -58,7 +74,8 @@ Saves  == [epoch : 0..(MaxMoves + MaxCrashes), tick : 0..MaxTicks,
 TypeOK ==
     /\ clock \in 0..MaxTicks
     /\ ai \in Ais /\ lastAi \in Ais /\ world \in Worlds
-    /\ entered \in BOOLEAN /\ undone \in BOOLEAN
+    /\ other \in [now : Counts, saved : Counts]
+    /\ moving \in BOOLEAN /\ entered \in BOOLEAN /\ undone \in BOOLEAN
     /\ twin \in Twins
     /\ epoch \in 0..(MaxMoves + MaxCrashes)
     /\ store \in Saves
@@ -86,19 +103,21 @@ Record(tick) ==
 Init ==
     /\ clock = 0
     /\ ai = FirstAi /\ lastAi = FirstAi /\ world = FirstWorld
-    /\ entered = TRUE /\ undone = FALSE
+    /\ other = [now |-> FirstWorld.starts, saved |-> FirstWorld.starts]
+    /\ moving = FALSE /\ entered = TRUE /\ undone = FALSE
     /\ twin = [ai |-> FirstAi, world |-> FirstWorld]
     /\ epoch = 0
     /\ store = [epoch |-> 0, tick |-> 0, ai |-> FirstAi, world |-> FirstWorld, twin |-> twin]
     /\ net = {} /\ newest = 0
-    /\ saves = 0 /\ moves = 0 /\ crashes = 0
+    /\ saves = 0 /\ moves = 0 /\ crashes = 0 /\ changes = 0
+    /\ otherSaves = 0
 
 -----------------------------------------------------------------------------
 \* One tick of the AI
 
 \* `best` is the state with the best score, `done` what the task answers, and
 \* `sees` whether the character learns something.
-Changes(x, best) == x.done \/ (best # x.at /\ ~(x.held /\ HoldTransitions))
+Changes(x, best) == x.at = "top" \/ x.done \/ (best # x.at /\ ~(x.held /\ HoldTransitions))
 
 NextAi(x, best, done, sees) ==
     LET byTransition == x.done /\ x.at = "a" IN
@@ -108,70 +127,114 @@ NextAi(x, best, done, sees) ==
      held  |-> IF Changes(x, best) THEN byTransition ELSE x.held,
      knows |-> IF sees THEN clock + 1 ELSE x.knows]
 
-NextWorld(w, x, best) ==
+\* What an old task left behind ends when the universe is told to forget it.
+NextWorld(w, x, best, forgets) ==
     IF Changes(x, best)
-    THEN [starts |-> Add(w.starts, x.n + 1), ends |-> Add(w.ends, x.n)]
+    THEN [starts |-> Add(w.starts, x.n + 1),
+          ends   |-> IF x.at = "top" /\ ~forgets THEN w.ends ELSE Add(w.ends, x.n)]
     ELSE w
 
 Tick(best, done, sees) ==
-    /\ clock < MaxTicks
-    /\ ai.n <= MaxTicks /\ twin.ai.n <= MaxTicks
+    /\ clock < MaxTicks /\ ~moving
+    /\ ai.n + 1 \in Tasks /\ twin.ai.n + 1 \in Tasks
     /\ clock' = clock + 1
-    /\ lastAi' = ai
+    /\ lastAi' = IF SaveTogether THEN FirstAi ELSE ai
     /\ ai' = NextAi(ai, best, done, sees)
-    /\ LET w == IF entered \/ ResumeTasks THEN world
+    /\ LET w == IF entered \/ ResumeTasks \/ ai.at = "top" THEN world
                 ELSE [world EXCEPT !.starts = Add(@, ai.n)]
-       IN world' = NextWorld(w, ai, best)
+       IN world' = NextWorld(w, ai, best, ForgetTasks)
+    /\ other' = [other EXCEPT !.now = [n \in Tasks |->
+                    @[n] + world'.starts[n] - world.starts[n]]]
     /\ entered' = TRUE
     /\ twin' = [ai    |-> NextAi(twin.ai, best, done, sees),
-                world |-> NextWorld(twin.world, twin.ai, best)]
+                world |-> NextWorld(twin.world, twin.ai, best, TRUE)]
     /\ undone' = (undone \/ (ai.held /\ ~ai.done /\ Changes(ai, best)))
-    /\ UNCHANGED <<epoch, store, net, newest, saves, moves, crashes>>
+    /\ UNCHANGED <<moving, epoch, store, net, newest, saves, moves, crashes, changes, otherSaves>>
+
+Restart(x) == [x EXCEPT !.at = "top", !.done = FALSE, !.held = FALSE]
 
 -----------------------------------------------------------------------------
 \* Saves, handovers and crashes, always between two ticks
 
 Save ==
-    /\ saves < MaxSaves
+    /\ saves < MaxSaves /\ ~moving
     /\ net' = net \cup {Record(clock)}
     /\ saves' = saves + 1
-    /\ UNCHANGED <<clock, ai, lastAi, world, entered, twin, epoch, store, newest, undone,
-                   moves, crashes>>
+    /\ UNCHANGED <<clock, ai, lastAi, world, other, moving, entered, twin, epoch, store, newest,
+                   undone, moves, crashes, changes, otherSaves>>
+
+\* The other entity is saved at a tick of its own.
+SaveOther ==
+    /\ otherSaves < MaxOtherSaves
+    /\ other' = [other EXCEPT !.saved = other.now]
+    /\ otherSaves' = otherSaves + 1
+    /\ UNCHANGED <<clock, ai, lastAi, world, moving, entered, twin, epoch, store, net, newest,
+                   undone, saves, moves, crashes, changes>>
 
 StoreSave(m) ==
     /\ m.epoch = store.epoch
     /\ m.tick >= store.tick \/ ~RefuseOlder
     /\ store' = m
     /\ newest' = IF m.tick > newest THEN m.tick ELSE newest
-    /\ UNCHANGED <<clock, ai, lastAi, world, entered, twin, epoch, net, undone,
-                   saves, moves, crashes>>
+    /\ UNCHANGED <<clock, ai, lastAi, world, other, moving, entered, twin, epoch, net, undone,
+                   saves, moves, crashes, changes, otherSaves>>
+
+\* What a server makes of a saved AI. When the tasks of its active states changed, it starts
+\* again from the top. A server that does not compare them takes another task for the one
+\* that was running.
+Load(saved, changed) ==
+    IF ~changed THEN saved
+    ELSE IF CheckTasks THEN Restart(saved)
+    ELSE [saved EXCEPT !.n = @ + 1]
+
+\* The character is frozen when it leaves, and until the next server has it.
+Leave ==
+    /\ moves < MaxMoves /\ ~moving
+    /\ moving' = TRUE
+    /\ moves' = moves + 1
+    /\ UNCHANGED <<clock, ai, lastAi, world, other, entered, twin, epoch, store, net, newest,
+                   undone, saves, crashes, changes, otherSaves>>
+
+\* What happens around it meanwhile is lost on it, and on its twin.
+MissTick ==
+    /\ moving /\ clock < MaxTicks
+    /\ clock' = clock + 1
+    /\ UNCHANGED <<ai, lastAi, world, other, moving, entered, twin, epoch, store, net, newest,
+                   undone, saves, moves, crashes, changes, otherSaves>>
 
 \* The new server saves what it receives, then goes on from there.
-Move ==
-    /\ moves < MaxMoves
-    /\ LET r == [Record(clock) EXCEPT !.epoch = epoch + 1] IN
+Arrive(changed) ==
+    /\ moving
+    /\ changed => changes < MaxChanges /\ ai.n + 1 \in Tasks
+    /\ LET r == [Record(clock) EXCEPT !.epoch = epoch + 1, !.ai = Load(@, changed),
+                                      !.twin.ai = IF changed THEN Restart(@) ELSE @] IN
         /\ store' = r
-        /\ ai' = r.ai /\ lastAi' = r.ai /\ world' = r.world
+        /\ ai' = r.ai /\ lastAi' = r.ai /\ world' = r.world /\ twin' = r.twin
     /\ newest' = clock
     /\ epoch' = epoch + 1
-    /\ entered' = FALSE
-    /\ moves' = moves + 1
-    /\ UNCHANGED <<clock, twin, net, undone, saves, crashes>>
+    /\ entered' = FALSE /\ moving' = FALSE
+    /\ changes' = IF changed THEN changes + 1 ELSE changes
+    /\ UNCHANGED <<clock, other, net, undone, saves, moves, crashes, otherSaves>>
 
-\* The server dies, and another one loads the record.
-Crash ==
+\* The server dies, and another one loads the records, each from its own tick.
+Crash(changed) ==
     /\ crashes < MaxCrashes
-    /\ store' = [store EXCEPT !.epoch = epoch + 1]
-    /\ ai' = store.ai /\ lastAi' = store.ai /\ world' = store.world
-    /\ twin' = store.twin
+    /\ changed => changes < MaxChanges /\ store.ai.n + 1 \in Tasks
+    /\ LET r == [store EXCEPT !.epoch = epoch + 1, !.ai = Load(@, changed),
+                              !.twin.ai = IF changed THEN Restart(@) ELSE @] IN
+        /\ store' = r
+        /\ ai' = r.ai /\ lastAi' = r.ai /\ world' = r.world /\ twin' = r.twin
+    /\ other' = [other EXCEPT !.now = other.saved]
     /\ epoch' = epoch + 1
-    /\ entered' = FALSE
+    /\ entered' = FALSE /\ moving' = FALSE
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<clock, net, newest, undone, saves, moves>>
+    /\ changes' = IF changed THEN changes + 1 ELSE changes
+    /\ UNCHANGED <<clock, net, newest, undone, saves, moves, otherSaves>>
 
 Next ==
     \/ \E best \in States, done, sees \in BOOLEAN : Tick(best, done, sees)
-    \/ Save \/ Move \/ Crash
+    \/ Save \/ SaveOther \/ Leave \/ MissTick
+    \/ \E changed \in BOOLEAN : Arrive(changed) \/ Crash(changed)
     \/ \E m \in net : StoreSave(m)
 
 Spec == Init /\ [][Next]_vars
@@ -185,9 +248,15 @@ NeverSkipped == \A n \in Tasks :
     /\ n <= ai.n => world.starts[n] >= 1
     /\ n < ai.n => world.ends[n] >= 1
 
-\* Same life: the character is where it would be without any move or crash
-\* since its save, with the same results, choices and memory.
+\* Same life: the character is where its twin is, who never moved nor crashed
+\* since the save, with the same results, choices and memory.
 SameLife == ai = twin.ai
+
+\* Another entity receives each start exactly once.
+OthersOnce == other.now = world.starts
+
+\* What the design promises about it: that holds until a server dies.
+OthersOnceUntilCrash == crashes = 0 => OthersOnce
 
 \* The store never goes back to an older save.
 KeepsNewest == store.tick = newest
