@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::common::{Random, scored_by};
+use crate::common::{Random, inside};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Ai, Condition, EventId, FactId, Facts, Input, Pick, Run, Score, StateDef, Status, TaskId,
-    Tasks, TreeBuilder, Vocabulary,
+    Ai, Condition, Consideration, Curve, EventId, FactId, Facts, Input, Pick, Run, Score, StateDef,
+    Status, TaskId, Tasks, TreeBuilder, Utility, Vocabulary,
 };
 
 const TREES: u64 = 5_000;
@@ -29,12 +29,13 @@ struct Node {
     takes_first: bool,
     bonus: f32,
     limits: Vec<Limit>,
+    weight: f32,
     scored_by: Option<usize>,
     tasks: usize,
-    on_done: Option<usize>,
-    on_failed: Option<usize>,
+    on_done: Vec<usize>,
+    on_failed: Vec<usize>,
     on_event: Vec<(usize, usize)>,
-    on_when: Vec<(Limit, usize)>,
+    on_when: Vec<(Vec<Limit>, usize)>,
 }
 
 /// The states of a character: the active ones from the root down, those that a transition
@@ -60,6 +61,10 @@ struct Rules<'a> {
 }
 
 impl Rules<'_> {
+    fn all_hold(&self, limits: &[Limit]) -> bool {
+        limits.iter().all(|limit| self.holds(limit))
+    }
+
     fn holds(&self, limit: &Limit) -> bool {
         let value = self.facts[limit.fact];
         if limit.at_least {
@@ -70,13 +75,14 @@ impl Rules<'_> {
     }
 
     fn score(&self, state: usize) -> f32 {
-        self.nodes[state].scored_by.map_or(1.0, |f| self.facts[f])
+        let node = &self.nodes[state];
+        node.weight * node.scored_by.map_or(1.0, |f| self.facts[f])
     }
 
     fn open(&self, state: usize) -> bool {
         let node = &self.nodes[state];
         let compared = node.parent.is_some_and(|p| !self.nodes[p].takes_first);
-        node.limits.iter().all(|limit| self.holds(limit))
+        self.all_hold(&node.limits)
             && (!compared || self.score(state) > 0.0)
             && (node.children.is_empty() || node.children.iter().any(|&child| self.open(child)))
     }
@@ -173,8 +179,8 @@ impl Rules<'_> {
 
         let mut named = Vec::new();
         for &state in &active {
-            for (limit, target) in &self.nodes[state].on_when {
-                if !self.holds(limit) || !self.reachable(*target) {
+            for (limits, target) in &self.nodes[state].on_when {
+                if !self.all_hold(limits) || !self.reachable(*target) {
                     continue;
                 }
                 let way = self.way(*target);
@@ -191,10 +197,11 @@ impl Rules<'_> {
             if let Some(&done) = now.finished.get(&state) {
                 let around = path[..=depth].iter().rev();
                 let next = around
-                    .filter_map(|&s| {
+                    .flat_map(|&s| {
                         let node = &self.nodes[s];
-                        if done { node.on_done } else { node.on_failed }
+                        if done { &node.on_done } else { &node.on_failed }
                     })
+                    .copied()
                     .find(|&target| self.reachable(target) && self.way(target).starts_with(&named));
                 if let Some(target) = next {
                     return self.lead(path, target, depth, &protected);
@@ -242,6 +249,11 @@ fn limit(random: &mut Random) -> Limit {
     }
 }
 
+fn limits(random: &mut Random) -> Vec<Limit> {
+    let count = random.pick(&[1, 1, 2]);
+    (0..count).map(|_| limit(random)).collect()
+}
+
 fn nodes(random: &mut Random) -> Vec<Node> {
     let count = random.pick(&[2, 4, 7, 12, 20]);
     let mut nodes = vec![Node::default(); count];
@@ -257,30 +269,33 @@ fn nodes(random: &mut Random) -> Vec<Node> {
         depths.push(depths[parent] + 1);
     }
     let all: Vec<_> = (0..count).collect();
+    let children: Vec<_> = nodes.iter().map(|node| node.children.clone()).collect();
     let transitions = random.pick(&[10, 30, 60]);
     for (state, node) in nodes.iter_mut().enumerate() {
         node.takes_first = random.chance(40);
         node.bonus = random.pick(&[0.0, 0.2]);
         if state != 0 && random.chance(35) {
-            node.limits.push(limit(random));
+            node.limits = limits(random);
         }
+        node.weight = random.pick(&[1.0, 1.0, 0.5]);
         if random.chance(75) {
             node.scored_by = Some(random.pick(&[0, 1, 2, 3]));
         }
         node.tasks = random.pick(&[0, 1, 1, 2]);
-        if random.chance(transitions) {
-            node.on_done = Some(random.pick(&all));
-        }
-        if random.chance(transitions) {
-            node.on_failed = Some(random.pick(&all));
-        }
         for _ in 0..2 {
+            if random.chance(transitions / 2) {
+                node.on_done.push(random.pick(&all));
+            }
+            if random.chance(transitions / 2) {
+                node.on_failed.push(random.pick(&all));
+            }
             if random.chance(transitions / 2) {
                 let event = random.pick(&[0, 1, 2]);
                 node.on_event.push((event, random.pick(&all)));
             }
             if random.chance(transitions / 2) {
-                node.on_when.push((limit(random), random.pick(&all)));
+                let target = random.pick(&inside(&children, state));
+                node.on_when.push((limits(random), target));
             }
         }
     }
@@ -313,20 +328,21 @@ fn describe(nodes: &[Node], state: usize) -> StateDef {
     for &limit in &node.limits {
         def = def.when(condition(limit));
     }
-    if let Some(fact) = node.scored_by {
-        def = def.utility(scored_by(FACTS[fact]));
-    }
-    if let Some(target) = node.on_done {
+    let by = |f: usize| Consideration::new(FACTS[f], 0.0, 1.0, Curve::Linear);
+    let considerations = node.scored_by.into_iter().map(by).collect();
+    def = def.utility(Utility::new(Score::new(node.weight), considerations));
+    for target in &node.on_done {
         def = def.on_done(target.to_string());
     }
-    if let Some(target) = node.on_failed {
+    for target in &node.on_failed {
         def = def.on_failed(target.to_string());
     }
     for &(event, target) in &node.on_event {
         def = def.on_event(EVENTS[event], target.to_string());
     }
-    for &(limit, target) in &node.on_when {
-        def = def.on_when([condition(limit)], target.to_string());
+    for (limits, target) in &node.on_when {
+        let conditions = limits.iter().copied().map(condition);
+        def = def.on_when(conditions, target.to_string());
     }
     def
 }
@@ -423,12 +439,14 @@ fn play(seed: u64) {
         }
     }
     let tree = TreeBuilder::new(&names, describe(&nodes, 0))
+        .allow_rings()
         .build()
         .unwrap();
 
     let mut run = Run::default();
     let mut world = World::default();
     let mut now = Situation::default();
+    let mut since = Tick(0);
     let mut values = [0.5; 4];
     let busy = random.pick(&[5, 25, 60]);
     for tick in 0..TICKS {
@@ -473,6 +491,10 @@ fn play(seed: u64) {
         let path = run.path().iter().map(|&state| tree.name(state).unwrap());
         let path: Vec<usize> = path.map(|name| name.parse().unwrap()).collect();
         assert_eq!(path, expected.path, "tree {seed}, tick {tick}");
+        if expected.keep < now.path.len() || path.len() != now.path.len() {
+            since = Tick(tick);
+        }
+        assert_eq!(run.since(), since, "tree {seed}, tick {tick}");
         let tasks = |state: usize| (0..nodes[state].tasks).map(move |t| format!("{state}.{t}"));
         let ended = now.path.iter().skip(expected.keep).copied();
         let ended: Vec<_> = ended.flat_map(tasks).collect();
@@ -490,7 +512,7 @@ fn play(seed: u64) {
         let conditions = &nodes[0].on_when;
         let leads = conditions
             .iter()
-            .find(|(limit, target)| rules.holds(limit) && rules.reachable(*target));
+            .find(|(limits, target)| rules.all_hold(limits) && rules.reachable(*target));
         if let (Some((_, target)), true) = (leads, happened.is_empty()) {
             assert!(path.contains(target), "tree {seed}, tick {tick}");
         }

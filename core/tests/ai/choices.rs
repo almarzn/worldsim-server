@@ -74,7 +74,8 @@ fn tree(names: &Vocabulary, empty: &[Name], after: Option<Name>) -> Tree {
     let root = STATES
         .iter()
         .fold(root, |root, &target| root.on_event(target, target));
-    TreeBuilder::new(names, root).build().unwrap()
+    let builder = TreeBuilder::new(names, root).allow_rings();
+    builder.build().unwrap()
 }
 
 /// Where a character is, as the model says it: depths count from 1 below the root.

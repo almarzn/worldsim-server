@@ -16,4 +16,5 @@ mod restore;
 mod scores;
 mod settles;
 mod step;
+mod traps;
 mod tree;

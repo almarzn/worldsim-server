@@ -329,28 +329,18 @@ fn scores_never_leave_the_state_that_a_condition_names() {
 }
 
 #[test]
-fn a_condition_nearer_the_root_wins_unless_the_other_one_stays_inside_its_target() {
+fn a_condition_inside_the_target_of_another_leads_further_down() {
     let names = names(&["calm", "run", "hide"]);
-    let tree = |target| {
-        let flee = StateDef::group("flee", Pick::First, [leaf("run"), leaf("hide")])
-            .on_when([high("y")], target);
-        let root = StateDef::group("root", Pick::First, [leaf("calm"), flee]);
-        build(&names, root.on_when([high("x")], "flee"))
-    };
+    let flee = StateDef::group("flee", Pick::First, [leaf("run"), leaf("hide")])
+        .on_when([high("y")], "hide");
+    let root = StateDef::group("root", Pick::First, [leaf("calm"), flee]);
+    let tree = build(&names, root.on_when([high("x")], "flee"));
     let mut c = Character::new(&names);
     c.set("x", 1.0);
     c.set("y", 1.0);
-    let inside = tree("hide");
-    assert_eq!(c.step(&inside), "+run");
-    assert_eq!(c.step(&inside), "-run +hide");
-    assert_eq!(c.step(&inside), "");
-
-    let mut c = Character::new(&names);
-    c.set("x", 1.0);
-    c.set("y", 1.0);
-    let outside = tree("calm");
-    assert_eq!(c.step(&outside), "+run");
-    assert_eq!(c.step(&outside), "");
+    assert_eq!(c.step(&tree), "+run");
+    assert_eq!(c.step(&tree), "-run +hide");
+    assert_eq!(c.step(&tree), "");
 }
 
 #[test]

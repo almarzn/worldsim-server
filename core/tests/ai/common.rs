@@ -139,6 +139,17 @@ impl Character {
     }
 }
 
+/// The states inside `state`, itself included. A condition can only lead there.
+pub fn inside(children: &[Vec<usize>], state: usize) -> Vec<usize> {
+    let mut inside = vec![state];
+    let mut next = 0;
+    while let Some(&state) = inside.get(next) {
+        inside.extend(&children[state]);
+        next += 1;
+    }
+    inside
+}
+
 pub struct Random(pub u64);
 
 impl Random {

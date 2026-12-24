@@ -152,7 +152,7 @@ pub trait Tasks {
 
 The universe is compiled into the zone server, so these are plain function calls, with no message and no waiting.
 
-**A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game.
+**A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
 **Scores depend on the situation and on the person.** Health and distance are facts, and so is courage. With the same tree and the same threat, one character fights and another flees. The active state can get a small bonus, so that nobody hesitates between two close scores.
 
@@ -162,17 +162,22 @@ The universe is compiled into the zone server, so these are plain function calls
 - A better state further up wins, unless a transition also chose the group on the way.
 - Another event or condition that leads elsewhere wins.
 
-A state whose task never ends, or that has no task, stays protected until one of these happens. To protect a whole sequence, such as aiming then shooting, give the group around it a task of its own.
+A state whose task never ends, or that has no task, stays protected until one of these happens. To protect a whole sequence, such as aiming then shooting, give the group around it a task that ends with the sequence, and let a transition choose the group. When scores choose it, nothing is protected.
 
 **One step makes one change**, in this order:
 
 1. **An event.** The deepest active state that handles it decides. If it names a state that is already active, it only protects that state. If two events of the same tick lead to different places, the one that the deepest state handles wins, and the other is lost.
-2. **A condition that leads somewhere**, such as “flee when there is a threat”. As long as it holds, only an event takes the character out of the state it names, and the condition brings it back at the next tick. If the task there finishes, it starts again. The condition nearest to the root wins, then the first one written, and the others can only lead inside its target. So two conditions that hold together never pull a character back and forth.
+2. **A condition that leads somewhere**, such as “flee when there is a threat”. It only counts while the state that it is written on is active, so it only leads inside that state. As long as it holds, only an event takes the character out of the state it names, and the condition brings it back at the next tick. If the task there finishes, it starts again. The condition nearest to the root wins, then the first one written, and the others can only lead inside its target. So two conditions that hold together never pull a character back and forth.
 3. **A result or a better score.** From the root down, the AI takes the first state that finished, or that a better one beats by more than its bonus. It replaces that state, and the states around it go on. A finished state follows its transition, or that of the nearest group around it that has one, even if the task of that group still runs. Without any, the AI chooses again in its place.
 
 A transition whose target is closed counts for nothing: the next one written is tried, then those of the group around.
 
-**Two traps for the author of a tree.** Two states that lead to each other by conditions that both hold take turns at every tick, and nothing else counts meanwhile: write both conditions on the group around them. And states that lead to each other in a ring when they finish, such as a patrol between two places, are never compared with the states beside them: put the ring in a group of its own, which is compared at every tick.
+**Two traps are refused at start-up**, with the names of the states:
+
+- **A condition that leads outside the state it is written on.** The character would leave that state, the condition would stop counting, and two of them would send the character back and forth at every tick. Write the condition on the group around both states.
+- **A ring beside another state**, such as a patrol between two places beside “flee”. The end of each state leads to the next one, and a transition protects it, so the character would never flee, even with the best score. Put the ring in a group of its own, under a group that takes the best score. A tree that only leaves its ring through events can ask for an exception, `allow_rings`.
+
+The second check follows the transitions, not the values of the facts. It does not see a ring that goes through a score, an event or a condition.
 
 A group chooses the best score, or the first state that is open. The second kind only chooses when it is entered, or when the active state inside it finishes or closes. When nothing at all is open, the character waits.
 
@@ -603,7 +608,7 @@ Seven designs are already checked:
 | Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the tasks of its active states have changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | Short memory | The order and the repetition of what a character learns change nothing, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 
-Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. Tests already do part of it for the AI: every situation of the tree in the model, with the same count, every sequence of 4 ticks for a simple AI that is moved, saved and crashed, and one story of 30 ticks on each of 2,000 random trees. On 5,000 others, every step is compared with the rules above, written a second time in the test. On 20,000 more, a character settles while nothing changes around it and no task ends.
+Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. Tests already do part of it for the AI: every situation of the tree in the model, with the same count and without the conditions that lead somewhere, every sequence of 4 ticks for a simple AI that is moved, saved and crashed, and one story of 30 ticks on each of 2,000 random trees. On 5,000 others, every step is compared with the rules above, written a second time in the test. On 20,000 more, with conditions on any state, a character settles while nothing changes around it and no task ends. On 4,000 more, a character never forgets the best state of a group that it stays in.
 
 ## Project rules
 

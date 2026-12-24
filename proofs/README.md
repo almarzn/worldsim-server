@@ -108,7 +108,7 @@ The `hit` model takes for granted that the store says who owns an entity, throug
 
 All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet.
 
-The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. Neither covers two states whose conditions lead to each other, several events in one tick, nor a group that takes the first open state. Tests cover the last two.
+The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. Neither covers several events in one tick, nor a group that takes the first open state. Tests cover the last two.
 
 Two larger runs of `ai-save` also pass, and are not part of the check: 2 moves and 2 crashes in about three minutes (11.6 million states), and a change of AI with 4 ticks in 40 seconds. Change the `.cfg` files to repeat them.
 
@@ -121,8 +121,9 @@ To see a failure step by step, or a chart of the states, use `/pstack:statechart
 These tests play the models on the real code:
 
 - `core/tests/ai/choices.rs` plays `state-tree` with the same tree and inputs. It works out what each step must do by itself, and must reach as many situations as the first line of `design.cfg` says. It leaves out the conditions that lead somewhere.
-- `core/tests/ai/oracle.rs` holds the rules of the architecture, written a second time, and compares every step with them on 5,000 random trees. It has everything a tree can have, up to 8 levels deep.
-- `core/tests/ai/settles.rs` checks that a character settles on 20,000 random trees where no task ends, with conditions on the root and on one other state.
+- `core/tests/ai/oracle.rs` holds the rules of the architecture, written a second time, and compares every step with them on 5,000 random trees. States there have several conditions, transitions of every kind and weights, up to 8 levels deep. It does not cover the curves of a score.
+- `core/tests/ai/settles.rs` checks that a character settles on 20,000 random trees where no task ends, with conditions on any state.
+- `core/tests/ai/traps.rs` checks the two kinds of trees that are refused at start-up. On 4,000 random trees, none that was accepted forgets the best state of a group. On 1,500, each one that was refused can really forget the state it names. The larger runs, with 60,000 trees each, also pass.
 - `core/tests/ai/exhaustive.rs` plays `ai-save` in every sequence of 4 ticks, with a save, a move, a crash or nothing before each one. The AI is a flat tree of two states, or a list of tasks.
 - `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI.
 - `core/tests/ai/memory.rs` learns a fixed set of traces in every order.

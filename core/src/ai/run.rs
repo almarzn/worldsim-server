@@ -289,13 +289,7 @@ impl Tree {
 
     /// The path a transition to `target` leads to, unless a state on the way is closed.
     fn path_to(&self, target: StateId, facts: &dyn Facts) -> Option<Vec<StateId>> {
-        let mut path = vec![target];
-        let mut state = target;
-        while let Some(parent) = self.get(state).parent {
-            path.push(parent);
-            state = parent;
-        }
-        path.reverse();
+        let path = self.way(target);
         path.iter()
             .all(|&s| self.open(s, facts))
             .then(|| self.descend(path, facts))
@@ -437,12 +431,7 @@ impl Tree {
             .rev()
             .flat_map(|&s| &self.get(s).transitions);
         let found = transitions
-            .filter(|transition| {
-                matches!(
-                    (&transition.on, status),
-                    (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
-                )
-            })
+            .filter(|transition| transition.on.follows(status))
             .find_map(|transition| {
                 let target = transition.to;
                 let path = self.path_to(target, facts)?;

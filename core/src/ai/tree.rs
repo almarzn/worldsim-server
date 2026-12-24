@@ -1,6 +1,6 @@
 use super::names::ids;
 use super::score::Utility;
-use super::{Consideration, FactId, FactTable, Facts, NameError, Score, Table};
+use super::{Consideration, FactId, FactTable, Facts, NameError, Score, Status, Table, traps};
 
 ids!(
     /// A state of one [`Tree`]. Opaque.
@@ -101,6 +101,16 @@ pub(crate) enum Trigger<F = FactId, E = EventId> {
     When(Vec<Condition<F>>),
 }
 
+impl Trigger {
+    /// Whether the end of a state triggers it.
+    pub(crate) fn follows(&self, end: Status) -> bool {
+        matches!(
+            (self, end),
+            (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Transition {
     pub(crate) on: Trigger,
@@ -172,6 +182,18 @@ impl Tree {
 
     pub(crate) fn get(&self, state: StateId) -> &State {
         &self.states[usize::from(state.0)]
+    }
+
+    pub(crate) fn all(&self) -> impl Iterator<Item = (StateId, &State)> {
+        (0..).map(StateId).zip(&self.states)
+    }
+
+    /// The states from the root down to `state`.
+    pub(crate) fn way(&self, state: StateId) -> Vec<StateId> {
+        let mut way: Vec<_> =
+            std::iter::successors(Some(state), |&state| self.get(state).parent).collect();
+        way.reverse();
+        way
     }
 
     pub(crate) fn score(&self, state: StateId, facts: &dyn Facts) -> Score {
@@ -258,8 +280,8 @@ impl StateDef {
     /// The one nearest to the root wins, then the first one written. The others can then only lead
     /// inside `to`.
     ///
-    /// Two states that lead to each other this way take turns while both conditions hold. To put one
-    /// before the other, write both on the group around them.
+    /// `to` must be inside this state, since the conditions only count while this state is active.
+    /// To lead from one state to another, write them on the group around both.
     ///
     /// Once the conditions stop holding, `to` is like after any transition: scores leave it alone
     /// until it finishes or closes. If its tasks never finish, only another transition or its own
@@ -328,6 +350,18 @@ pub enum TreeError {
     ConditionOnRoot {
         name: String,
     },
+    /// Conditions are read while `state` is active, so they can only lead inside it. Write them on
+    /// a group around `state` and `target`.
+    ConditionLeadsOutside {
+        state: String,
+        target: String,
+    },
+    /// The end of each state of `ring` leads to the next one, so `forgotten`, beside them, is never
+    /// compared with them. Put the ring in a group of its own, under one that takes the best score.
+    RingBesideOthers {
+        ring: Vec<String>,
+        forgotten: String,
+    },
     /// A limit that is not finite, or a range too narrow or too wide to divide by.
     BadNumber {
         state: String,
@@ -346,11 +380,26 @@ impl From<NameError> for TreeError {
 pub struct TreeBuilder<'a> {
     names: &'a Vocabulary,
     root: StateDef,
+    rings: bool,
 }
 
 impl<'a> TreeBuilder<'a> {
     pub fn new(names: &'a Vocabulary, root: StateDef) -> Self {
-        Self { names, root }
+        Self {
+            names,
+            root,
+            rings: false,
+        }
+    }
+
+    /// Accepts a ring beside other states, for a tree that only leaves it through events or
+    /// conditions.
+    #[must_use]
+    pub fn allow_rings(self) -> Self {
+        Self {
+            rings: true,
+            ..self
+        }
     }
 
     pub fn build(self) -> Result<Tree, TreeError> {
@@ -366,7 +415,12 @@ impl<'a> TreeBuilder<'a> {
             .iter()
             .map(|entry| self.resolve(entry, &found))
             .collect::<Result<_, _>>()?;
-        Ok(Tree { states })
+        let tree = Tree { states };
+        traps::conditions_lead_inside(&tree)?;
+        if !self.rings {
+            traps::no_ring_beside_others(&tree)?;
+        }
+        Ok(tree)
     }
 
     fn resolve(&self, entry: &Found, all: &[Found]) -> Result<State, TreeError> {

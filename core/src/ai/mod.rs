@@ -6,6 +6,7 @@ mod names;
 mod run;
 mod score;
 mod script;
+mod traps;
 mod tree;
 
 pub use facts::{FactId, Facts};

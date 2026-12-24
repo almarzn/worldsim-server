@@ -1,7 +1,7 @@
 //! The story of `proofs/ai-save/AiSave.tla` on random trees, with what the model leaves out:
 //! groups inside groups, several tasks per state, conditions, events and failures.
 
-use crate::common::{Random, scored_by};
+use crate::common::{Random, inside, scored_by};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, Condition, FactId, Facts, Input, Pick, Run, Saved, Score, StateDef, Status, TaskId, Tasks,
@@ -83,7 +83,8 @@ fn describe(shape: &Shape, state: usize, random: &mut Random, second: bool) -> S
         def = def.on_event(event, target(random));
     }
     if random.chance(20) {
-        def = def.on_when([condition(random)], target(random));
+        let target = random.pick(&inside(&shape.children, state));
+        def = def.on_when([condition(random)], target.to_string());
     }
     def
 }
@@ -205,7 +206,8 @@ fn play(seed: u64, count: &mut Count) {
     let seed = random.next();
     let versions = [false, true].map(|second| {
         let root = describe(&shape, 0, &mut Random(seed), second);
-        TreeBuilder::new(&names, root).build().unwrap()
+        let builder = TreeBuilder::new(&names, root).allow_rings();
+        builder.build().unwrap()
     });
 
     let mut tree = &versions[0];

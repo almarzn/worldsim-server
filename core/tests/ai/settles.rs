@@ -1,22 +1,16 @@
 //! While nothing changes around a character, it settles: no state keeps ending and starting. This
 //! is `Settles` in `proofs/state-tree/StateTree.tla`, on random trees up to 8 levels deep.
 //!
-//! Conditions lead from the root, and from one other state. Two states that lead to each other take
-//! turns, as `StateDef::on_when` says, so these trees have none.
+//! Any state can have conditions that lead somewhere. They only lead inside it, since `TreeBuilder`
+//! refuses the others.
 
-use crate::common::{Character, Random, names, scored_by};
+use crate::common::{Character, Random, inside, names, scored_by};
 use worldsim_core::ai::{Condition, Pick, Score, StateDef, TreeBuilder};
 
 const TREES: u64 = 20_000;
 const FACTS: [&str; 3] = ["x", "y", "z"];
 
-struct Shape {
-    children: Vec<Vec<usize>>,
-    /// The state that has conditions of its own that lead elsewhere, beside the root.
-    leads: usize,
-}
-
-fn shape(random: &mut Random) -> Shape {
+fn shape(random: &mut Random) -> Vec<Vec<usize>> {
     let count = random.pick(&[4, 8, 16]);
     let mut children = vec![Vec::new(); count];
     let mut depths = vec![1];
@@ -26,8 +20,7 @@ fn shape(random: &mut Random) -> Shape {
         children[parent].push(state);
         depths.push(depths[parent] + 1);
     }
-    let leads = random.pick(&(0..count).collect::<Vec<_>>());
-    Shape { children, leads }
+    children
 }
 
 fn condition(random: &mut Random) -> Condition<&'static str> {
@@ -39,9 +32,9 @@ fn condition(random: &mut Random) -> Condition<&'static str> {
     }
 }
 
-fn describe(shape: &Shape, state: usize, random: &mut Random) -> StateDef {
+fn describe(shape: &[Vec<usize>], state: usize, random: &mut Random) -> StateDef {
     let name = state.to_string();
-    let children: Vec<_> = shape.children[state]
+    let children: Vec<_> = shape[state]
         .iter()
         .map(|&child| describe(shape, child, random))
         .collect();
@@ -56,9 +49,9 @@ fn describe(shape: &Shape, state: usize, random: &mut Random) -> StateDef {
         def = def.when(condition(random));
     }
     def = def.utility(scored_by(random.pick(&FACTS)));
-    if state == 0 || state == shape.leads {
+    if state == 0 || random.chance(40) {
         for _ in 0..random.pick(&[0, 1, 2, 3]) {
-            let target = random.next() % u64::try_from(shape.children.len()).unwrap();
+            let target = random.pick(&inside(shape, state));
             def = def.on_when([condition(random)], target.to_string());
         }
     }
