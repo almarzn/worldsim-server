@@ -1,0 +1,22 @@
+# Times are in seconds, positions in meters from where the action starts.
+version = 1
+
+[[interaction.carjack.phase]]
+movement = "driver_door"
+give_up_after = 5.0
+
+[[interaction.carjack.phase]]
+action = "pull_driver_out"
+
+[[interaction.carjack.phase]]
+action = "get_in"
+
+[action.pull_driver_out]
+duration = 1.8
+ends_at = [1.2, 0.0]
+moments = { door_open = 0.6, driver_out = 1.4 }
+
+[action.get_in]
+duration = 1.2
+ends_at = [0.6, 0.0]
+moments = { door_closed = 1.0 }

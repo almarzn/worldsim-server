@@ -1,0 +1,14 @@
+# Times are in seconds, positions in meters from where the action starts.
+version = 1
+
+[[interaction.horse_theft.phase]]
+movement = "stirrup"
+give_up_after = 8.0
+
+[[interaction.horse_theft.phase]]
+action = "mount"
+
+[action.mount]
+duration = 1.5
+ends_at = [0.4, 0.0]
+moments = { in_saddle = 1.1 }
