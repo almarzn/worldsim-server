@@ -16,10 +16,9 @@ use std::{
     time::Duration,
 };
 
-use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, Wish};
+use worldsim_core::{EntityId, TICKS_PER_SECOND};
 use worldsim_network::{
-    ConnectionId, Datagrams, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
-    VERSION,
+    ConnectionId, Datagrams, FromClient, FromZone, Refusal, Session, ToClient, ToZone, VERSION,
 };
 
 use cookie::Cookies;
@@ -51,14 +50,23 @@ pub struct Config {
     pub most_players: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// Welcomed, and has not sent input yet.
+    Waits,
+    /// The connection of its entity.
+    Plays,
+    /// A later connection has its entity. It gets nothing but that news, for as long as it sends input.
+    Replaced,
+}
+
 struct Player {
     address: SocketAddr,
     /// Of its hello.
     nonce: u64,
     entity: EntityId,
     connection: ConnectionId,
-    /// It has sent input, so it is the connection of its entity.
-    plays: bool,
+    standing: Standing,
     heard_at: Duration,
     sent_at: Duration,
     /// Bytes that it may be sent now.
@@ -198,13 +206,36 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 seen,
                 wish,
             } => {
+                let answer = |answer, players: &mut _| {
+                    answer_within(bytes.len(), from, &answer, players);
+                };
+                let Some(player) = self.players.get_mut(&session) else {
+                    answer(ToClient::Gone { session }, players);
+                    return;
+                };
                 // From another address, the session does not move: the client has to prove the new address with a
                 // new hello. Otherwise one copied packet could turn the states of a player against someone else.
-                if self.players.get(&session).is_none_or(|p| p.address != from) {
-                    answer_within(bytes.len(), from, &ToClient::Gone { session }, players);
-                    return;
+                let moved = player.address != from;
+                if !moved {
+                    player.heard_at = now;
                 }
-                self.input(now, session, sequence, seen, wish, players, zone);
+                let (entity, connection) = (player.entity, player.connection);
+                let standing = player.standing;
+                if standing == Standing::Replaced || self.heard.later_than(entity, connection) {
+                    self.replace(session);
+                    answer(ToClient::Replaced { session }, players);
+                } else if moved {
+                    answer(ToClient::Gone { session }, players);
+                } else if standing == Standing::Plays || self.take_over(session, players) {
+                    let input = ToZone::Input {
+                        entity,
+                        connection,
+                        sequence,
+                        seen,
+                        wish,
+                    };
+                    zone.send(self.config.zone, &input.encode());
+                }
             }
             FromClient::Bye { session } => {
                 if self
@@ -243,7 +274,11 @@ impl<R: FnMut() -> u64> Gateway<R> {
             .hellos
             .range((from, 0)..=(from, u64::MAX))
             .map(|(_, &session)| session)
-            .filter(|session| self.players.get(session).is_some_and(|p| !p.plays))
+            .filter(|session| {
+                self.players
+                    .get(session)
+                    .is_some_and(|p| p.standing == Standing::Waits)
+            })
             .collect();
         for session in waiting {
             self.forget(session);
@@ -265,7 +300,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 nonce,
                 entity,
                 connection: ConnectionId(self.last_connection),
-                plays: false,
+                standing: Standing::Waits,
                 heard_at: now,
                 sent_at: now,
                 credit: BURST,
@@ -275,64 +310,43 @@ impl<R: FnMut() -> u64> Gateway<R> {
         ToClient::Welcome { nonce, session }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the fields of one message")]
-    fn input(
-        &mut self,
-        now: Duration,
-        session: Session,
-        sequence: Sequence,
-        seen: Tick,
-        wish: Wish,
-        players: &mut impl Datagrams,
-        zone: &mut impl Datagrams,
-    ) {
-        let Some(player) = self.players.get_mut(&session) else {
-            return;
-        };
-        player.heard_at = now;
-        let (entity, connection) = (player.entity, player.connection);
-        if !player.plays && !self.take_over(session, players) {
-            return;
-        }
-        let input = ToZone::Input {
-            entity,
-            connection,
-            sequence,
-            seen,
-            wish,
-        };
-        zone.send(self.config.zone, &input.encode());
-    }
-
-    /// Makes `session` the connection of its entity, unless a later one already is. A connection takes over with its
+    /// Makes `session` the connection of its entity, and replaces the one that was. A connection takes over with its
     /// first input, not with its hello: a late copy of an old hello opens a session that never says anything, and
-    /// takes nothing from anyone. The one that loses is told `Gone` and forgotten. `false` if that is this one.
+    /// takes nothing from anyone. A session older than the one that plays is the one replaced, and `false` comes back.
     fn take_over(&mut self, session: Session, players: &mut impl Datagrams) -> bool {
-        let Some(&Player {
-            entity, connection, ..
-        }) = self.players.get(&session)
-        else {
+        let Some(player) = self.players.get(&session) else {
             return false;
         };
+        let (entity, connection) = (player.entity, player.connection);
         let other = self.playing.get(&entity).copied();
         let other_connection = other.and_then(|other| Some(self.players.get(&other)?.connection));
         let wins = other_connection.is_none_or(|theirs| theirs < connection);
         let loser = if wins { other } else { Some(session) };
         if wins {
             if let Some(player) = self.players.get_mut(&session) {
-                player.plays = true;
+                player.standing = Standing::Plays;
             }
             self.playing.insert(entity, session);
         }
         if let Some(loser) = loser {
-            if let Some(address) = self.players.get(&loser).map(|player| player.address) {
-                for datagram in (ToClient::Gone { session: loser }).encode() {
-                    players.send(address, &datagram);
+            self.replace(loser);
+            // Said again to each input it still sends, in case this is lost.
+            if let Some(player) = self.players.get(&loser) {
+                for datagram in (ToClient::Replaced { session: loser }).encode() {
+                    players.send(player.address, &datagram);
                 }
             }
-            self.forget(loser);
         }
         wins
+    }
+
+    fn replace(&mut self, session: Session) {
+        if let Some(player) = self.players.get_mut(&session) {
+            player.standing = Standing::Replaced;
+            if self.playing.get(&player.entity) == Some(&session) {
+                self.playing.remove(&player.entity);
+            }
+        }
     }
 
     fn forget(&mut self, session: Session) {
@@ -378,7 +392,9 @@ impl<R: FnMut() -> u64> Gateway<R> {
         }
 
         for player in self.players.values_mut() {
-            if now.saturating_sub(player.sent_at) >= ALIVE_AFTER {
+            if player.standing != Standing::Replaced
+                && now.saturating_sub(player.sent_at) >= ALIVE_AFTER
+            {
                 player.refill(now);
                 for datagram in ToClient::Alive.encode() {
                     player.send(now, &datagram, players);

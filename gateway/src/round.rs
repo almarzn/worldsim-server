@@ -89,6 +89,13 @@ impl Heards {
         }
     }
 
+    /// Whether the zone has had input from a connection later than this one, which may be through another gateway.
+    pub(crate) fn later_than(&self, id: EntityId, connection: ConnectionId) -> bool {
+        self.own(id)
+            .and_then(|heard| heard.entity.controlled)
+            .is_some_and(|(of, _)| of > connection)
+    }
+
     fn own(&self, id: EntityId) -> Option<&Heard> {
         self.entities.get(&id)
     }

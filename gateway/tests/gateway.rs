@@ -373,15 +373,29 @@ fn a_later_connection_has_a_higher_number_and_the_first_is_told() {
     run.input(address(2), second, 1);
     assert_eq!(
         run.heard_by(address(1)),
-        [ToClient::Gone { session: first }]
+        [ToClient::Replaced { session: first }]
     );
     let inputs = run.inputs();
     let [(_, one, _), (_, two, _)] = inputs[..] else {
         panic!("{inputs:?}")
     };
     assert!(two > one, "{one:?} {two:?}");
-    run.input(address(1), first, 2);
-    assert!(run.inputs().is_empty());
+    // That news may be lost: it is said again to each input, for much longer than a silent client is remembered.
+    for sequence in 0..30 {
+        run.pass(SILENCE / 10);
+        run.input(address(2), second, sequence + 2);
+        run.heard();
+        run.input(address(1), first, sequence + 2);
+        assert_eq!(
+            run.heard_by(address(1)),
+            [ToClient::Replaced { session: first }]
+        );
+        assert_eq!(run.inputs().len(), 1);
+    }
+    let round = run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    assert_eq!(round.iter().filter(|(to, _)| *to == address(1)).count(), 0);
+    run.pass(SILENCE);
+    assert_eq!(run.gateway.players(), 0);
 }
 
 #[test]
@@ -394,7 +408,7 @@ fn a_session_that_is_older_than_the_one_that_plays_takes_nothing() {
     run.input(address(1), early, 1);
     assert_eq!(
         run.heard_by(address(1)),
-        [ToClient::Gone { session: early }]
+        [ToClient::Replaced { session: early }]
     );
     assert!(run.inputs().is_empty());
     run.input(address(2), late, 2);
@@ -417,6 +431,25 @@ fn a_late_copy_of_an_old_hello_takes_nothing_from_the_one_who_plays() {
     run.input(address(2), new, 2);
     assert_eq!(run.inputs().len(), 1);
     assert!(run.heard_by(address(2)).is_empty());
+}
+
+#[test]
+fn a_takeover_through_another_gateway_is_learned_from_the_zone() {
+    let mut run = run();
+    let session = run.join(1, 1);
+    let (_, ours, _) = run.inputs()[0];
+    let controlled = |connection| ZoneEntity {
+        controlled: Some((connection, Sequence(1))),
+        ..entity(1, 0.0, 0.0)
+    };
+    run.tick(100, vec![controlled(ours)]);
+    run.input(address(1), session, 2);
+    assert_eq!(run.inputs().len(), 1);
+
+    run.tick(101, vec![controlled(ConnectionId(ours.0 + 1))]);
+    run.input(address(1), session, 3);
+    assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
+    assert!(run.inputs().is_empty());
 }
 
 #[test]
