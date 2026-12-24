@@ -172,6 +172,7 @@ fn answer(mut stream: TcpStream, map: &[u8]) -> io::Result<Option<WebSocket<TcpS
             "text/javascript; charset=utf-8",
             SCRIPT.as_bytes(),
         ),
+        ("/favicon.ico", _) => respond(&mut stream, "204 No Content", "image/x-icon", b""),
         ("/map", _) => respond(&mut stream, "200 OK", "application/octet-stream", map),
         _ => respond(&mut stream, "404 Not Found", "text/plain", b""),
     }

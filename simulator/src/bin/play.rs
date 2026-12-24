@@ -11,7 +11,7 @@ use std::{
     error::Error,
     fs,
     io::{self, ErrorKind, Write},
-    net::{SocketAddr, TcpListener, ToSocketAddrs},
+    net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket},
     time::Duration,
 };
 
@@ -79,6 +79,23 @@ fn geometry(world: Option<&str>) -> Result<Geometry, Box<dyn Error>> {
     }
 }
 
+/// What to type in a browser. Listening everywhere also has the address of this machine on its network.
+fn addresses(listening: SocketAddr) -> Vec<String> {
+    if !listening.ip().is_unspecified() {
+        return vec![listening.to_string()];
+    }
+    let mut addresses = vec![format!("localhost:{}", listening.port())];
+    // Connecting a UDP socket sends nothing: it only picks the address that would.
+    let route = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    });
+    if let Ok(route) = route {
+        addresses.push(SocketAddr::new(route.ip(), listening.port()).to_string());
+    }
+    addresses
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the seed of a real client must differ from one run to the next"
@@ -100,7 +117,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot listen on {}: {error}", options.listen))?;
     let mut out = io::stdout().lock();
-    writeln!(out, "Ouvrir http://{}/", listener.local_addr()?)?;
+    for address in addresses(listener.local_addr()?) {
+        writeln!(out, "Ouvrir http://{address}/")?;
+    }
     out.flush()?;
     let arrivals = server::serve(listener, map);
     let mut relay = Relay::new(EntityId(options.entity), options.gateways, seed());
