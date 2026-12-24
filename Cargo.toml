@@ -15,6 +15,7 @@ members = [
     "gateway",
     "coordinator",
     "simulator",
+    "harness",
 ]
 
 [workspace.package]

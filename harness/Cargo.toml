@@ -1,0 +1,12 @@
+[package]
+name = "worldsim-harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cargo_metadata = "0.23.1"
+toml = "1.2.3"
+
+[lints]
+workspace = true
