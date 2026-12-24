@@ -5,17 +5,18 @@ description: Check the protocols between zone servers with their TLA+ models. Us
 
 # Zone protocols
 
-Two protocols can lose or duplicate an entity in ways a test rarely reaches. Each has a model in `proofs/`.
+Three protocols can lose, duplicate or separate entities in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
+| `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # both, less than a minute
+proofs/check.sh            # all, about three minutes
 proofs/check.sh handover   # one
 ```
 

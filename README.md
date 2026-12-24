@@ -54,7 +54,7 @@ Playbooks are step lists that the agent follows. Type `/pstack:poteto-mode` and 
 |---|---|---|
 | Add something | Feature | `/pstack:poteto-mode add the gateway reconnection` |
 | Fix something | Bug fix | `/pstack:poteto-mode an entity freezes after two quick handovers. Reproduce it first` |
-| Try an idea cheaply | Prototype | `/pstack:poteto-mode prototype two ways to push a Voronoi border` |
+| Try an idea cheaply | Prototype | `/pstack:poteto-mode prototype two ways to give border cells to a neighbor` |
 | Make something faster | Perf issue | `/pstack:poteto-mode ticks take 48 ms in the concert scenario. Find out why` |
 | Push one number for hours | Hillclimb | `/pstack:poteto-mode hillclimb the tick time of the rush hour scenario to 25 ms` |
 | Understand something | Investigation | `/pstack:poteto-mode how does a hit cross a border?` |
