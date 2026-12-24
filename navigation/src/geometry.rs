@@ -60,6 +60,14 @@ impl Mesh {
             .iter()
             .map(|triangle| triangle.map(|index| vector(self.vertices[index as usize])))
     }
+
+    /// The lowest and the highest coordinates.
+    pub(crate) fn bounds(&self) -> (Vector, Vector) {
+        self.vertices.iter().copied().map(vector).fold(
+            (Vector::INFINITY, Vector::NEG_INFINITY),
+            |(low, high), vertex| (low.min(vertex), high.max(vertex)),
+        )
+    }
 }
 
 /// A volume that nothing goes through.

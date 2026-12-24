@@ -6,6 +6,10 @@
 mod collisions;
 mod convert;
 mod geometry;
+mod navmesh;
+mod paths;
 
 pub use collisions::{Ball, BruteForceCollisions, Collisions, Contact, Hit, RapierCollisions};
 pub use geometry::{BadMesh, Geometry, MAX_COORDINATE, Mesh, Solid};
+pub use navmesh::Navmesh;
+pub use paths::{Agent, BuildError, GridPaths, NoPath, Paths, REACH};

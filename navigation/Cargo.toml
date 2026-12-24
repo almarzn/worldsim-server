@@ -11,6 +11,7 @@ rapier3d = { version = "0.36.1", default-features = false, features = [
   "std",
   "enhanced-determinism",
 ] }
+rerecast = { version = "1.0.0", default-features = false, features = ["std"] }
 worldsim-core = { version = "0.1.0", path = "../core" }
 
 [lints]

@@ -3,7 +3,14 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{Geometry, Mesh, Solid};
+use worldsim_navigation::{Agent, Geometry, Mesh, Solid};
+
+pub const WALKER: Agent = Agent {
+    radius: 0.4,
+    height: 1.8,
+    step: 0.4,
+    slope: std::f32::consts::FRAC_PI_4,
+};
 
 pub fn mesh(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Mesh {
     Mesh::new(vertices, triangles).expect("a valid mesh")

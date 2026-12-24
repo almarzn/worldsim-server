@@ -4,7 +4,9 @@ mod rapier;
 use worldsim_core::Vec3;
 
 pub use brute_force::BruteForceCollisions;
+pub(crate) use brute_force::{OVERLAP, crossing, inside, nearest_point, normal};
 pub use rapier::RapierCollisions;
+pub(crate) use rapier::holds;
 
 /// Where a ray stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
