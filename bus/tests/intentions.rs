@@ -122,7 +122,7 @@ struct ZoneServer {
 
 impl ZoneServer {
     fn start(network: &MemoryNetwork, clock: Timestamp) -> Self {
-        let since = clock.before(Lifetime::MAX).before(MARGIN);
+        let since = clock.before(Lifetime::MAX);
         Self {
             bus: network.world(Reader::Since(since), &[Filter::intentions()]),
             kept: BTreeMap::new(),
@@ -146,7 +146,7 @@ impl ZoneServer {
             }
         }
         for intention in self.kept.values().filter(|kept| kept.character == id) {
-            let ending = if clock >= intention.deadline() {
+            let ending = if clock >= intention.zones_stop_at() {
                 Ending::Expired
             } else if !dice.one_in(20) {
                 continue;
@@ -209,9 +209,9 @@ fn play(seed: u64, totals: &mut Totals) {
     for number in 0..INTENTIONS {
         let intention_type = IntentionType {
             name: name("hold"),
-            lifetime: Lifetime::new(Duration::from_millis(
-                500 + 300 * u64::try_from(number).unwrap(),
-            ))
+            lifetime: Lifetime::new(
+                MARGIN + Duration::from_millis(500 + 300 * u64::try_from(number).unwrap()),
+            )
             .unwrap(),
         };
         let intention = Intention {

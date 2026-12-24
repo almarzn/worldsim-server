@@ -2,7 +2,7 @@ use std::{error::Error, fmt, time::Duration};
 
 use prost::Message;
 
-use crate::{InvalidLifetime, InvalidName, Lifetime, Name, NotFinite, Position, Timestamp};
+use crate::{InvalidLifetime, InvalidName, Lifetime, MARGIN, Name, NotFinite, Position, Timestamp};
 
 #[expect(
     clippy::doc_markdown,
@@ -78,9 +78,14 @@ pub struct Intention {
 }
 
 impl Intention {
-    /// The zone carries nothing out after this. The module waits for [`MARGIN`](crate::MARGIN) more.
+    /// Nobody waits for it after this (rule 14). The module counts silence as expired.
     pub fn deadline(&self) -> Timestamp {
         self.sent_at.after(self.intention_type.lifetime.get())
+    }
+
+    /// The zone carries nothing out from here on: [`MARGIN`] before the deadline, so that the module hears in time.
+    pub fn zones_stop_at(&self) -> Timestamp {
+        self.deadline().before(MARGIN)
     }
 }
 

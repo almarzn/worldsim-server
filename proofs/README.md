@@ -62,8 +62,8 @@ Each variant removes one precaution:
 | `broken-ack-first` | A module acknowledges an outcome once it is recorded | A restart loses the outcome |
 | `broken-wait-forever` | Silence after the deadline counts as expired | The intention stays open for good |
 | `broken-no-catch-up` | A module reads what the bus holds before it counts silence | An outcome that was there is ignored |
-| `broken-no-margin` | A module waits a while after the deadline | A zone carries out what the module gave up on |
-| `broken-no-deadline-check` | A zone carries nothing out after the deadline | The same |
+| `broken-no-margin` | A module waits a while after the zones have stopped | A zone carries out what the module gave up on |
+| `broken-no-deadline-check` | A zone carries nothing out once its time is over | The same |
 | `broken-drop-others` | A zone keeps an intention for a character that it does not have | The character arrives, and nobody carries it out |
 | `broken-read-once` | A new server reads the recent intentions again | Nobody carries it out |
 | `broken-no-memory` | The state of the character says how the intention ended | It is carried out twice |

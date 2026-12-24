@@ -357,7 +357,7 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. The module waits 15 s after the deadline, reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. Both the 15 s and the longest lifetime, 10 minutes, are starting values.
+- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
 
 - **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
 - **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs must agree to within a few seconds, well under the 15 s.
@@ -368,15 +368,15 @@ An intention reaches every zone server. The one that has the character carries i
 | --- | --- |
 | A module records an intention before it sends it | A restart forgets it |
 | A module acts on an outcome and records it in one transaction, then acknowledges it | A restart acts twice, or loses the outcome |
-| A module waits a while after the deadline, then reads what the bus holds | A zone carries out what the module gave up on, or an outcome is ignored |
-| A zone keeps every intention until its deadline, and a new server reads the recent ones again | Nobody carries it out |
-| A zone carries nothing out after the deadline | The character does what the module gave up on |
-| The saved state of the character says how the intention ended, until the module has stopped waiting | It is carried out twice |
+| A module waits a while after the zones have stopped, then reads what the bus holds | A zone carries out what the module gave up on, or an outcome is ignored |
+| A zone keeps every intention until it stops carrying it out, and a new server reads the recent ones again | Nobody carries it out |
+| A zone carries nothing out in the last 15 s | The character does what the module gave up on |
+| The saved state of the character says how the intention ended, until the deadline | It is carried out twice |
 | A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
 
 The model in `proofs/intention` breaks as soon as one is removed.
 
-**One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back more than 15 s after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
+**One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
 

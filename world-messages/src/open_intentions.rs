@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{CaughtUp, Ending, IntentionId, MARGIN, Outcome, Timestamp};
+use crate::{CaughtUp, Ending, IntentionId, Outcome, Timestamp};
 
 /// The intentions of a module that have no outcome yet. Each one ends up with exactly one.
 ///
@@ -31,9 +31,7 @@ impl OpenIntentions {
 
     /// An intention has waited long enough: call [`WorldBus::catch_up`](crate::WorldBus::catch_up).
     pub fn is_overdue(&self, now: Timestamp) -> bool {
-        self.deadlines
-            .values()
-            .any(|deadline| deadline.after(MARGIN) <= now)
+        self.deadlines.values().any(|deadline| *deadline <= now)
     }
 
     /// Closes the intentions that nobody spoke about in time. They count as [`Ending::Expired`].
@@ -42,9 +40,7 @@ impl OpenIntentions {
     /// Asking again is safe, because an intention names a goal, and a goal already reached changes nothing.
     pub fn close_silent(&mut self, caught_up: CaughtUp) -> Vec<IntentionId> {
         self.deadlines
-            .extract_if(.., |_, deadline| {
-                deadline.after(MARGIN) <= caught_up.asked_at
-            })
+            .extract_if(.., |_, deadline| *deadline <= caught_up.asked_at)
             .map(|(intention, _)| intention)
             .collect()
     }

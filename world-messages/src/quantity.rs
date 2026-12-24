@@ -1,7 +1,7 @@
 use std::{error::Error, fmt, time::Duration};
 
-/// How long a module waits after the deadline before it counts silence as expired, and how long a zone remembers how
-/// an intention ended.
+/// How long before the deadline of an intention the zones stop carrying it out. A zone remembers how it ended until the
+/// deadline.
 ///
 /// It must be longer than the gap between two clocks, plus a handover, plus the time to send an outcome again until it
 /// is stored (`proofs/intention`). It starts above the 10 s that a zone may take to come back after a crash, so that
@@ -28,17 +28,17 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// How long an intention of one type lives. Never zero, and short.
+/// How long an intention of one type lives. Longer than [`MARGIN`], and short.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Lifetime(Duration);
 
 impl Lifetime {
-    /// A new zone server reads again the intentions of this long ago, plus [`MARGIN`].
+    /// A new zone server reads again the intentions of this long ago.
     pub const MAX: Duration = Duration::from_mins(10);
 
     pub fn new(lifetime: Duration) -> Result<Self, InvalidLifetime> {
         let whole_millis = Duration::from_millis(millis(lifetime));
-        if whole_millis.is_zero() || lifetime > Self::MAX {
+        if whole_millis <= MARGIN || lifetime > Self::MAX {
             return Err(InvalidLifetime(lifetime));
         }
         Ok(Self(whole_millis))
@@ -60,8 +60,9 @@ impl fmt::Display for InvalidLifetime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "an intention cannot live {:?}. Rule 14: its type sets a lifetime, from 1 ms to {:?}. Long memory stays in the module.",
+            "an intention cannot live {:?}. Rule 14: its type sets a lifetime, more than {:?} and up to {:?}. Long memory stays in the module.",
             self.0,
+            MARGIN,
             Lifetime::MAX
         )
     }

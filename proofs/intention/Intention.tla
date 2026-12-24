@@ -34,15 +34,15 @@ CONSTANTS
     FirstCounts,    \* it ignores an outcome once it has counted one
     OneTransaction, \* it acts on an outcome and records it in one transaction
     AckLast,        \* it acknowledges an outcome once it is recorded
-    SilenceExpires, \* it counts silence after the deadline as expired
+    SilenceExpires, \* it counts silence as expired
     CatchUpFirst,   \* ... once it has read what the stream held at that time
-    Margin,         \* ... and it waits a margin after the deadline
+    Margin,         \* ... and it waits for the deadline, a margin after the zones stop
     \* The zone
-    KeepAll,        \* it keeps every intention until the deadline, whoever has the character
+    KeepAll,        \* it keeps every intention until it stops, whoever has the character
     ReadAgain,      \* a new server reads the recent intentions again from the stream
-    CheckDeadline,  \* it carries nothing out after the deadline
+    CheckDeadline,  \* it stops a margin before the deadline, and carries nothing out after that
     Remember,       \* the character's state says how the intention ended
-    RememberLong,   \* ... until the margin after the deadline is over
+    RememberLong,   \* ... until the deadline
     SaveFirst,      \* it saves the character before it publishes the outcome
     KeepSending,    \* it publishes the outcome again until the stream has it
     SendInherited   \* it also publishes the outcome it finds in a character it receives or loads
@@ -62,8 +62,8 @@ VARIABLES
     inherited,      \* the zone did not see the end itself, for the variant that then says nothing
     crashedOwing,   \* a server crashed after the end, before the stream had the outcome
     \* Time
-    late,           \* late[z]: the deadline has passed on the clock of zone z
-    marginOver,     \* the margin after the deadline is over, on every clock
+    late,           \* late[z]: zone z has stopped, by its own clock
+    marginOver,     \* the deadline has passed, on every clock
     timeUp,         \* the module stopped waiting
     inTime,         \* the outcomes that the stream had at that moment
     \* The module
@@ -251,7 +251,7 @@ DeadlinePasses(z) ==
     /\ late' = [late EXCEPT ![z] = TRUE]
     /\ UNCHANGED <<bus, zone, marginOver, timeUp, inTime, module, counts>>
 
-\* The margin leaves time to publish what ended before the deadline, unless the
+\* The margin leaves time to publish what ended before the zones stopped, unless the
 \* server crashed at the wrong moment.
 MarginEnds ==
     /\ ~marginOver

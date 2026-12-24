@@ -3,7 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
 use worldsim_world_messages::{
-    CaughtUp, Ending, IntentionId, MARGIN, Name, OpenIntentions, Outcome, Timestamp,
+    CaughtUp, Ending, IntentionId, Name, OpenIntentions, Outcome, Timestamp,
 };
 
 const ID: IntentionId = IntentionId(1);
@@ -33,22 +33,21 @@ fn the_first_outcome_counts() {
     assert_eq!(open.hear(&outcome(ID, Ending::Done)), Some(Ending::Done));
     assert_eq!(open.hear(&outcome(ID, Ending::Failed)), None);
     assert_eq!(open.hear(&outcome(ID, Ending::Done)), None);
-    assert_eq!(open.close_silent(caught_up(DEADLINE.after(MARGIN))), []);
+    assert_eq!(open.close_silent(caught_up(DEADLINE)), []);
 }
 
 #[test]
-fn silence_counts_once_the_margin_is_over() {
+fn silence_counts_at_the_deadline() {
     let mut open = open();
-    let end = DEADLINE.after(MARGIN);
-    let just_before = Timestamp(end.0 - 1);
+    let just_before = Timestamp(DEADLINE.0 - 1);
 
     assert!(!open.is_overdue(just_before));
     assert_eq!(open.close_silent(caught_up(just_before)), []);
 
-    assert!(open.is_overdue(end));
-    assert_eq!(open.close_silent(caught_up(end)), [ID]);
+    assert!(open.is_overdue(DEADLINE));
+    assert_eq!(open.close_silent(caught_up(DEADLINE)), [ID]);
     assert_eq!(open.hear(&outcome(ID, Ending::Done)), None);
-    assert!(!open.is_overdue(end));
+    assert!(!open.is_overdue(DEADLINE));
 }
 
 #[test]

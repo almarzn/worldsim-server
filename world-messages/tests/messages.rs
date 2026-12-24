@@ -7,7 +7,7 @@ use std::time::Duration;
 use prost::Message;
 use worldsim_world_messages::{
     CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType, Invalid,
-    Lifetime, Name, Outcome, Position, Timestamp, WorldMessage,
+    Lifetime, MARGIN, Name, Outcome, Position, Timestamp, WorldMessage,
 };
 
 fn name(name: &str) -> Name {
@@ -179,7 +179,12 @@ fn an_event_without_a_real_position_is_refused() {
 #[test]
 fn a_type_of_intention_without_a_lifetime_is_refused() {
     assert!(Lifetime::new(Duration::ZERO).is_err());
-    assert!(Lifetime::new(Duration::from_micros(999)).is_err());
+    assert!(
+        Lifetime::new(MARGIN).is_err(),
+        "the zones would have no time"
+    );
+    assert!(Lifetime::new(MARGIN + Duration::from_micros(999)).is_err());
+    assert!(Lifetime::new(MARGIN + Duration::from_millis(1)).is_ok());
     assert!(Lifetime::new(Lifetime::MAX).is_ok());
     assert!(Lifetime::new(Lifetime::MAX + Duration::from_millis(1)).is_err());
 
@@ -202,6 +207,7 @@ fn the_type_sets_the_deadline() {
         panic!("a valid intention is refused");
     };
     assert_eq!(intention.deadline(), Timestamp(61_000));
+    assert_eq!(intention.zones_stop_at(), Timestamp(46_000));
 }
 
 #[test]
