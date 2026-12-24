@@ -71,8 +71,8 @@ Split the work yourself and run as much as possible in parallel, one worktree pe
 - Run proofs/check.sh in CI.
 - Leave the items under "To decide" open. Bring me what would settle them.
 
-Done when the replay bench loses and duplicates no entity on every failure scenario, and the load
-bench reports every measurement in the architecture for 10,000 bots.
+Done when the replay bench loses no saved entity and duplicates none on every failure scenario, and
+the load bench reports every measurement in the architecture for 10,000 bots.
 
 Show me your split before you launch the agents.
 ```

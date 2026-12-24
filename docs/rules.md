@@ -30,7 +30,7 @@ Each rule has a check. While the check does not exist yet, building it is part o
 
 9. **Whatever reacts in milliseconds stays in the zone server:** positions, sight, shots. It never waits for a slow module.
    Check: the tick code has no bus call that waits for a reply.
-10. **A slow module listens to events and produces intentions.** It neither reads nor writes positions or shots.
+10. **A slow module listens to events, and produces intentions and events of its own.** It neither reads nor writes positions or shots.
     Check: slow modules only depend on the crate that defines events and intentions.
 11. **A message that must not be lost is acknowledged or kept by JetStream.** Receiving it twice changes nothing.
     Check: the replay bench loses, repeats and reorders messages.
@@ -40,30 +40,34 @@ Each rule has a check. While the check does not exist yet, building it is part o
     Check: the gateway crate does not depend on the mapping.
 14. **An intention is short.** Its type sets its lifetime, it has an ID, and it gets one outcome: done, failed or expired. Long memory stays in the module.
     Check: a type without a lifetime is refused. On the replay bench, no intention is still open after its deadline.
+15. **Modules never call each other and never read each other's data.** They publish versioned events, which can gain a field but never lose or change one.
+    Check: no module crate depends on another. CI compares the event schemas with the last release.
+16. **The server ranks the modules. A module never does.** It only sorts its own intentions.
+    Check: an intention has no field for a priority against other modules. On the replay bench, two modules that want the same character follow the configured order.
 
 ## State and failures
 
-15. **Any program can die at any time without stopping the game.** What only it knew is a few seconds old at most. A gateway or a coordinator knows nothing that another one cannot find again.
+17. **Any program can die at any time without stopping the game.** What only it knew is a few seconds old at most, or a passer-by that can be replaced. A gateway or a coordinator knows nothing that another one cannot find again.
     Check: the failure scenarios of both benches, which kill each program in turn.
-16. **A zone saves an entity it receives before it simulates it, and loads one with a new epoch.** The store refuses a save from a former owner. A server that cannot reach the store stops by itself.
+18. **A zone saves an entity it receives before it simulates it, and loads one with a new epoch.** The store refuses a save from a former owner. A server that cannot reach the store stops by itself.
     Check: `proofs/check.sh`, and the crash scenarios of the replay bench.
-17. **What a player earned never goes back.** Money and items change in one database transaction, made by the slow module in charge.
+19. **What a player earned never goes back.** Money and items change in one database transaction, made by the slow module in charge.
     Check: a zone killed in the middle of a sale ends with the money and the item on the same side.
-18. **The tick never waits for the snapshot store or the database.**
+20. **The tick never waits for the snapshot store or the database.**
     Check: the tick code depends on neither client. With a slow store, tick time stays the same on the load bench.
 
 ## Proof
 
-19. **A protocol between servers is modeled before it is coded.**
+21. **A protocol between servers is modeled before it is coded.**
     Check: its model is in `proofs/`, the design passes and every broken variant fails.
-20. **Never weaken a model, a proof or a test to make it pass.** A failure is a finding. Report it.
+22. **Never weaken a model, a proof or a test to make it pass.** A failure is a finding. Report it.
     Check: review of every PR that touches `proofs/` or a test.
-21. **Same seed, same run, on the replay bench.**
+23. **Same seed, same run, on the replay bench.**
     Check: two runs with the same seed end with the same state hash.
-22. **No performance gain without a measurement** before and after, on the same scenario.
+24. **No performance gain without a measurement** before and after, on the same scenario.
     Check: the load bench report is in the PR.
 
 ## Origin
 
-23. **No code, file or name from an existing game enters this repository.** Behaviors are designed here.
+25. **No code, file or name from an existing game enters this repository.** Behaviors are designed here.
     Check: review of every PR.

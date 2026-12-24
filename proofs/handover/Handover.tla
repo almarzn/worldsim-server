@@ -10,6 +10,10 @@
 (*                                                                         *)
 (* Taken for granted: the store never forgets a write it has accepted, and *)
 (* a zone is given to one new server at a time.                            *)
+(*                                                                         *)
+(* The entity is a player, or someone tied to a player, when the store has *)
+(* a record from the start. It is a passer-by when it has none: it gets    *)
+(* one only when it crosses a border, and a crash before that removes it.  *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -25,7 +29,8 @@ CONSTANTS
     NewEpoch,       \* loading an entity from the store gives it a new epoch
     StopWhenCutOff, \* a server cut off from the store stops before its zone is given away
     LoadFromStore,  \* a server loads the entities the store says are its own
-    LoadNewer       \* ... even when it still holds an older, frozen copy
+    LoadNewer,      \* ... even when it still holds an older, frozen copy
+    KeepMarker      \* a removed entity leaves a marker in the store
 
 VARIABLES
     server,         \* server[z]: "up", "cut" (off from the network) or "down"
@@ -33,11 +38,12 @@ VARIABLES
     epoch,          \* epoch[z]: the epoch of the copy that zone z holds
     target,         \* target[z]: where a frozen copy is going
     leftover,       \* leftover[z]: a replaced server of zone z still simulates
-    store,          \* the latest snapshot: which zone owns the entity, and its epoch
+    store,          \* the latest snapshot: which zone owns the entity, and its epoch (0: no record)
+    removed,        \* the universe took the entity out of the world
     net,            \* messages in flight
     handovers, faults
 
-vars == <<server, role, epoch, target, leftover, store, net, handovers, faults>>
+vars == <<server, role, epoch, target, leftover, store, removed, net, handovers, faults>>
 
 Epochs    == 0..(1 + MaxHandovers + 2 * MaxFaults)
 Handovers == [kind : {"handover"}, from : Zones, to : Zones, epoch : Epochs]
@@ -51,18 +57,20 @@ TypeOK ==
     /\ target \in [Zones -> Zones]
     /\ leftover \in [Zones -> BOOLEAN]
     /\ store \in [owner : Zones, epoch : Epochs]
+    /\ removed \in BOOLEAN
     /\ net \subseteq (Handovers \cup Acks \cup Snapshots)
     /\ handovers \in 0..MaxHandovers
     /\ faults \in 0..MaxFaults
 
 Init ==
-    \E home \in Zones :
+    \E home \in Zones, record \in {0, 1} :
         /\ server = [z \in Zones |-> "up"]
         /\ role = [z \in Zones |-> IF z = home THEN "simulates" ELSE "none"]
         /\ epoch = [z \in Zones |-> IF z = home THEN 1 ELSE 0]
         /\ target = [z \in Zones |-> z]
         /\ leftover = [z \in Zones |-> FALSE]
-        /\ store = [owner |-> home, epoch |-> 1]
+        /\ store = [owner |-> home, epoch |-> record]
+        /\ removed = FALSE
         /\ net = {}
         /\ handovers = 0
         /\ faults = 0
@@ -84,13 +92,13 @@ CrossBorder(a, b) ==
     /\ target' = [target EXCEPT ![a] = b]
     /\ net' = net \cup {Handover(a, b, epoch[a] + 1)}
     /\ handovers' = handovers + 1
-    /\ UNCHANGED <<server, leftover, store, faults>>
+    /\ UNCHANGED <<server, leftover, store, faults, removed>>
 
 Resend(a) ==
     /\ KeepSending
     /\ server[a] = "up" /\ role[a] = "frozen"
     /\ net' = net \cup {Handover(a, target[a], epoch[a])}
-    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults, removed>>
 
 IsNew(m) == \/ ~CheckEpoch
             \/ m.epoch > (IF SaveFirst THEN store.epoch ELSE epoch[m.to])
@@ -105,7 +113,7 @@ ReceiveHandover(m) ==
             /\ epoch' = [epoch EXCEPT ![m.to] = m.epoch]
             /\ store' = IF SaveFirst THEN [owner |-> m.to, epoch |-> m.epoch] ELSE store
        ELSE UNCHANGED <<role, epoch, store>>
-    /\ UNCHANGED <<server, target, leftover, handovers, faults>>
+    /\ UNCHANGED <<server, target, leftover, handovers, faults, removed>>
 
 \* The store accepted the save, but the receiver never hears about it.
 LoseSaveReply(m) ==
@@ -114,36 +122,38 @@ LoseSaveReply(m) ==
     /\ server[m.to] = "up" /\ IsNew(m)
     /\ store' = [owner |-> m.to, epoch |-> m.epoch]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<server, role, epoch, target, leftover, net, handovers>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, net, handovers, removed>>
 
 ReceiveAck(m) ==
     /\ m \in net /\ m.kind = "ack"
     /\ server[m.to] = "up"
     /\ role[m.to] = "frozen" /\ m.epoch = epoch[m.to]
     /\ role' = [role EXCEPT ![m.to] = "none"]
-    /\ UNCHANGED <<server, epoch, target, leftover, store, net, handovers, faults>>
+    /\ UNCHANGED <<server, epoch, target, leftover, store, net, handovers, faults, removed>>
 
 LoseMessage(m) ==
     /\ m \in net
     /\ net' = net \ {m}
-    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults, removed>>
 
 -----------------------------------------------------------------------------
 \* Snapshots
 
+\* In the design a snapshot changes nothing here: the store checks it, and the
+\* model does not follow the entity's position or health. So it is only sent in
+\* the variants where it can do harm.
 SendSnapshot(z) ==
+    /\ ~CheckSaves \/ ~SaveFirst
     /\ server[z] = "up" /\ role[z] = "simulates"
     /\ net' = net \cup {Snapshot(z, epoch[z])}
-    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, store, handovers, faults, removed>>
 
-\* A snapshot from the current owner changes nothing here: the model does not
-\* follow the entity's position or health.
 StoreSnapshot(m) ==
     /\ m \in net /\ m.kind = "snapshot"
     /\ \/ ~CheckSaves
        \/ ~SaveFirst /\ m.epoch > store.epoch
     /\ store' = [owner |-> m.from, epoch |-> m.epoch]
-    /\ UNCHANGED <<server, role, epoch, target, leftover, net, handovers, faults>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, net, handovers, faults, removed>>
 
 \* The store gives the entity to this zone, with a newer epoch than the copy
 \* the server holds, if it holds one: the server loads it.
@@ -151,12 +161,22 @@ Load(z) ==
     /\ LoadFromStore
     /\ server[z] = "up" /\ store.owner = z /\ store.epoch > epoch[z]
     /\ role[z] = "none" \/ LoadNewer
+    /\ ~(removed /\ KeepMarker)
     /\ LET e == IF NewEpoch THEN store.epoch + 1 ELSE store.epoch IN
         /\ e \in Epochs
         /\ store' = [store EXCEPT !.epoch = e]
         /\ epoch' = [epoch EXCEPT ![z] = e]
     /\ role' = [role EXCEPT ![z] = "simulates"]
-    /\ UNCHANGED <<server, target, leftover, net, handovers, faults>>
+    /\ UNCHANGED <<server, target, leftover, net, handovers, faults, removed>>
+
+\* The universe removes an entity, such as a passer-by nobody looks at. The
+\* record stays for a while, marked as removed, with its epoch.
+Remove(z) ==
+    /\ server[z] = "up" /\ role[z] = "simulates"
+    /\ removed' = TRUE
+    /\ role' = [role EXCEPT ![z] = "none"]
+    /\ store' = [owner |-> z, epoch |-> IF KeepMarker THEN epoch[z] ELSE 0]
+    /\ UNCHANGED <<server, epoch, target, leftover, net, handovers, faults>>
 
 -----------------------------------------------------------------------------
 \* Failures
@@ -167,26 +187,26 @@ Crash(z) ==
     /\ role' = [role EXCEPT ![z] = "none"]
     /\ epoch' = [epoch EXCEPT ![z] = 0]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<target, leftover, store, net, handovers>>
+    /\ UNCHANGED <<target, leftover, store, net, handovers, removed>>
 
 \* The server runs, but reaches nobody. It cannot tell this from a dead store.
 CutOff(z) ==
     /\ faults < MaxFaults /\ server[z] = "up"
     /\ server' = [server EXCEPT ![z] = "cut"]
     /\ faults' = faults + 1
-    /\ UNCHANGED <<role, epoch, target, leftover, store, net, handovers>>
+    /\ UNCHANGED <<role, epoch, target, leftover, store, net, handovers, removed>>
 
 Reconnect(z) ==
     /\ server[z] = "cut"
     /\ server' = [server EXCEPT ![z] = "up"]
-    /\ UNCHANGED <<role, epoch, target, leftover, store, net, handovers, faults>>
+    /\ UNCHANGED <<role, epoch, target, leftover, store, net, handovers, faults, removed>>
 
 Stop(z) ==
     /\ StopWhenCutOff /\ server[z] = "cut"
     /\ server' = [server EXCEPT ![z] = "down"]
     /\ role' = [role EXCEPT ![z] = "none"]
     /\ epoch' = [epoch EXCEPT ![z] = 0]
-    /\ UNCHANGED <<target, leftover, store, net, handovers, faults>>
+    /\ UNCHANGED <<target, leftover, store, net, handovers, faults, removed>>
 
 \* A new, empty server takes over the zone.
 Replace(z) ==
@@ -196,14 +216,14 @@ Replace(z) ==
     /\ server' = [server EXCEPT ![z] = "up"]
     /\ role' = [role EXCEPT ![z] = "none"]
     /\ epoch' = [epoch EXCEPT ![z] = 0]
-    /\ UNCHANGED <<target, store, net, handovers, faults>>
+    /\ UNCHANGED <<target, store, net, handovers, faults, removed>>
 
 -----------------------------------------------------------------------------
 Next ==
     \/ \E a, b \in Zones : CrossBorder(a, b)
     \/ \E m \in net : \/ ReceiveHandover(m) \/ LoseSaveReply(m) \/ ReceiveAck(m)
                       \/ LoseMessage(m) \/ StoreSnapshot(m)
-    \/ \E z \in Zones : \/ Resend(z) \/ SendSnapshot(z) \/ Load(z)
+    \/ \E z \in Zones : \/ Resend(z) \/ SendSnapshot(z) \/ Load(z) \/ Remove(z)
                         \/ Crash(z) \/ CutOff(z) \/ Reconnect(z) \/ Stop(z) \/ Replace(z)
 
 \* The handover that frozen zone a is waiting on gets through.
@@ -226,8 +246,15 @@ NeverDuplicated ==
 
 \* Never lost: until something fails, a server always holds the entity,
 \* simulated or frozen. After a failure, NeverStuck says that it comes back.
-NeverLost == faults = 0 => \E z \in Zones : role[z] # "none"
+NeverLost == faults = 0 /\ ~removed => \E z \in Zones : role[z] # "none"
 
-\* Never stuck: the entity is always simulated again in the end.
-NeverStuck == []<>(\E z \in Zones : role[z] = "simulates")
+\* Gone for good: nothing brings a removed entity back.
+GoneForGood == removed => \A z \in Zones : role[z] # "simulates"
+
+\* Never stuck: the entity is always simulated again in the end. The one
+\* exception is a passer-by without a record, which a crash may remove.
+NeverStuck ==
+    []<>(\/ \E z \in Zones : role[z] = "simulates"
+         \/ removed
+         \/ store.epoch = 0 /\ faults > 0)
 =============================================================================

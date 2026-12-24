@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about a minute and a half. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes less than a minute. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
@@ -27,9 +27,12 @@ Each variant removes one precaution:
 | `broken-same-epoch` | Loading an entity gives it a new epoch | A late handover creates a second copy |
 | `broken-no-stop` | A server that is cut off stops by itself | The old and the new server both simulate |
 | `broken-load-only-missing` | A server also loads over an older, frozen copy | One lost answer freezes the entity for good |
+| `broken-no-marker` | A removed entity leaves a marker in the store | A late handover brings it back |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
 
-"Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back.
+"Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
+
+The handover design also passes with 3 handovers. That run takes about four minutes, so it is not part of the check: change `MaxHandovers` in `design.cfg` to repeat it.
 
 The handover model takes two things for granted, and the code must provide them:
 

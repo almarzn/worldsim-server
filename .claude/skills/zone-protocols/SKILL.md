@@ -15,7 +15,7 @@ Two protocols can lose or duplicate an entity in ways a test rarely reaches. Eac
 ## Run
 
 ```bash
-proofs/check.sh            # both, about a minute and a half
+proofs/check.sh            # both, less than a minute
 proofs/check.sh handover   # one
 ```
 

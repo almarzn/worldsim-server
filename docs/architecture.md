@@ -21,11 +21,11 @@ Everything below serves these five. When two designs compete, the one that serve
 | **Modular** | Any game, new gameplay modules and new ways to interact plug in without changing the core | The medieval universe and a new slow module are added without touching the core |
 | **Fast** | 10,000 players in one world | 99% of ticks under 35 ms, with 10,000 bots |
 | **Highly available** | Losing a machine never stops the game | Each program is killed in turn, then a whole machine. Its zones are back within 10 s |
-| **Recoverable** | A failure costs a few seconds at most, never a player's progress | The world goes back by less than 5 s. Money and items never go back |
+| **Recoverable** | A failure costs a few seconds at most, never a player's progress | The world goes back by less than 6 s. Money and items never go back |
 
 The numbers are starting limits, to correct once the benches run.
 
-**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every second.
+**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every 5 seconds.
 
 ## Overview
 
@@ -49,7 +49,7 @@ flowchart TB
   clients[Clients]
   mapping[(Game mapping)]
   bus -- events --> universe_slow
-  universe_slow -- intentions --> bus
+  universe_slow -- intentions, own events --> bus
   zone -- events --> bus
   bus -- intentions --> zone
   coordinator <-- load, zone map --> bus
@@ -209,12 +209,22 @@ Planes are the worst case. A separate air layer with very large zones would spar
 
 ## When a zone server dies
 
-Each zone server saves its entities once per second. When it dies, another server loads them and carries on, a second or two behind.
+Each zone server saves what matters to the players every 5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
-3. The new server loads every entity that the store gives to its zone, each with a new epoch.
+3. The new server loads every entity that the store gives to its zone, each with a new epoch. The universe fills the streets with new passers-by.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
+
+**Who gets saved:**
+
+| Entity | When |
+| --- | --- |
+| Players, and the vehicle they use | Every 5 s, if something changed |
+| Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed |
+| Passers-by | Only when they cross a border |
+
+Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
 
 **One record per entity, not per zone.** The record holds the state, the zone that owns it and the epoch. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
@@ -227,6 +237,7 @@ These precautions keep an entity from being lost or simulated twice. The model i
 | Loading an entity gives it a new epoch | A handover sent by the dead server arrives late and creates a second copy |
 | A server that cannot reach the store stops by itself after 3 s, before its lease ends | The old server was only cut off, and it simulates the same entities as the new one |
 | A server also loads an entity when it holds an older, frozen copy | The answer to a save gets lost, and the entity stays frozen for good |
+| An entity that is removed leaves a marker in the store for an hour | A late handover brings it back |
 
 The fourth one needs clocks that run at the same speed, not clocks that show the same time.
 
@@ -241,7 +252,7 @@ pub trait SnapshotStore {
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by entity ID, never by zone. Two zones must compare the same record during a handover.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 50,000 entities of 200 bytes make 50,000 writes and 10 MB per second. The load bench must confirm that the store keeps up. If it does not, untouched passers-by can be saved less often than players.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
 
@@ -287,6 +298,27 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **Silence means expired.** If the zone died, no outcome comes. Once the deadline has passed, the module counts the intention as expired. If two outcomes come, the first one counts.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
+
+### Modules by different authors
+
+- **A module never calls another one, and never reads its data.** It publishes its own events, such as `world.turf_changed.gang-7`, and any other module can listen. The gang module does not know that an economy module raises prices when turf changes hands.
+- **Its events are its public interface.** A new version can add a field, never remove or change one. Anything else is a new type of event.
+- **The server ranks the modules.** Two modules can want the same character at the same time. If each one set its own priority, they would all claim the highest. So whoever runs the server sets the order, and a module only sorts its own intentions.
+
+```toml
+# Set by whoever runs the server, highest rank first.
+modules = ["police", "gangs", "economy"]
+```
+
+The zone applies this order. The higher rank gets the character. The other intention waits until its deadline, or ends as failed if it had already started.
+
+### Several NATS clusters
+
+Everything starts on one cluster of three servers. If it saturates, each group of neighboring zones gets its own cluster, and NATS links them into a [super-cluster](https://docs.nats.io/learn/topologies/super-clusters).
+
+- A message only goes to another cluster if someone there listens to it. Two zones on either side of a group border hear each other, and no zone has to relay anything.
+- Each kept stream lives in one cluster. Saves are split between clusters by entity ID. How to split the kept events is settled when the need comes.
+- The load bench says when to split. The code of the zones does not change.
 
 ## Gateways
 
@@ -401,8 +433,8 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 
 | Measurement | Starting limit |
 | --- | --- |
-| Entities lost or duplicated, crashes included | 0, no tolerance |
-| How far the world goes back after a crash | Under 5 s |
+| Saved entities lost, or any entity duplicated, crashes included | 0, no tolerance |
+| How far the world goes back after a crash | Under 6 s |
 | Zone back after losing its server | Under 10 s |
 | Players carried by twice the zone servers | At least 1.7 times as many |
 | Tick time, 99% of ticks | Under 35 ms, out of 50 available |
