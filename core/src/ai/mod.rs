@@ -2,13 +2,30 @@
 
 mod facts;
 mod names;
+mod run;
 mod score;
 mod tree;
 
 pub use facts::{FactId, Facts};
 pub use names::{FactTable, Id, NameError, Table};
+pub use run::{RestoreError, Run, Saved, Status, Tasks};
 pub use score::{Consideration, Curve, Score, Utility};
 pub use tree::{
     Condition, EventId, EventTable, Pick, StateDef, StateId, TaskId, TaskTable, Tree, TreeBuilder,
     TreeError, Vocabulary,
 };
+
+use crate::Tick;
+
+/// The AI part of the core.
+pub trait Ai {
+    /// Advances one character by one tick, with at most one change of state.
+    fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks);
+}
+
+/// What one step is given.
+pub struct Input<'a> {
+    pub now: Tick,
+    pub facts: &'a dyn Facts,
+    pub events: &'a [EventId],
+}

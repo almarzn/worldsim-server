@@ -1,0 +1,289 @@
+mod common;
+
+use common::{Character, high, names, scored_by};
+use worldsim_core::Tick;
+use worldsim_core::ai::{Pick, Run, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary};
+
+/// A state with one task of the same name.
+fn leaf(name: &str) -> StateDef {
+    StateDef::leaf(name).task(name)
+}
+
+fn group(name: &str, pick: Pick, children: impl IntoIterator<Item = StateDef>) -> StateDef {
+    StateDef::group(name, pick, children).task(name)
+}
+
+fn build(names: &Vocabulary, root: StateDef) -> Tree {
+    TreeBuilder::new(names, root).build().unwrap()
+}
+
+fn best(bonus: f32) -> Pick {
+    Pick::Best {
+        keep_bonus: Score::new(bonus),
+    }
+}
+
+fn states(tree: &Tree, run: &Run) -> Vec<String> {
+    run.save(tree).states
+}
+
+fn two_scored(bonus: f32) -> (Tree, Character) {
+    let names = names(&["root", "a", "b"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            best(bonus),
+            [
+                leaf("a").utility(scored_by("x")),
+                leaf("b").utility(scored_by("y")),
+            ],
+        ),
+    );
+    (tree, Character::new(&names))
+}
+
+#[test]
+fn scores_that_cross_within_the_bonus_do_not_flicker() {
+    let (tree, mut c) = two_scored(0.2);
+    c.set("x", 0.5);
+    c.set("y", 0.4);
+    assert_eq!(c.step(&tree), "+root +a");
+
+    for y in [0.6, 0.4, 0.65, 0.3, 0.69] {
+        c.set("y", y);
+        assert_eq!(c.step(&tree), "", "y = {y}");
+    }
+
+    c.set("y", 0.75);
+    assert_eq!(c.step(&tree), "-a +b");
+    for x in [0.9, 0.6, 0.94] {
+        c.set("x", x);
+        assert_eq!(c.step(&tree), "", "x = {x}");
+    }
+}
+
+#[test]
+fn a_veto_ends_the_active_state_whatever_its_bonus() {
+    let (tree, mut c) = two_scored(1.0);
+    c.set("x", 1.0);
+    c.set("y", 0.1);
+    assert_eq!(c.step(&tree), "+root +a");
+    c.set("x", 0.0);
+    assert_eq!(c.step(&tree), "-a +b");
+}
+
+#[test]
+fn a_state_whose_conditions_stop_holding_is_left() {
+    let names = names(&["root", "a", "b"]);
+    let tree = build(
+        &names,
+        group("root", Pick::First, [leaf("a").when(high("x")), leaf("b")]),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "+root +a");
+    c.set("x", 0.0);
+    assert_eq!(c.step(&tree), "-a +b");
+    // A first-pick group does not look again while the active child stays open.
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "");
+}
+
+#[test]
+fn enter_runs_downwards_exit_upwards_and_shared_states_are_left_alone() {
+    let names = names(&["root", "g", "a1", "a2", "b", "h", "c"]);
+    let a = StateDef::leaf("a")
+        .task("a1")
+        .task("a2")
+        .on_event("go", "b")
+        .on_event("jump", "c");
+    let tree = build(
+        &names,
+        group(
+            "root",
+            Pick::First,
+            [
+                group("g", Pick::First, [a, leaf("b").on_event("go", "a")]),
+                group("h", Pick::First, [leaf("c")]),
+            ],
+        ),
+    );
+    let mut c = Character::new(&names);
+    assert_eq!(c.step(&tree), "+root +g +a1 +a2");
+    assert_eq!(c.step_with(&tree, &["go"]), "-a2 -a1 +b");
+    assert_eq!(c.step_with(&tree, &["go"]), "-b +a1 +a2");
+    assert_eq!(c.step_with(&tree, &["jump"]), "-a2 -a1 -g +h +c");
+    assert_eq!(states(&tree, &c.run), ["root", "h", "c"]);
+    assert_eq!(c.run.since(), Tick(3));
+}
+
+#[test]
+fn done_failed_and_an_event_each_follow_their_transition() {
+    let names = names(&["root", "a", "b", "c", "d"]);
+    let tree = build(
+        &names,
+        group(
+            "root",
+            Pick::First,
+            [
+                leaf("a").on_done("b").on_failed("c").on_event("go", "d"),
+                leaf("b"),
+                leaf("c"),
+                leaf("d"),
+            ],
+        ),
+    );
+    for (status, events, expected) in [
+        (Status::Done, &[][..], "-a +b"),
+        (Status::Failed, &[], "-a +c"),
+        (Status::Running, &["go"], "-a +d"),
+        // An event is looked at before a result.
+        (Status::Done, &["go"], "-a +d"),
+    ] {
+        let mut c = Character::new(&names);
+        c.result("a", status);
+        assert_eq!(c.step(&tree), "+root +a");
+        assert_eq!(c.step_with(&tree, events), expected);
+    }
+}
+
+#[test]
+fn an_unhandled_result_or_event_goes_up_to_the_parent() {
+    let names = names(&["root", "g", "a", "b", "c"]);
+    let g = group("g", Pick::First, [leaf("a")])
+        .on_done("b")
+        .on_event("go", "c");
+    let tree = build(
+        &names,
+        group("root", Pick::First, [g, leaf("b"), leaf("c")]),
+    );
+
+    let mut done = Character::new(&names);
+    done.result("a", Status::Done);
+    done.step(&tree);
+    assert_eq!(done.step(&tree), "-a -g +b");
+
+    let mut event = Character::new(&names);
+    event.step(&tree);
+    assert_eq!(event.step_with(&tree, &["go"]), "-a -g +c");
+}
+
+#[test]
+fn a_result_nothing_handles_starts_the_selection_again() {
+    let names = names(&["root", "a", "b"]);
+    let tree = build(
+        &names,
+        group("root", Pick::First, [leaf("a").when(high("x")), leaf("b")]),
+    );
+    let mut c = Character::new(&names);
+    c.result("b", Status::Failed);
+    assert_eq!(c.step(&tree), "+root +b");
+    // Chosen again, so it is left and entered again.
+    assert_eq!(c.step(&tree), "-b +b");
+    c.set("x", 1.0);
+    assert_eq!(c.step(&tree), "-b +a");
+
+    let alone = build(&names, leaf("root"));
+    let mut c = Character::new(&names);
+    c.result("root", Status::Done);
+    assert_eq!(c.step(&alone), "+root");
+    assert_eq!(c.step(&alone), "-root +root");
+}
+
+#[test]
+fn a_state_is_done_when_all_its_tasks_are_done_and_failed_when_one_fails() {
+    let names = names(&["a1", "a2", "b", "c"]);
+    let a = StateDef::leaf("a")
+        .task("a1")
+        .task("a2")
+        .on_done("b")
+        .on_failed("c");
+    let tree = build(
+        &names,
+        StateDef::group("root", Pick::First, [a, leaf("b"), leaf("c")]),
+    );
+
+    let mut c = Character::new(&names);
+    c.result("a1", Status::Done);
+    assert_eq!(c.step(&tree), "+a1 +a2");
+    assert_eq!(c.step(&tree), "");
+    c.result("a2", Status::Done);
+    assert_eq!(c.step(&tree), "");
+    assert_eq!(c.step(&tree), "-a2 -a1 +b");
+
+    let mut c = Character::new(&names);
+    c.result("a2", Status::Failed);
+    c.step(&tree);
+    assert_eq!(c.step(&tree), "-a2 -a1 +c");
+}
+
+#[test]
+fn there_is_at_most_one_change_per_step() {
+    let names = names(&["a", "b"]);
+    let tree = build(
+        &names,
+        StateDef::group(
+            "root",
+            Pick::First,
+            [leaf("a").on_done("b"), leaf("b").on_done("a")],
+        ),
+    );
+    let mut c = Character::new(&names);
+    c.result("a", Status::Done);
+    c.result("b", Status::Done);
+    assert_eq!(c.step(&tree), "+a");
+    assert_eq!(c.step(&tree), "-a +b");
+    assert_eq!(c.step(&tree), "-b +a");
+}
+
+#[test]
+fn a_group_with_no_child_to_choose_counts_as_failed() {
+    let names = names(&["root", "g", "a", "b"]);
+    let g = group("g", best(0.0), [leaf("a").utility(scored_by("x"))]).on_failed("b");
+    let tree = build(&names, group("root", Pick::First, [g, leaf("b")]));
+    let mut c = Character::new(&names);
+    assert_eq!(c.step(&tree), "+root +g");
+    assert_eq!(c.step(&tree), "-g +b");
+
+    let stuck = build(
+        &names,
+        group("root", Pick::First, [leaf("a").when(high("x"))]),
+    );
+    let mut c = Character::new(&names);
+    assert_eq!(c.step(&stuck), "+root");
+    assert_eq!(c.step(&stuck), "-root +root");
+    c.set("x", 1.0);
+    assert_eq!(c.step(&stuck), "-root +root +a");
+}
+
+#[test]
+fn a_when_transition_fires_once_and_skips_a_closed_target() {
+    let names = names(&["root", "a", "b", "c"]);
+    let root = group(
+        "root",
+        Pick::First,
+        [leaf("a"), leaf("b").when(high("y")), leaf("c")],
+    )
+    .on_when([high("x")], "b")
+    .on_when([high("x")], "c");
+    let tree = build(&names, root);
+    let mut c = Character::new(&names);
+    assert_eq!(c.step(&tree), "+root +a");
+    c.set("x", 1.0);
+    // `b` is closed, so the next transition in the order written applies.
+    assert_eq!(c.step(&tree), "-a +c");
+    assert_eq!(c.step(&tree), "");
+    c.set("y", 1.0);
+    assert_eq!(c.step(&tree), "-c +b");
+}
+
+#[test]
+fn a_run_of_another_tree_starts_over() {
+    let names = names(&["root", "a", "b"]);
+    let deep = build(&names, group("root", Pick::First, [leaf("a")]));
+    let shallow = build(&names, leaf("b"));
+    let mut c = Character::new(&names);
+    c.step(&deep);
+    assert_eq!(c.step(&shallow), "+b");
+}

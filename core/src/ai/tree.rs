@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "step reads these, and arrives in the next commit")]
-
 use super::names::ids;
 use super::score::Utility;
 use super::{Consideration, FactId, FactTable, Facts, Score, Table};

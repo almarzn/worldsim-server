@@ -1,0 +1,330 @@
+use super::score::first_best;
+use super::tree::{Kind, Pick, Trigger, all_hold};
+use super::{Ai, Facts, Input, StateId, TaskId, Tree};
+use crate::Tick;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Running,
+    Done,
+    Failed,
+}
+
+/// How tasks touch the world. The universe implements it.
+///
+/// A task is entered, then ticked at each step, then exited. A task that returned
+/// [`Status::Done`] or [`Status::Failed`] is still ticked while it stays active, and must keep
+/// returning it.
+pub trait Tasks {
+    fn enter(&mut self, task: TaskId);
+    fn tick(&mut self, task: TaskId) -> Status;
+    fn exit(&mut self, task: TaskId);
+}
+
+/// Where one character is. A new one has not started.
+#[derive(Clone, Debug, Default)]
+pub struct Run {
+    pub(crate) path: Vec<StateId>,
+    pub(crate) since: Tick,
+    /// The states of the path that finished at the last step, from the root down.
+    pub(crate) finished: Vec<(usize, Status)>,
+    /// False until `Tasks` has been told about the path, as after a restore.
+    pub(crate) entered: bool,
+}
+
+impl Run {
+    /// The active states, from the root down.
+    pub fn path(&self) -> &[StateId] {
+        &self.path
+    }
+
+    /// When the path last changed.
+    pub fn since(&self) -> Tick {
+        self.since
+    }
+
+    pub fn save(&self, tree: &Tree) -> Saved {
+        Saved {
+            states: self
+                .path
+                .iter()
+                .filter_map(|&s| tree.name(s))
+                .map(str::to_owned)
+                .collect(),
+            since: self.since,
+            finished: self.finished.clone(),
+        }
+    }
+
+    /// Refuses a path that this tree does not have. The caller then starts from a new `Run`.
+    ///
+    /// The first step of a restored run enters the tasks of its whole path.
+    pub fn restore(tree: &Tree, saved: &Saved) -> Result<Run, RestoreError> {
+        let refused = || RestoreError {
+            states: saved.states.clone(),
+        };
+        let path = saved
+            .states
+            .iter()
+            .map(|name| tree.state(name))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(refused)?;
+        if !tree.has_path(&path) {
+            return Err(refused());
+        }
+        let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0);
+        let results_fit = saved
+            .finished
+            .iter()
+            .all(|&(depth, status)| depth < path.len() && status != Status::Running);
+        // A path only stops at a group when that group found no child, which failed it.
+        let end_fits = path.last().is_none_or(|&end| {
+            matches!(tree.get(end).kind, Kind::Leaf)
+                || saved.finished.last() == Some(&(path.len() - 1, Status::Failed))
+        });
+        if !(depths_in_order && results_fit && end_fits) {
+            return Err(refused());
+        }
+        Ok(Run {
+            path,
+            since: saved.since,
+            finished: saved.finished.clone(),
+            entered: false,
+        })
+    }
+}
+
+/// A [`Run`] by state names, to hand a character over or to keep it in a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub states: Vec<String>,
+    pub since: Tick,
+    /// Results not yet acted on, each with the depth of its state.
+    pub finished: Vec<(usize, Status)>,
+}
+
+/// The saved states that this tree cannot resume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreError {
+    pub states: Vec<String>,
+}
+
+/// A new path, and how many of its first states stay active through the change.
+struct Change {
+    path: Vec<StateId>,
+    keep: usize,
+}
+
+fn common(a: &[StateId], b: &[StateId]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+impl Ai for Tree {
+    fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks) {
+        // A run of another tree starts over.
+        if !self.has_path(&run.path) {
+            *run = Run::default();
+        }
+        if run.path.is_empty() {
+            let path = self.descend(vec![Tree::ROOT], input.facts);
+            self.apply(run, Change { path, keep: 0 }, input.now, tasks);
+            run.entered = true;
+        } else {
+            if !run.entered {
+                for &state in &run.path {
+                    self.enter(state, tasks);
+                }
+                run.entered = true;
+            }
+            let change = self
+                .transition(run, input)
+                .or_else(|| self.compare(&run.path, input.facts));
+            if let Some(change) = change {
+                self.apply(run, change, input.now, tasks);
+            }
+        }
+        self.tick(run, tasks);
+    }
+}
+
+impl Tree {
+    fn has_path(&self, path: &[StateId]) -> bool {
+        let mut parent = None;
+        path.iter().enumerate().all(|(depth, &state)| {
+            let fits = match parent {
+                None => depth == 0 && state == Tree::ROOT,
+                Some(parent) => match &self.get(parent).kind {
+                    Kind::Group { children, .. } => children.contains(&state),
+                    Kind::Leaf => false,
+                },
+            };
+            parent = Some(state);
+            fits
+        })
+    }
+
+    /// Whether a state may be active: its conditions hold, and no veto rules it out.
+    fn open(&self, state: StateId, facts: &dyn Facts) -> bool {
+        let found = self.get(state);
+        let scored = found.parent.is_some_and(|parent| {
+            matches!(
+                self.get(parent).kind,
+                Kind::Group {
+                    pick: Pick::Best { .. },
+                    ..
+                }
+            )
+        });
+        all_hold(&found.conditions, facts)
+            && (!scored || self.score(state, facts) > super::Score::ZERO)
+    }
+
+    fn choose(&self, group: StateId, facts: &dyn Facts) -> Option<StateId> {
+        match &self.get(group).kind {
+            Kind::Leaf => None,
+            Kind::Group {
+                pick: Pick::First,
+                children,
+            } => children.iter().copied().find(|&c| self.open(c, facts)),
+            Kind::Group {
+                pick: Pick::Best { .. },
+                children,
+            } => first_best(children.iter().map(|&c| (c, self.score(c, facts)))).map(|best| best.0),
+        }
+    }
+
+    /// Extends a path downwards until a leaf, or a group with no child to choose.
+    fn descend(&self, mut path: Vec<StateId>, facts: &dyn Facts) -> Vec<StateId> {
+        while let Some(child) = path.last().and_then(|&end| self.choose(end, facts)) {
+            path.push(child);
+        }
+        path
+    }
+
+    /// The path a transition to `target` leads to, unless a state on the way is closed.
+    fn path_to(&self, target: StateId, facts: &dyn Facts) -> Option<Vec<StateId>> {
+        let mut path = vec![target];
+        let mut state = target;
+        while let Some(parent) = self.get(state).parent {
+            path.push(parent);
+            state = parent;
+        }
+        path.reverse();
+        path.iter()
+            .all(|&s| self.open(s, facts))
+            .then(|| self.descend(path, facts))
+    }
+
+    fn transition(&self, run: &Run, input: &Input) -> Option<Change> {
+        let facts = input.facts;
+        let upwards = |from: usize| run.path[..=from].iter().rev();
+
+        for &state in upwards(run.path.len() - 1) {
+            for transition in &self.get(state).transitions {
+                let fires = match &transition.on {
+                    Trigger::Event(event) => input.events.contains(event),
+                    Trigger::When(all) => {
+                        !run.path.contains(&transition.to) && all_hold(all, facts)
+                    }
+                    Trigger::Done | Trigger::Failed => false,
+                };
+                if fires && let Some(path) = self.path_to(transition.to, facts) {
+                    let keep = common(&run.path, &path);
+                    return Some(Change { path, keep });
+                }
+            }
+        }
+
+        // A finished state and everything under it start over, even if chosen again.
+        for &(depth, status) in run.finished.iter().rev() {
+            for &state in upwards(depth) {
+                for transition in &self.get(state).transitions {
+                    let fires = matches!(
+                        (&transition.on, status),
+                        (Trigger::Done, Status::Done) | (Trigger::Failed, Status::Failed)
+                    );
+                    if fires && let Some(path) = self.path_to(transition.to, facts) {
+                        let keep = common(&run.path, &path).min(depth);
+                        return Some(Change { path, keep });
+                    }
+                }
+            }
+        }
+
+        let &(depth, _) = run.finished.first()?;
+        let path = self.descend(vec![Tree::ROOT], facts);
+        let keep = common(&run.path, &path).min(depth);
+        Some(Change { path, keep })
+    }
+
+    /// Leaves a closed state, or moves to a child that beats the active one and its bonus.
+    fn compare(&self, path: &[StateId], facts: &dyn Facts) -> Option<Change> {
+        for depth in 1..path.len() {
+            let (parent, active) = (path[depth - 1], path[depth]);
+            let moves = if !self.open(active, facts) {
+                true
+            } else if let Kind::Group {
+                pick: Pick::Best { keep_bonus },
+                ..
+            } = self.get(parent).kind
+            {
+                self.choose(parent, facts).is_some_and(|best| {
+                    self.score(best, facts).get()
+                        > self.score(active, facts).get() + keep_bonus.get()
+                })
+            } else {
+                false
+            };
+            if moves {
+                let path = self.descend(path[..depth].to_vec(), facts);
+                return Some(Change { path, keep: depth });
+            }
+        }
+        None
+    }
+
+    fn enter(&self, state: StateId, tasks: &mut dyn Tasks) {
+        for &task in &self.get(state).tasks {
+            tasks.enter(task);
+        }
+    }
+
+    fn apply(&self, run: &mut Run, change: Change, now: Tick, tasks: &mut dyn Tasks) {
+        let Change { path, keep } = change;
+        if keep == run.path.len() && keep == path.len() {
+            return;
+        }
+        for &state in run.path[keep..].iter().rev() {
+            for &task in self.get(state).tasks.iter().rev() {
+                tasks.exit(task);
+            }
+        }
+        for &state in &path[keep..] {
+            self.enter(state, tasks);
+        }
+        run.path = path;
+        run.since = now;
+    }
+
+    fn tick(&self, run: &mut Run, tasks: &mut dyn Tasks) {
+        run.finished.clear();
+        for (depth, &state) in run.path.iter().enumerate() {
+            let found = self.get(state);
+            let mut done = 0;
+            let mut failed = false;
+            for &task in &found.tasks {
+                match tasks.tick(task) {
+                    Status::Running => {}
+                    Status::Done => done += 1,
+                    Status::Failed => failed = true,
+                }
+            }
+            let childless = depth + 1 == run.path.len() && matches!(found.kind, Kind::Group { .. });
+            if failed || childless {
+                run.finished.push((depth, Status::Failed));
+            } else if done > 0 && done == found.tasks.len() {
+                run.finished.push((depth, Status::Done));
+            }
+        }
+    }
+}
