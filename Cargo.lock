@@ -258,6 +258,9 @@ dependencies = [
 [[package]]
 name = "worldsim-mapping"
 version = "0.1.0"
+dependencies = [
+ "toml",
+]
 
 [[package]]
 name = "worldsim-medieval-rules"
