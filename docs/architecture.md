@@ -73,7 +73,7 @@ Each part of the core is behind an interface and can be replaced alone.
 | --- | --- | --- |
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
-| Navigation and collisions | Paths, rays, contacts | rerecast and Rapier |
+| Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
 | AI | Picks an action, then carries it out | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -519,6 +519,8 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
 
+The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So a zone server must load one built ahead, or it would not be back within 10 s of a crash.
+
 **The bots.** Starting shares, to adjust per scenario:
 
 | Profile | Share | What it stresses |
@@ -589,5 +591,6 @@ They live in [rules.md](rules.md).
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
+- [ ] **Long paths.** A path over 300 m takes about 0.1 ms, but one over 7 km takes about 25 ms, half a tick, and up to 240 ms. Leading option: follow the road graph from far away, and the navigation mesh for the last few hundred meters.
 - [ ] **What joins a module to the bus.** A slow module only depends on `world-messages`, and no crate may put a module and a bus together in one program. Leading option: one small program per module, a new kind of crate in the harness.
 - [ ] **Name of the universe.** “Modern urban” is provisional.
