@@ -9,7 +9,7 @@ mod script;
 mod tree;
 
 pub use facts::{FactId, Facts};
-pub use memory::{Memory, Retention, Trace};
+pub use memory::{Memory, Retention, RetentionTooLong, Trace};
 pub use names::{FactTable, Id, NameError, Table};
 pub use run::{Place, RestoreError, Run, Saved, Status, Tasks};
 pub use score::{Consideration, Curve, Score, Utility};

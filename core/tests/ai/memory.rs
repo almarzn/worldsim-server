@@ -1,16 +1,25 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use worldsim_core::Tick;
-use worldsim_core::ai::{Memory, Retention, Score, Trace};
+use worldsim_core::ai::{Memory, Retention, RetentionTooLong, Score, Trace};
+use worldsim_core::{TICKS_PER_SECOND, Tick};
 
 const HALF_LIFE: u32 = 10;
 
 fn retention(capacity: usize) -> Retention {
-    Retention {
-        half_life: NonZeroU32::new(HALF_LIFE).unwrap(),
-        forget_below: Score::new(0.2),
-        capacity: NonZeroUsize::new(capacity).unwrap(),
-    }
+    Retention::new(
+        NonZeroU32::new(HALF_LIFE).unwrap(),
+        Score::new(0.2),
+        NonZeroUsize::new(capacity).unwrap(),
+    )
+    .unwrap()
+}
+
+fn built(half_life: u32, forget_below: f32) -> Result<Retention, RetentionTooLong> {
+    Retention::new(
+        NonZeroU32::new(half_life).unwrap(),
+        Score::new(forget_below),
+        NonZeroUsize::new(4).unwrap(),
+    )
 }
 
 fn trace(subject: u8, known: char, at: u64, certainty: f32) -> Trace<u8, char> {
@@ -191,4 +200,41 @@ fn extreme_times_neither_overflow_nor_come_back() {
     let mut memory = memory(4, &[trace(1, 'a', 0, 1.0), trace(2, 'b', last, 1.0)]);
     memory.learn(trace(1, 'c', last, 0.3));
     assert_eq!(shown(&memory, last), [(1, 'c', 0.3), (2, 'b', 1.0)]);
+}
+
+#[test]
+fn the_longest_memory_is_ten_minutes() {
+    assert_eq!(TICKS_PER_SECOND, 20);
+    assert_eq!(Retention::LONGEST, 12_000);
+}
+
+#[test]
+fn a_retention_that_remembers_after_ten_minutes_is_refused() {
+    // Forgotten below 0.25, two half-lives: at 12000 that is exactly 0.25 with 6000, still
+    // remembered, and 0.24994 with 5999.
+    assert!(built(5999, 0.25).is_ok());
+    assert_eq!(built(6000, 0.25), Err(RetentionTooLong));
+    // One half-life of 12000 leaves 0.5 at 12000.
+    assert!(built(12_000, 0.5_f32.next_up()).is_ok());
+    assert_eq!(built(12_000, 0.5), Err(RetentionTooLong));
+    assert_eq!(built(u32::MAX, 0.5), Err(RetentionTooLong));
+}
+
+#[test]
+fn a_retention_that_never_forgets_is_refused() {
+    // With a half-life of one tick, nothing is left of the certainty long before 12000.
+    assert_eq!(built(1, 0.0), Err(RetentionTooLong));
+    assert!(built(1, f32::MIN_POSITIVE).is_ok());
+}
+
+#[test]
+fn with_the_longest_retention_nothing_is_remembered_after_ten_minutes() {
+    // 2^(-11999/12000) is 0.500029, above the limit of 0.50000006.
+    let mut memory = Memory::new(built(12_000, 0.5_f32.next_up()).unwrap());
+    memory.learn(trace(1, 'a', 100, 1.0));
+    assert!(recalled(&memory, 1, 100 + 11_999).is_some());
+    for now in [100 + 12_000, 100 + 12_001, u64::MAX] {
+        assert_eq!(recalled(&memory, 1, now), None, "at {now}");
+        assert_eq!(shown(&memory, now), [], "at {now}");
+    }
 }

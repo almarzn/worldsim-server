@@ -53,11 +53,14 @@ fn step(world: &Urban, run: &mut Run, person: &Person) -> String {
 
 fn unthreatened(half_life: u32) -> Person {
     Person {
-        memory: Memory::new(Retention {
-            half_life: NonZeroU32::new(half_life).unwrap(),
-            forget_below: Score::new(0.1),
-            capacity: NonZeroUsize::new(4).unwrap(),
-        }),
+        memory: Memory::new(
+            Retention::new(
+                NonZeroU32::new(half_life).unwrap(),
+                Score::new(0.1),
+                NonZeroUsize::new(4).unwrap(),
+            )
+            .unwrap(),
+        ),
         courage: 0.9,
         health: 1.0,
     }

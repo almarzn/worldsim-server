@@ -3,17 +3,50 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use super::Score;
-use crate::Tick;
+use crate::{TICKS_PER_SECOND, Tick};
 
 /// How well one character remembers. The universe chooses it, per character.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Retention {
-    /// Certainty halves after this many ticks.
-    pub half_life: NonZeroU32,
-    /// Below this, it is forgotten.
-    pub forget_below: Score,
-    /// Beyond this many subjects, the least certain is forgotten.
-    pub capacity: NonZeroUsize,
+    half_life: NonZeroU32,
+    forget_below: Score,
+    capacity: NonZeroUsize,
+}
+
+/// A retention that would remember too long. A character's memory in the zone is short, so that
+/// long memory stays in the slow modules (rule 14): a trace learned with certainty 1 must be
+/// forgotten [`Retention::LONGEST`] ticks later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionTooLong;
+
+impl Retention {
+    /// The ticks of 10 minutes.
+    pub const LONGEST: u64 = 10 * 60 * TICKS_PER_SECOND;
+
+    /// Certainty halves every `half_life` ticks. Below `forget_below`, a trace is forgotten, so
+    /// 0 never forgets and is refused. Beyond `capacity` subjects, the least certain is
+    /// forgotten.
+    pub fn new(
+        half_life: NonZeroU32,
+        forget_below: Score,
+        capacity: NonZeroUsize,
+    ) -> Result<Self, RetentionTooLong> {
+        let surest = Trace {
+            subject: (),
+            known: (),
+            at: Tick(0),
+            certainty: Score::ONE,
+        };
+        let left = certainty_at(&surest, Tick(Self::LONGEST), half_life);
+        if left >= forget_below {
+            return Err(RetentionTooLong);
+        }
+        Ok(Self {
+            half_life,
+            forget_below,
+            capacity,
+        })
+    }
 }
 
 /// What was last known about one subject.
