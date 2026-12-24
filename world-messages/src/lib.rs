@@ -1,1 +1,20 @@
 //! Events, intentions and outcomes: what zone servers and slow modules say to each other.
+//!
+//! This is all that a slow module may depend on (rule 10): the messages, [`WorldBus`] to exchange them, and
+//! [`OpenIntentions`] to end up with one outcome for each intention.
+
+mod bus;
+mod message;
+mod name;
+mod open_intentions;
+mod quantity;
+pub mod schema;
+
+pub use bus::{CaughtUp, Delivery, MAX_MESSAGE, Ticket, TooLarge, WorldBus, WorldNews};
+pub use message::{
+    CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType, Invalid,
+    Outcome, WorldMessage,
+};
+pub use name::{InvalidName, Name};
+pub use open_intentions::OpenIntentions;
+pub use quantity::{InvalidLifetime, Lifetime, MARGIN, NotFinite, Position, Timestamp};
