@@ -1,0 +1,3 @@
+[files]
+# Its captions are in French.
+extend-exclude = ["prototypes/zoning/tools/video.py"]
