@@ -1,0 +1,66 @@
+# worldsim-server
+
+A Rust simulation server for open, multiplayer worlds.
+
+| Read | For |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | How it works, and why |
+| [docs/rules.md](docs/rules.md) | What no agent may deviate from |
+| [proofs/README.md](proofs/README.md) | What is proven, and with which tool |
+| [CLAUDE.md](CLAUDE.md) | The short version an agent loads every time |
+
+## Set up
+
+1. In a terminal, in this folder, run `claude` and trust the folder.
+2. In Claude Code:
+
+   ```
+   /plugin marketplace add michael-denyer/pstack-claude
+   /plugin install pstack@pstack-claude
+   /pstack:setup-pstack
+   ```
+
+3. Check the protocols. This needs Java 11 or later:
+
+   ```bash
+   proofs/check.sh
+   ```
+
+## Playbooks
+
+Playbooks are step lists that the agent follows. Type `/pstack:poteto-mode` and your request, and it picks one. To force one, name it in the request.
+
+| You want to | Playbook | Example |
+|---|---|---|
+| Add something | Feature | `/pstack:poteto-mode add the gateway reconnection` |
+| Fix something | Bug fix | `/pstack:poteto-mode an entity freezes after two quick handovers. Reproduce it first` |
+| Try an idea cheaply | Prototype | `/pstack:poteto-mode prototype two ways to push a Voronoi border` |
+| Make something faster | Perf issue | `/pstack:poteto-mode ticks take 48 ms in the concert scenario. Find out why` |
+| Push one number for hours | Hillclimb | `/pstack:poteto-mode hillclimb the tick time of the rush hour scenario to 25 ms` |
+| Understand something | Investigation | `/pstack:poteto-mode how does a hit cross a border?` |
+| Leave it running | Autonomous run | `/pstack:poteto-mode I am going to bed. Finish the replay bench` |
+
+Every playbook ends with proof on the running program, then a PR.
+
+## First run
+
+This prompt lets the agent split the work itself:
+
+```
+/pstack:poteto-mode Read docs/rules.md and docs/architecture.md. Build the first working version of worldsim-server.
+
+Split the work yourself and run as much as possible in parallel, one worktree per agent.
+
+- Start with the contracts: the traits between parts and the Protobuf messages. Merge them before
+  anything else starts. Changing one later needs its own PR, seen by every agent that uses it.
+- Everyone builds on ZoneLayout with a single zone, then a fixed grid. One dedicated agent looks for
+  the best split on the load bench and reports the numbers. Nobody waits for it.
+- Build the replay bench early. Every other agent needs it to prove its work.
+- Run proofs/check.sh in CI.
+- Leave the items under "To decide" open. Bring me what would settle them.
+
+Done when the replay bench loses and duplicates no entity on every failure scenario except the death
+of a zone server, and the load bench reports every measurement in the architecture for 10,000 bots.
+
+Show me your split before you launch the agents.
+```

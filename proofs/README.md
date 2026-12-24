@@ -1,0 +1,44 @@
+# Proofs
+
+```bash
+proofs/check.sh
+```
+
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about ten seconds. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+
+## Protocols, with TLA+
+
+| Model | In plain words | Explored |
+|---|---|---|
+| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered | 3 zones, 3 handovers |
+| `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
+
+Each variant removes one precaution:
+
+| Variant | What it removes | What goes wrong |
+|---|---|---|
+| `broken-no-freeze` | The sender stops simulating when it sends | Two zones simulate the entity |
+| `broken-no-epoch-check` | An old handover is ignored | A repeated message creates a second copy |
+| `broken-no-ack` | The sender keeps its copy until the acknowledgment | No server holds the entity any more |
+| `broken-no-resend` | The handover is sent again | One lost message freezes the entity for good |
+| `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
+| `open-dead-zone` | Zone servers never die | The entity vanishes. **This gap is open**, see "To decide" in the architecture |
+
+A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
+
+To see a failure step by step, or a chart of the states, use `/pstack:statechart`.
+
+## Code
+
+Nothing here yet, because there is no code. `/pstack:create-formal-verification-skill` sets one up when a crate needs it.
+
+| Question | Tool | Command |
+|---|---|---|
+| Can threads interleave in a bad order? Small, lock-free pieces | [Loom](https://docs.rs/loom) | `RUSTFLAGS="--cfg loom" cargo test --release --lib` |
+| The same, for something too large for Loom | [Shuttle](https://docs.rs/shuttle) | `cargo test`, with `shuttle::check_random` in the test |
+| Does this function hold for every input? | [Kani](https://model-checking.github.io/kani/) | `cargo kani` |
+| Does it hold for any number of zones, with no bound? | [Lean 4](https://lean-lang.org) | Only if a bounded check is not enough |
+
+- Loom and Shuttle only see their own types. Import atomics, locks and threads through one module that switches between them and `std`.
+- Loom tries every order, so keep a test to two or three threads. Shuttle picks orders at random: a pass is evidence, not proof.
+- Kani does not check threads.

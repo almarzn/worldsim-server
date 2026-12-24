@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Check every protocol model. Each design must hold, and each broken variant must fail.
+#
+#   proofs/check.sh            all models
+#   proofs/check.sh handover   one model
+#
+# Needs Java 11 or later. Downloads the TLA+ checker once, pinned by checksum.
+set -euo pipefail
+
+VERSION=v1.7.4
+SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+jar=${TLA2TOOLS_JAR:-${XDG_CACHE_HOME:-$HOME/.cache}/worldsim-server/tla2tools-$VERSION.jar}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+if [ ! -f "$jar" ]; then
+  mkdir -p "$(dirname "$jar")"
+  curl -fsSL -o "$jar.part" "https://github.com/tlaplus/tlaplus/releases/download/$VERSION/tla2tools.jar"
+  mv "$jar.part" "$jar"
+fi
+[ "$(sha256 "$jar")" = "$SHA256" ] || { echo "Wrong checksum for $jar. Delete it and run again." >&2; exit 1; }
+
+failed=0
+for cfg in "$here"/${1:-*}/*.cfg; do
+  dir=$(dirname "$cfg"); area=$(basename "$dir"); variant=$(basename "$cfg" .cfg)
+  run=$work/$area-$variant
+  mkdir "$run"
+  cp "$dir"/*.tla "$cfg" "$run"
+  module=$(basename "$dir"/*.tla .tla)
+  (cd "$run" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$run/states" \
+    -config "$variant.cfg" "$module.tla") >"$run/log" 2>&1 || true
+
+  # A broken variant names the check it must violate on its first line: \* expect: NeverLost
+  # An "open" variant is a gap in the design that nobody has closed yet.
+  expected=$(sed -n '1s/^\\\* expect: //p' "$cfg")
+  if [ -z "$expected" ]; then
+    grep -q 'No error has been found' "$run/log" && verdict=ok || verdict=FAILED
+    detail=$(grep -Eo '[0-9,]+ distinct states found' "$run/log" | tail -1 || true)
+  else
+    grep -Eq "Invariant $expected is violated|Temporal properties were violated" "$run/log" && verdict=ok || verdict=FAILED
+    detail="breaks $expected in $(grep -c '^State [0-9]*:' "$run/log" || true) states, as it should"
+    if [[ $variant == open-* ]]; then
+      if [ "$verdict" = ok ]; then
+        verdict=OPEN; detail="breaks $expected: known gap, see \"To decide\" in docs/architecture.md"
+      else
+        detail="no longer breaks $expected. The gap may be closed: make it part of the design"
+      fi
+    fi
+  fi
+  printf '%-7s %-14s %-24s %s\n' "$verdict" "$area" "$variant" "$detail"
+  if [ "$verdict" = FAILED ]; then failed=1; sed 's/^/    /' "$run/log" | tail -60; fi
+done
+exit $failed

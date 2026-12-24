@@ -1,0 +1,43 @@
+---
+name: zone-protocols
+description: Check the protocols between zone servers with their TLA+ models. Use before and after any change to handovers, ghosts, epochs, acknowledgments, the zone map switch or the coordinator, in the code or in docs/architecture.md.
+---
+
+# Zone protocols
+
+Two protocols can lose or duplicate an entity in ways a test rarely reaches. Each has a model in `proofs/`.
+
+| Model | Promise | Design it follows |
+|---|---|---|
+| `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck | "Crossing a border" in `docs/architecture.md` |
+| `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
+
+## Run
+
+```bash
+proofs/check.sh            # both, about ten seconds
+proofs/check.sh handover   # one
+```
+
+`ok` on a design means the promise holds for the sizes in its `.cfg` file. `ok` on a broken variant means the checker still catches it. `OPEN` is a known gap in the design. Read a failure with `/pstack:statechart`.
+
+## Change a protocol
+
+1. Change the model first, and run it.
+2. If you add a precaution, add a switch for it and a `broken-*.cfg` that turns it off. Its first line names the promise it breaks, such as `\* expect: NeverLost`.
+3. Change `docs/architecture.md` so that it says the same thing as the model.
+4. Change the code. One step in the model is one indivisible step in the code.
+5. Prove the code on the replay bench. The model does not cover it.
+
+## When a design fails
+
+Tell the story in the server's words, step by step: which zone, which message, what went wrong. Then decide which one is wrong:
+
+- **The model does something the servers cannot do.** Fix the model, and say why it was wrong.
+- **The servers can do it.** It is a bug in the design. Report it before you change anything.
+
+Never remove a promise, a message loss or a zone to make a run pass.
+
+## Coverage
+
+No code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
