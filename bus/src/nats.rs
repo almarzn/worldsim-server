@@ -26,7 +26,9 @@ use worldsim_world_messages::{
     CaughtUp, Delivery, Filter, Ticket, Timestamp, TooLarge, WorldBus, WorldMessage, WorldNews,
 };
 
-use crate::{Edge, MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size};
+use crate::{
+    Edge, KNOWS_COPIES_FOR, MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size,
+};
 
 const STREAM: &str = "world";
 const EVERY_WORLD_SUBJECT: &str = "world.*.*";
@@ -77,6 +79,7 @@ impl Nats {
                     name: STREAM.to_owned(),
                     subjects: vec![EVERY_WORLD_SUBJECT.to_owned()],
                     max_age: options.keep_for,
+                    duplicate_window: KNOWS_COPIES_FOR.min(options.keep_for),
                     num_replicas: options.copies,
                     ..Default::default()
                 })
@@ -101,6 +104,7 @@ impl Nats {
                 filter_subjects: filter_subjects(filters),
                 ack_policy: AckPolicy::Explicit,
                 ack_wait: self.options.retry_after,
+                max_ack_pending: i64::try_from(reader.most_unanswered()).unwrap_or(i64::MAX),
                 ..self.start_of(reader)
             };
             tasks.spawn(read(

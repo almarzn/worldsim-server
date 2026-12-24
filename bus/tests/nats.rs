@@ -223,3 +223,18 @@ fn a_server_that_dies_loses_nothing_that_must_be_kept() {
         sender.receive() == Some(ZoneNews::Acknowledged(ticket))
     });
 }
+
+/// `memory.rs` checks what it means.
+#[test]
+fn a_copy_that_comes_after_two_minutes_is_stored_again() {
+    let bench = NatsBench::new();
+    let window = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = async_nats::connect(&bench.server.address).await.unwrap();
+        let stream = async_nats::jetstream::new(client)
+            .get_stream("world")
+            .await
+            .unwrap();
+        stream.cached_info().config.duplicate_window
+    });
+    assert_eq!(window, Duration::from_mins(2));
+}

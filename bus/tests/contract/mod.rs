@@ -2,7 +2,7 @@
 //!
 //! A message may come twice, late, or after a newer one, so no test here may count on the opposite.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use worldsim_bus::{Edge, MustArrive, Passing, Place, Reader, WorldBus, ZoneBus, ZoneNews};
 use worldsim_core::ZoneId;
@@ -36,6 +36,7 @@ macro_rules! each_promise {
             overlapping_filters_change_nothing,
             a_reader_without_filters_hears_nothing,
             a_message_comes_again_until_it_is_acknowledged,
+            a_module_that_answers_nothing_gets_100_messages,
             a_module_picks_up_where_it_stopped,
             a_zone_server_reads_recent_messages_again,
             catching_up_means_that_everything_is_acknowledged,
@@ -230,6 +231,52 @@ pub fn a_message_comes_again_until_it_is_acknowledged(bench: &mut dyn Bench) {
     drain(bench, &mut *reader);
     settle(bench);
     assert_eq!(reader.receive(), None);
+}
+
+pub fn a_module_that_answers_nothing_gets_100_messages(bench: &mut dyn Bench) {
+    let mut writer = writer(bench);
+    let messages: Vec<WorldMessage> = (0..120).map(|id| event(id, "moved", "group-1")).collect();
+    let mut tickets: Vec<Ticket> = messages
+        .iter()
+        .map(|message| writer.publish(message).unwrap())
+        .collect();
+    wait_for(bench, "the messages to be stored", || {
+        while let Some(news) = writer.receive() {
+            tickets.retain(|ticket| news != WorldNews::Stored(*ticket));
+        }
+        tickets.is_empty().then_some(())
+    });
+
+    let mut module = bench.world(Reader::Resume(name("module")), &everything());
+    let now = bench.now();
+    module.catch_up(now);
+    let mut unanswered = BTreeSet::new();
+    for _ in 0..2 * bench.long() {
+        while let Some(news) = module.receive() {
+            if let WorldNews::Message { delivery, .. } = news {
+                unanswered.insert(delivery);
+            }
+        }
+        bench.pass();
+    }
+    assert_eq!(unanswered.len(), 100);
+
+    let mut answered = BTreeSet::new();
+    wait_for(bench, "the module to be caught up", || {
+        for delivery in std::mem::take(&mut unanswered) {
+            module.acknowledge(delivery);
+            answered.insert(delivery);
+        }
+        while let Some(news) = module.receive() {
+            match news {
+                WorldNews::Message { delivery, .. } => _ = unanswered.insert(delivery),
+                WorldNews::CaughtUp(_) => return Some(()),
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        None
+    });
+    assert_eq!(answered.len(), messages.len());
 }
 
 pub fn a_module_picks_up_where_it_stopped(bench: &mut dyn Bench) {
