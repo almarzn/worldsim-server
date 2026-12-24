@@ -1,8 +1,10 @@
 //! Zones split the world between servers.
 //! The rest of the server asks [`ZoneLayout`] and never learns how.
 
+mod grid;
 mod single;
 
+pub use grid::{FixedGrid, GridError, MAX_COORDINATE, MIN_ZONE_SIDE};
 pub use single::SingleZone;
 use worldsim_core::{Vec3, ZoneId};
 

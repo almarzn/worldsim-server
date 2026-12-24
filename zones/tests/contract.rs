@@ -1,7 +1,9 @@
 //! What every [`ZoneLayout`] promises. A new layout joins by adding a case to [`cases`].
 
+use std::num::NonZeroU16;
+
 use worldsim_core::{Vec3, ZoneId};
-use worldsim_zones::{BAND, SingleZone, ZoneLayout};
+use worldsim_zones::{BAND, FixedGrid, GridError, SingleZone, ZoneLayout};
 
 const SEED: u64 = 0x5eed;
 const SAMPLES: usize = 20_000;
@@ -15,13 +17,40 @@ struct Case {
     reach: f32,
 }
 
-fn cases() -> Vec<Case> {
-    vec![Case {
-        name: "single zone",
-        layout: Box::new(SingleZone),
-        zones: vec![ZoneId(0)],
-        reach: 5_000.0,
-    }]
+fn cases() -> Result<Vec<Case>, GridError> {
+    Ok(vec![
+        Case {
+            name: "single zone",
+            layout: Box::new(SingleZone),
+            zones: vec![ZoneId(0)],
+            reach: 5_000.0,
+        },
+        grid("grid of one", -300.0, -300.0, 600.0, 1, 1)?,
+        grid("4 by 3 grid", -1_200.0, -900.0, 600.0, 4, 3)?,
+        grid("row of 5", -1_500.0, -300.0, 600.0, 5, 1)?,
+        grid("uneven grid", -1_234.5, -987.6, 701.3, 3, 4)?,
+    ])
+}
+
+fn grid(
+    name: &'static str,
+    west: f32,
+    south: f32,
+    side: f32,
+    columns: u16,
+    rows: u16,
+) -> Result<Case, GridError> {
+    // Zero overflows, which fails the test.
+    let count = |value: u16| NonZeroU16::MIN.saturating_add(value - 1);
+    let layout = FixedGrid::new(west, south, side, count(columns), count(rows));
+    Ok(Case {
+        name,
+        layout: Box::new(layout?),
+        zones: (0..u32::from(columns) * u32::from(rows))
+            .map(ZoneId)
+            .collect(),
+        reach: 3_000.0,
+    })
 }
 
 /// `SplitMix64`: the same seed gives the same positions on every run.
@@ -62,7 +91,7 @@ fn positions(reach: f32) -> impl Iterator<Item = Vec3> {
 }
 
 #[test]
-fn every_position_has_an_owner() {
+fn every_position_has_an_owner() -> Result<(), GridError> {
     let odd = [
         f32::NAN,
         f32::INFINITY,
@@ -71,7 +100,7 @@ fn every_position_has_an_owner() {
         f32::MIN,
         -0.0,
     ];
-    for case in cases() {
+    for case in cases()? {
         let odd_positions = odd.iter().flat_map(|&a| {
             odd.iter()
                 .flat_map(move |&b| [Vec3::new(a, b, 0.0), Vec3::new(0.0, a, b)])
@@ -87,11 +116,12 @@ fn every_position_has_an_owner() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn every_zone_owns_a_position() {
-    for case in cases() {
+fn every_zone_owns_a_position() -> Result<(), GridError> {
+    for case in cases()? {
         let owners: Vec<ZoneId> = positions(case.reach)
             .map(|position| case.layout.owner(position))
             .collect();
@@ -99,11 +129,12 @@ fn every_zone_owns_a_position() {
             assert!(owners.contains(zone), "{}: {zone:?}", case.name);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn neighbors_are_other_zones_in_ascending_order_and_symmetric() {
-    for case in cases() {
+fn neighbors_are_other_zones_in_ascending_order_and_symmetric() -> Result<(), GridError> {
+    for case in cases()? {
         for &zone in &case.zones {
             let neighbors = case.layout.neighbors(zone);
             assert!(
@@ -122,12 +153,13 @@ fn neighbors_are_other_zones_in_ascending_order_and_symmetric() {
             }
         }
     }
+    Ok(())
 }
 
 /// A ghost goes only to a neighbor, so a neighbor must own whatever is within the band.
 #[test]
-fn positions_within_the_band_belong_to_the_zone_or_a_neighbor() {
-    for case in cases() {
+fn positions_within_the_band_belong_to_the_zone_or_a_neighbor() -> Result<(), GridError> {
+    for case in cases()? {
         let mut random = Random(SEED + 1);
         for from in positions(case.reach) {
             let (dx, dy) = (random.coordinate(BAND), random.coordinate(BAND));
@@ -143,11 +175,13 @@ fn positions_within_the_band_belong_to_the_zone_or_a_neighbor() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn a_zone_that_does_not_exist_has_no_neighbors() {
-    for case in cases() {
+fn a_zone_that_does_not_exist_has_no_neighbors() -> Result<(), GridError> {
+    for case in cases()? {
         assert_eq!(case.layout.neighbors(ZoneId(u32::MAX)), [], "{}", case.name);
     }
+    Ok(())
 }
