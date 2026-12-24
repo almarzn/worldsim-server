@@ -6,6 +6,7 @@
 
 mod build;
 mod search;
+mod store;
 mod tile;
 
 use rapier3d::math::Vector;
@@ -15,6 +16,7 @@ use crate::{Agent, BuildError, Geometry, NoPath, Paths, REACH, convert, convert:
 
 /// The ground that one kind of [`Agent`] can walk on.
 pub struct Navmesh {
+    agent: Agent,
     grid: Grid,
     /// The first polygon of each tile, then the number of polygons.
     first_polygons: Vec<u32>,
@@ -86,6 +88,11 @@ impl Grid {
 impl Navmesh {
     pub fn new(geometry: &Geometry, agent: &Agent) -> Result<Self, BuildError> {
         build::build(geometry, agent)
+    }
+
+    /// Who it was built for.
+    pub fn agent(&self) -> Agent {
+        self.agent
     }
 
     pub fn polygon_count(&self) -> usize {

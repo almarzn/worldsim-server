@@ -36,6 +36,9 @@ fn crossing(from: Vector, to: Vector, left: Vector, right: Vector) -> Vector {
     } else {
         along(from)
     };
+    // Still not finite for a portal without a width. A cost that is not a number would let the
+    // search go around in circles.
+    let share = if share.is_finite() { share } else { 0.0 };
     left + (right - left) * share.clamp(0.0, 1.0)
 }
 
