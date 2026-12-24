@@ -222,7 +222,6 @@ pub struct Map {
     pub drive: Network,
     pub walk: Network,
     pub homes: Vec<Point>,
-    pub square: Point,
     pub runway: [Point; 2],
 }
 
@@ -321,7 +320,6 @@ impl Map {
             drive: Network::new(nodes.clone(), drive),
             walk: Network::new(nodes, walk),
             homes: read_points(&read_words(&dir.join("buildings.bin"))),
-            square: places[0],
             runway: [places[1], places[2]],
         }
     }

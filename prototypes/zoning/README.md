@@ -2,73 +2,83 @@
 
 Which zone layout suits an open-world action game best? This prototype answers with 10,000 simulated players on the real map of Montpellier. It is throwaway code. It is not the load bench, and it measures no tick time.
 
-## Decision rule, written before the first run
+## Decision rule
 
 Every layout sees the same players on the same paths, with 16 servers.
 
-1. **A layout qualifies** if, at rush hour, its busiest server carries less than 2 times the ideal share. Above that, extra servers bring nothing.
-2. **The winner** has the lowest score among those. The score is the geometric mean of three numbers, each divided by the number of the fixed grid: ghosts per entity, handovers per minute, load of the busiest server.
-3. **A win counts** only if it is larger than the spread between seeds, and if it survives other weights.
+1. **No cut interaction.** Two players who fight, chase or travel together are always on the same server. The user set this rule.
+2. **A layout qualifies** if its busiest server carries less than 2 times the ideal share, in the median run of each mood. Above that, extra servers bring nothing.
+3. **The winner** has the lowest score among those. The score is the geometric mean of three numbers, each divided by the number of the fixed grid: ghosts per player, handovers, load of the busiest server.
 
-Load of a server = entities it owns + 0.25 per ghost it receives. The 0.25 is a guess, so other values are tried too.
+Load of a server = players it owns + 0.25 per ghost it receives. The 0.25 is a guess, so other values are tried too.
 
-## Answer: no planes, gang wars
+## Answer
 
-**100 m cells stay ahead of weighted Voronoi, by a small lead.** Hand an entity over only once it is 50 m past the line.
+**100 m cells, with groups that change server together.** Two results, independent of each other:
 
-Mean of 30 runs per layout: rush hour, gang wars and the motorway convoy, 2 mixes of players, 5 seeds. Every layout was tuned again for these conditions.
+1. **The handover rule brings cut interactions to zero, in all five layouts.** No layout does it alone.
+2. **Among the layouts, 100 m cells cost the least.**
 
-| Layout | Score | Ghosts per 100 players | Handovers per player per hour | Busiest server, 1 is ideal | Shots that cross servers |
+Mean of 10 runs per layout: 2 moods, 5 seeds.
+
+| Layout, groups together | Score | Ghosts per 100 players | Handovers per player per hour | Busiest server, 1 is ideal | Cut interactions |
 | --- | --- | --- | --- | --- | --- |
-| **100 m cells** | **0.861** | 30.1 | 7.9 | 1.43 | 3.6% |
-| Weighted Voronoi | 0.891 | 31.3 | 7.3 | 1.66 | 1.8% |
-| k-d tree | 0.948 | 34.4 | 8.1 | 1.62 | 3.1% |
-| Quadtree | 1.021 | 36.8 | 8.6 | 1.80 | 1.8% |
-| Fixed grid | disqualified | 14.8 | 5.2 | 6.95 | 0.5% |
+| **100 m cells** | **0.824** | 24.9 | 7.9 | 1.43 | 0 |
+| Weighted Voronoi | 0.940 | 31.2 | 8.9 | 1.50 | 0 |
+| Quadtree | 1.070 | 37.7 | 9.9 | 1.62 | 0 |
+| k-d tree | disqualified | 26.7 | 8.2 | 2.11 | 0 |
+| Fixed grid | disqualified | 14.5 | 5.3 | 6.35 | 0 |
 
-- **The lead does not pass rule 3.** Cells beat Voronoi by 3.3% on average and on each of the 5 seeds, between 1.5% and 6.1%. The scores of one layout spread more than that from seed to seed. Without the margin the two tie.
-- **Each has its strength.** Cells put 14% less load on the busiest server. Voronoi hands over 7% less and cuts half as many shots between two servers.
-- **The score leaves the cut shots out.** They were added with the gang wars, and the rule was older. Each shot that lands across a border needs an acknowledged message.
-- **Next thing to try:** make a border through a fight cost more in the cell layout. Cells can go around a fight, a straight Voronoi border cannot. This is not measured.
+- **Cells beat Voronoi in 10 runs of 10**, by 6% to 17%. They also win under the eight sets of weights and ghost costs that `report.py score` tries.
+- **Voronoi is the second choice.** Its map changes 2 times in 19 minutes, against 12 for cells.
+- **The group rule is almost free.** With cells it adds 2% of ghosts and 1% of handovers.
+- **The 50 m margin still matters.** Without it, 9% of the handovers of cells bounce back within 5 s, against 1%. Cells still win in 4 runs of 4.
 
-**Gang wars.** 40 gangs of 20 to 80 members meet two by two in 20 places. Members drive there, fight on foot within about 100 m, and shoot once per second. Each war moves to a place close by every 400 s. The shares of `Docs` and `Action` give the planes' part to cars.
+## The group rule
 
-## First study: planes and a concert
+| | Each player alone, cells | Groups together, cells |
+| --- | --- | --- |
+| Shots between two servers | 1.5% | 0 |
+| Chases between two servers | 1.7% | 0 |
+| Friends on two servers | 0.1% | 0 |
 
-100 m cells win. Mean of 30 runs per layout: 3 scenarios, 2 mixes of players, 5 seeds. The score uses the rule above.
+- **A group has one server.** It changes server once every member is 50 m past the line, and all members change at the same step.
+- **A fight keeps its ground.** The circle of 100 m around it belongs to one server until the fight ends. Fights whose circles overlap share one server. A new zone map moves them as a whole.
+- **The two sides join one group when they reach the fight**, before the first shot.
 
-| Layout | Score | Score by seed | Ghosts per 100 players | Handovers per player per hour | Busiest server, 1 is ideal | Back within 5 s |
-| --- | --- | --- | --- | --- | --- | --- |
-| **100 m cells** | **0.885** | 0.878 to 0.897 | 31 | 11.2 | 1.80 | 0.7% |
-| Weighted Voronoi | 0.930 | 0.917 to 0.947 | 35 | 11.9 | 1.74 | 0.04% |
-| k-d tree | 0.983 | | 34 | 12.0 | 2.18 | 0.04% |
-| Quadtree | 1.068 | | 42 | 12.6 | 2.12 | 0.4% |
-| Fixed grid | disqualified | | 15 | 8.5 | 6.91 | 0.07% |
-
-- **The margin decides the winner.** Without it, cells and Voronoi tie: 0.931 against 0.939, less than the spread between seeds. Cells follow streets, so 9% of their handovers bounced. The margin was added after the tuning runs showed those bounces.
-- **The win holds** for the eight sets of weights and ghost costs that `report.py score` tries.
-- **Voronoi stays a good second.** It balances slightly better and changes its map less often: 0 to 6 times in 19 minutes, against 1 to 16 for cells.
-- **The fixed grid looks cheap because it does not share the work.** One server owns 39% to 47% of the players.
-- **A concert has no good answer.** With 2,000 players on one square, the busiest server carries over 2 times the ideal share in every layout (median of the concert runs). Splitting the crowd copies it to the neighbors.
-- **A separate layer for planes removes 31% of the handovers**, measured with cells and a 25 m margin. Planes are 2% to 5% of the players and cause about a third of the handovers. The layer takes one of the 16 servers.
-- **Twice the servers** carry 1.8 times the players at rush hour, 1.6 with the convoy and 1.3 at the concert, with cells and a 25 m margin. The architecture asks for 1.7.
+**What a real server must add.** Here the groups are known in advance. In a game, a player can shoot a stranger across a border. That first shot crosses, then both sides can join one group. Handing over a whole group at one step is not modelled in `proofs/` either.
 
 ## What was simulated
 
 - **Map:** 32 by 24 km around Montpellier, from the BBBike extract of OpenStreetMap, SHA-256 `5b45dfff...`. Real streets, one-way roads, the A9 and the airport runway.
-- **Players:** half start where buildings are, half around the center. `Docs` uses the shares of `docs/architecture.md`. `Action` has 45% cars, 10% motorbikes on the motorway and 5% planes.
+- **Group sizes:** a bell curve around 1.5. Measured on 20,000 draws: 32% of 1, 32% of 2, 21% of 3, 9% of 4, 3% of 5, and 2% from 6 to 12. The sides of a fight follow the same curve, and one fight in four is uneven by one.
+- **Where:** 200 spots attract players unevenly. 96% of the 100 m squares are empty at any moment, and the fullest 1% hold 55% of the players.
+- **Moving:** alone or in groups, standing, on foot, by car with 4 seats, by motorbike with 2. A large group takes several cars that follow each other. Planes are 1% of the players and use the same zones as the ground.
+- **Chases:** a car with 1 or 2 fugitives, then 2 or 3 cars of 2 hunters, 1.5 to 5 s behind.
+- **Fights:** two sides drive to a spot, shoot from two buildings 60 m apart, once per second each, then go to a spot nearby. A duel lasts about one minute, a large fight up to five.
+- **`Calm`:** about 20 fights and 30 chases at any moment. **`Wild`:** about 80 fights and 100 chases.
 - **Time:** 20 minutes per run, 10 steps per second. The first minute is not measured.
-- **Fairness:** every layout got its own settings on seeds 101 and 102. Results use seeds 1 to 5. `results/no-planes-candidates.tsv` lists the settings tried for the second study. Adaptive layouts see the same census and wait 30 s between two maps.
+- **Fairness:** every layout got its own settings on seeds 101 and 102, from `results/candidates.tsv`. Results use seeds 1 to 5. Adaptive layouts see the same census and wait 30 s between two maps.
 - **Updates:** 20 per second per ghost. Traffic from servers to gateways is the same for every layout, so it is left out.
 
 ## What this does not tell you
 
-- **No tick time.** Load is a count of entities, not milliseconds. The load bench still has to confirm the choice.
+- **No tick time.** Load is a count of players, not milliseconds. The load bench still has to confirm the choice.
 - **Players only.** Characters run by the server would add ghosts and handovers.
-- **The probes are approximate.** Ghosts come from 24 points around each entity. `tools/check.py` recounts them from the recording with another method and finds at most 2.3% of difference.
+- **The shares are guesses.** How many people walk, drive or fight comes from the user's description, not from a real game.
+- **The probes are approximate.** Ghosts come from 24 points around each player. `tools/check.py` recounts two recordings with another method. It finds at most 1% of difference on ghosts, and exactly the same cut interactions.
+
+## Earlier studies
+
+| Players | Best | Second | Commit |
+| --- | --- | --- | --- |
+| Planes and a concert of 2,000 | Cells 0.885 | Voronoi 0.930 | `5843726` |
+| Large gang wars, no planes | Cells 0.861 | Voronoi 0.891, within the spread | `0d7459e` |
+
+A separate layer for planes removed 31% of the handovers in the first study, where planes were 2% to 5% of the players. At 1% it is left out for now, at the user's request.
 
 ## Run it again
 
-`run.sh WORK_DIR` downloads the map, repeats the final runs of both studies, recounts the recordings and draws the video. `results/` holds the numbers behind this page. The map changes every week, so a new download gives slightly different numbers.
+`run.sh WORK_DIR` downloads the map, repeats the final runs, recounts the recordings and draws the video. `results/` holds the numbers behind this page. The map changes every week, so a new download gives slightly different numbers.
 
 Map data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).

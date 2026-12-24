@@ -1,64 +1,56 @@
+//! The simulated players: loners, pairs, cars with a crew, chases, small gang wars, a few planes.
+
+use std::collections::VecDeque;
+
 use crate::map::{EAST, Map, NORTH, Network, Point, SOUTH, Tree, WEST, distance};
 use crate::random::Random;
 
 pub const PLAYERS: usize = 10_000;
 pub const STEP: f32 = 0.1;
+/// The group of a player who interacts with nobody.
+pub const ALONE: u32 = u32::MAX;
 
+/// What a player is doing. It only picks the color in the video.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind {
-    Still,
-    Pedestrian,
-    Runner,
-    Car,
-    Motorbike,
-    Plane,
+pub enum Role {
+    Idle,
+    Walk,
+    Drive,
+    Ride,
+    Fly,
+    Fugitive,
+    Hunter,
+    GangA,
+    GangB,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scenario {
-    RushHour,
-    Concert,
-    GangWar,
-    Convoy,
+pub enum Mood {
+    /// 100 pairs of gangs, of which about 20 shoot at any moment, and 30 chases.
+    Calm,
+    /// 400 pairs of gangs, of which about 80 shoot at any moment, and 100 chases.
+    Wild,
 }
 
-pub const SCENARIOS: [Scenario; 4] = [
-    Scenario::RushHour,
-    Scenario::Concert,
-    Scenario::GangWar,
-    Scenario::Convoy,
-];
+pub const MOODS: [Mood; 2] = [Mood::Calm, Mood::Wild];
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mix {
-    /// The shares of docs/architecture.md.
-    Docs,
-    /// More vehicles and more planes.
-    Action,
-}
-
-pub const MIXES: [Mix; 2] = [Mix::Docs, Mix::Action];
-
-impl Mix {
-    /// Pedestrian, runner, car, motorbike and plane. The rest stands still.
-    fn shares(self, planes: bool) -> [f32; 5] {
-        let [walk, run, drive, ride, fly] = match self {
-            Mix::Docs => [0.43, 0.02, 0.18, 0.05, 0.02],
-            Mix::Action => [0.23, 0.02, 0.45, 0.10, 0.05],
-        };
-        if planes {
-            [walk, run, drive, ride, fly]
-        } else {
-            [walk, run, drive + fly, ride, 0.0]
-        }
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Stand,
+    Walk,
+    Drive,
+    /// Drives where `run_war` sends it, then waits.
+    Gang,
+    Ride,
+    /// Along the whole motorway, back and forth.
+    Motorway,
+    Fly,
 }
 
 enum Route {
     Stay,
     Walk(Vec<u32>),
     Follow(usize),
-    Crowd(Point),
     Fly(Flight),
 }
 
@@ -72,64 +64,119 @@ enum Flight {
     TakeOff,
 }
 
-pub struct Player {
-    pub kind: Kind,
-    pub at: Point,
-    pub altitude: f32,
+/// Something that moves on its own: one walker who leads friends, one vehicle, one plane.
+struct Mover {
+    way: Way,
+    at: Point,
+    altitude: f32,
     heading: f32,
     speed: f32,
     pace: f32,
+    home: Point,
     node: u32,
     edge: u32,
     done: f32,
     wait: f32,
     route: Route,
-    convoy: bool,
-    fan: bool,
-    fighter: Option<Fighter>,
     toward_east: bool,
 }
 
-/// Two gangs that meet somewhere, fight, then meet somewhere else.
-struct War {
-    place: usize,
-    moves_at: f32,
+pub struct Player {
+    pub role: Role,
+    pub at: Point,
+    pub altitude: f32,
+    /// Players of one group interact, so a border must not run between them.
+    pub group: u32,
+    offset: Point,
 }
 
-#[derive(Clone, Copy)]
+/// Players who follow the same mover: walkers side by side, or vehicles one behind another.
+struct Convoy {
+    first: usize,
+    mover: usize,
+    /// Seconds each player travels behind the leader.
+    delays: Vec<f32>,
+    trail: VecDeque<(Point, f32)>,
+}
+
+struct Chase {
+    active: bool,
+    until: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Driving,
+    Fighting,
+    Returning,
+}
+
 struct Fighter {
-    war: usize,
-    side: f32,
-    /// The place this player drives to or fights at.
+    spot: Point,
+    wait: f32,
+}
+
+struct Gang {
+    first: usize,
+    mover: usize,
+    fighters: Vec<Fighter>,
+    stage: Stage,
+}
+
+struct War {
     place: usize,
-    fighting: bool,
+    /// Halfway between the two buildings the gangs shoot from.
+    site: Point,
+    angle: f32,
+    /// Unknown until both gangs are there.
+    ends: f32,
+    gangs: [Gang; 2],
+}
+
+enum Party {
+    Friends(Convoy),
+    Chase(Convoy, Chase),
+    War(War),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link {
+    Companions,
+    Chase,
+    Shot,
+}
+
+impl Convoy {
+    fn new(first: usize, mover: usize, delays: Vec<f32>) -> Self {
+        Self {
+            first,
+            mover,
+            delays,
+            trail: VecDeque::new(),
+        }
+    }
 }
 
 /// Destinations that many players share, computed once for all runs.
 pub struct Destinations {
     trees: Vec<Tree>,
-    anywhere: std::ops::Range<usize>,
-    center: std::ops::Range<usize>,
-    motorway: [usize; 2],
-    square: usize,
-    walk_to_square: Tree,
+    spots: usize,
 }
 
-const ANYWHERE: usize = 160;
-const CENTER: usize = 40;
+const SPREAD_SPOTS: usize = 160;
+const TOWN_SPOTS: usize = 40;
 
 impl Destinations {
     pub fn new(map: &Map) -> Self {
         let mut random = Random(7);
-        let mut goals: Vec<u32> = (0..ANYWHERE)
+        let mut goals: Vec<u32> = (0..SPREAD_SPOTS)
             .map(|_| map.drive.nearest(map.homes[random.below(map.homes.len())]))
             .collect();
-        goals.extend((0..CENTER).map(|_| {
+        goals.extend((0..TOWN_SPOTS).map(|_| {
             map.drive
                 .nearest((random.bell() * 900.0, random.bell() * 900.0))
         }));
         goals.extend(map.drive.motorway_ends());
-        goals.push(map.drive.nearest(map.square));
         let trees = std::thread::scope(|s| {
             let parts: Vec<_> = goals
                 .chunks(goals.len().div_ceil(4))
@@ -142,11 +189,7 @@ impl Destinations {
         });
         Self {
             trees,
-            anywhere: 0..ANYWHERE,
-            center: ANYWHERE..ANYWHERE + CENTER,
-            motorway: [ANYWHERE + CENTER, ANYWHERE + CENTER + 1],
-            square: ANYWHERE + CENTER + 2,
-            walk_to_square: map.walk.tree(map.walk.nearest(map.square)),
+            spots: SPREAD_SPOTS + TOWN_SPOTS,
         }
     }
 }
@@ -154,489 +197,563 @@ impl Destinations {
 pub struct World<'a> {
     map: &'a Map,
     destinations: &'a Destinations,
-    scenario: Scenario,
     random: Random,
+    /// Running total of how much each spot attracts, so that most of the map stays empty.
+    pull: Vec<f32>,
     pub time: f32,
     pub players: Vec<Player>,
-    wars: Vec<War>,
-    /// Shooter and target of each shot of the last second.
-    pub shots: Vec<(usize, usize)>,
+    movers: Vec<Mover>,
+    parties: Vec<Party>,
+    /// The party and the middle of each fight, from the first gang's arrival to the last one's leave.
+    pub fights: Vec<(usize, Point)>,
+    /// Pairs of players who interacted during the last second.
+    pub links: Vec<(usize, usize, Link)>,
 }
 
-const CONCERT_START: f32 = 240.0;
-const CONCERT_FANS: usize = 2_000;
-const WARS: usize = 20;
-const GANG_SIZES: std::ops::RangeInclusive<usize> = 20..=80;
-const WAR_LASTS: f32 = 400.0;
-const CONVOY: usize = 200;
-const RUSH: std::ops::Range<f32> = 180.0..780.0;
+const RUN: f32 = 4.0;
+const SHOOTS_WITHIN: f32 = 80.0;
 const CRUISE_SPEED: f32 = 250.0;
 const CRUISE_ALTITUDE: f32 = 900.0;
 
 fn turn(heading: f32, at: Point, goal: Point, limit: f32) -> f32 {
     let wanted = (goal.1 - at.1).atan2(goal.0 - at.0);
-    let mut gap = wanted - heading;
-    while gap > std::f32::consts::PI {
-        gap -= std::f32::consts::TAU;
-    }
-    while gap < -std::f32::consts::PI {
-        gap += std::f32::consts::TAU;
-    }
-    heading + gap.clamp(-limit, limit)
+    let gap = (wanted - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+    heading + (gap - std::f32::consts::PI).clamp(-limit, limit)
 }
 
 fn approach(value: f32, goal: f32, step: f32) -> f32 {
     value + (goal - value).clamp(-step, step)
 }
 
+fn toward(at: Point, goal: Point, stride: f32) -> Point {
+    let gap = distance(at, goal);
+    if gap <= stride {
+        return goal;
+    }
+    (
+        at.0 + (goal.0 - at.0) / gap * stride,
+        at.1 + (goal.1 - at.1) / gap * stride,
+    )
+}
+
+/// Share of the players outside chases and fights who live that way. The rest drives.
+const CROWD: [(Way, f32); 6] = [
+    (Way::Fly, 0.01),
+    (Way::Motorway, 0.03),
+    (Way::Ride, 0.05),
+    (Way::Stand, 0.2),
+    (Way::Walk, 0.36),
+    (Way::Drive, 1.0),
+];
+
 impl<'a> World<'a> {
-    pub fn new(
-        map: &'a Map,
-        destinations: &'a Destinations,
-        scenario: Scenario,
-        mix: Mix,
-        planes: bool,
-        seed: u64,
-    ) -> Self {
+    pub fn new(map: &'a Map, destinations: &'a Destinations, mood: Mood, seed: u64) -> Self {
         let mut world = Self {
             map,
             destinations,
-            scenario,
             random: Random(seed),
+            pull: Vec::new(),
             time: 0.0,
             players: Vec::with_capacity(PLAYERS),
-            wars: Vec::new(),
-            shots: Vec::new(),
+            movers: Vec::new(),
+            parties: Vec::new(),
+            fights: Vec::new(),
+            links: Vec::new(),
         };
-        let mut kinds = Vec::with_capacity(PLAYERS);
-        let moving = [
-            Kind::Pedestrian,
-            Kind::Runner,
-            Kind::Car,
-            Kind::Motorbike,
-            Kind::Plane,
-        ];
-        for (kind, share) in moving.into_iter().zip(mix.shares(planes)) {
-            kinds.extend(std::iter::repeat_n(
-                kind,
-                (share * PLAYERS as f32).round() as usize,
-            ));
+        let mut total = 0.0;
+        for _ in 0..destinations.spots {
+            total += (1.2 * world.random.bell()).exp();
+            world.pull.push(total);
         }
-        kinds.resize(PLAYERS, Kind::Still);
-        let mut bikes = 0;
-        for kind in kinds {
-            bikes += (kind == Kind::Motorbike) as usize;
-            let convoy = scenario == Scenario::Convoy && kind == Kind::Motorbike && bikes <= CONVOY;
-            let player = world.spawn(kind, convoy.then_some(bikes));
-            world.players.push(player);
+        let (wars, chases) = match mood {
+            Mood::Calm => (100, 30),
+            Mood::Wild => (400, 100),
+        };
+        (0..wars).for_each(|_| world.add_war());
+        (0..chases).for_each(|_| world.add_chase());
+        let others = (PLAYERS - world.players.len()) as f32;
+        for (way, share) in CROWD {
+            let end = (world.players.len() + (others * share) as usize).min(PLAYERS);
+            while world.players.len() < end {
+                let count = world.headcount().min(end - world.players.len());
+                world.add_friends(way, count);
+            }
         }
-        if scenario == Scenario::GangWar {
-            world.raise_gangs();
-        }
+        world.place_players();
         world
     }
 
-    /// Gang members come from every kind of player except runners and riders, and drive to fights.
-    fn raise_gangs(&mut self) {
-        let mut able: Vec<usize> = (0..PLAYERS)
-            .filter(|&i| {
-                matches!(
-                    self.players[i].kind,
-                    Kind::Still | Kind::Pedestrian | Kind::Car
-                )
-            })
-            .collect();
-        for war in 0..WARS {
-            let place = self.battlefield(None);
-            let moves_at = self.random.between(100.0, WAR_LASTS);
-            self.wars.push(War { place, moves_at });
-            for side in [-1.0, 1.0] {
-                let span = GANG_SIZES.end() - GANG_SIZES.start() + 1;
-                for _ in 0..GANG_SIZES.start() + self.random.below(span) {
-                    let member = able.swap_remove(self.random.below(able.len()));
-                    let from = self.place(place);
-                    let near = (
-                        from.0 + self.random.bell() * 600.0,
-                        from.1 + self.random.bell() * 600.0,
-                    );
-                    let node = self.map.drive.nearest(near);
-                    let player = &mut self.players[member];
-                    player.kind = Kind::Car;
-                    player.node = node;
-                    player.at = self.map.drive.nodes[node as usize];
-                    player.route = Route::Follow(place);
-                    player.fighter = Some(Fighter {
-                        war,
-                        side,
-                        place,
-                        fighting: false,
-                    });
-                }
-            }
-        }
+    fn spot(&mut self) -> usize {
+        let draw = self.random.unit() * self.pull[self.pull.len() - 1];
+        self.pull
+            .partition_point(|p| *p <= draw)
+            .min(self.pull.len() - 1)
     }
 
     fn place(&self, tree: usize) -> Point {
         self.map.drive.nodes[self.destinations.trees[tree].target as usize]
     }
 
-    /// The first fight is in town half of the time. The next ones move to a place close by.
-    fn battlefield(&mut self, last: Option<usize>) -> usize {
-        let Some(last) = last else {
-            let range = if self.random.unit() < 0.5 {
-                self.destinations.center.clone()
-            } else {
-                self.destinations.anywhere.clone()
-            };
-            return range.start + self.random.below(range.len());
+    fn around(&mut self, center: Point, reach: f32) -> Point {
+        (
+            center.0 + self.random.bell() * reach,
+            center.1 + self.random.bell() * reach,
+        )
+    }
+
+    /// Four players out of five live around a popular spot, the last one in any building.
+    fn home(&mut self) -> Point {
+        if self.random.unit() < 0.2 {
+            return self.map.homes[self.random.below(self.map.homes.len())];
+        }
+        let spot = self.spot();
+        self.around(self.place(spot), 180.0)
+    }
+
+    fn network(&self, way: Way) -> &'a Network {
+        match way {
+            Way::Stand | Way::Walk => &self.map.walk,
+            _ => &self.map.drive,
+        }
+    }
+
+    fn add_mover(&mut self, way: Way, home: Point) -> usize {
+        let node = match way {
+            Way::Motorway => self.motorway_node(),
+            _ => self.network(way).nearest(home),
         };
+        let mut mover = Mover {
+            way,
+            at: self.network(way).nodes[node as usize],
+            altitude: 0.0,
+            heading: self.random.between(-3.1, 3.1),
+            speed: 0.0,
+            pace: self.random.between(0.8, 1.3),
+            home,
+            node,
+            edge: u32::MAX,
+            done: 0.0,
+            wait: self.random.between(0.0, 20.0),
+            route: Route::Stay,
+            toward_east: self.random.unit() < 0.5,
+        };
+        if way == Way::Fly {
+            mover.at = self.waypoint();
+            mover.speed = CRUISE_SPEED;
+            mover.altitude = CRUISE_ALTITUDE;
+            let (goal, left) = (self.waypoint(), self.random.below(8) as u8);
+            mover.route = Route::Fly(Flight::Cruise { goal, left });
+        }
+        self.movers.push(mover);
+        self.movers.len() - 1
+    }
+
+    fn motorway_node(&mut self) -> u32 {
+        let [west, east] = [0, 1].map(|i| &self.destinations.trees[self.destinations.spots + i]);
+        let mut path = vec![west.target];
+        while let Some(edge) = east.next(path[path.len() - 1]) {
+            path.push(self.map.drive.edges[edge as usize].to);
+        }
+        path[self.random.below(path.len())]
+    }
+
+    fn add_players(&mut self, role: Role, count: usize, spread: f32) -> usize {
+        let first = self.players.len();
+        for _ in 0..count {
+            let offset = self.around((0.0, 0.0), spread);
+            self.players.push(Player {
+                role,
+                at: (0.0, 0.0),
+                altitude: 0.0,
+                group: ALONE,
+                offset,
+            });
+        }
+        first
+    }
+
+    /// A bell curve around 1.5: as many of 1 as of 2, then a fast drop. Then 2% of 7 to 12.
+    fn headcount(&mut self) -> usize {
+        if self.random.unit() < 0.02 {
+            return 7 + self.random.below(6);
+        }
+        loop {
+            let size = (1.5 + 1.5 * self.random.bell()).round();
+            if size >= 1.0 {
+                return size as usize;
+            }
+        }
+    }
+
+    fn add_friends(&mut self, way: Way, count: usize) {
+        // Role, meters between friends, seats per vehicle.
+        let (role, spread, seats) = match way {
+            Way::Stand => (Role::Idle, 1.5, count),
+            Way::Walk => (Role::Walk, 1.5, count),
+            Way::Drive | Way::Gang => (Role::Drive, 0.7, 4),
+            Way::Ride | Way::Motorway => (Role::Ride, 0.3, 2),
+            Way::Fly => (Role::Fly, 0.7, count),
+        };
+        let first = self.add_players(role, count, spread);
+        let home = self.home();
+        let mover = self.add_mover(way, home);
+        let delays = (0..count).map(|i| (i / seats) as f32 * 1.2).collect();
+        self.parties
+            .push(Party::Friends(Convoy::new(first, mover, delays)));
+    }
+
+    /// One or two fugitives in a car, and two or three cars of two hunters behind them.
+    fn add_chase(&mut self) {
+        let crew = 1 + self.random.below(2);
+        let first = self.add_players(Role::Fugitive, crew, 0.7);
+        let mut delays = vec![0.0; crew];
+        for car in 0..2 + self.random.below(2) {
+            self.add_players(Role::Hunter, 2, 0.7);
+            let delay = 1.5 + car as f32 * 1.2 + self.random.unit();
+            delays.extend([delay; 2]);
+        }
+        let home = self.home();
+        let mover = self.add_mover(Way::Drive, home);
+        self.movers[mover].pace = 1.7;
+        let until = self.random.between(60.0, 180.0);
+        let chase = Chase {
+            active: true,
+            until,
+        };
+        self.parties
+            .push(Party::Chase(Convoy::new(first, mover, delays), chase));
+    }
+
+    /// Two sides, who drive to the same place and shoot from two buildings.
+    fn add_war(&mut self) {
+        let place = self.spot();
+        let size = self.headcount();
+        // One fight in four is uneven by one.
+        let other = size + (self.random.unit() < 0.25) as usize;
+        let gangs = [(Role::GangA, size), (Role::GangB, other)].map(|(role, count)| {
+            let first = self.add_players(role, count, 2.0);
+            let start = self.around(self.place(place), 400.0);
+            let mover = self.add_mover(Way::Gang, start);
+            self.movers[mover].route = Route::Follow(place);
+            let fighters = (0..count)
+                .map(|_| Fighter {
+                    spot: start,
+                    wait: 0.0,
+                })
+                .collect();
+            Gang {
+                first,
+                mover,
+                fighters,
+                stage: Stage::Driving,
+            }
+        });
+        let war = War {
+            place,
+            site: self.building_near(place),
+            angle: self.random.between(0.0, std::f32::consts::TAU),
+            ends: f32::INFINITY,
+            gangs,
+        };
+        self.parties.push(Party::War(war));
+    }
+
+    fn building_near(&mut self, place: usize) -> Point {
+        let wanted = self.around(self.place(place), 120.0);
+        let homes = &self.map.homes;
+        *homes
+            .iter()
+            .min_by(|a, b| distance(**a, wanted).total_cmp(&distance(**b, wanted)))
+            .expect("the map has buildings")
+    }
+
+    /// One of the eight closest spots.
+    fn next_battle(&mut self, last: usize) -> usize {
         let gap = |tree: &usize| distance(self.place(last), self.place(*tree));
-        let mut places: Vec<usize> = (self.destinations.anywhere.start
-            ..self.destinations.center.end)
-            .filter(|tree| gap(tree) > 300.0)
+        let mut places: Vec<usize> = (0..self.destinations.spots)
+            .filter(|t| gap(t) > 300.0)
             .collect();
         places.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
         places[self.random.below(8)]
     }
 
-    /// The war of each player, from 1, or 0 for a player who fights in none.
-    pub fn wars(&self) -> Vec<u8> {
-        let war = |p: &Player| p.fighter.map_or(0, |f| f.war as u8 + 1);
-        self.players.iter().map(war).collect()
-    }
-
-    /// Each fighter on site shoots once at a random enemy on site.
-    pub fn fire(&mut self) {
-        let mut sides = vec![[const { Vec::new() }; 2]; self.wars.len()];
-        for (i, player) in self.players.iter().enumerate() {
-            if let Some(f) = player.fighter.filter(|f| f.fighting) {
-                sides[f.war][(f.side > 0.0) as usize].push(i);
-            }
-        }
-        self.shots.clear();
-        for [left, right] in &sides {
-            for (shooters, targets) in [(left, right), (right, left)] {
-                if !targets.is_empty() {
-                    for &shooter in shooters {
-                        let target = targets[self.random.below(targets.len())];
-                        self.shots.push((shooter, target));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Half of the players live where buildings are, half gather around the town center.
-    fn home(&mut self) -> Point {
-        if self.random.unit() < 0.5 {
-            return self.map.homes[self.random.below(self.map.homes.len())];
-        }
-        (self.random.bell() * 2_000.0, self.random.bell() * 2_000.0)
-    }
-
-    fn spawn(&mut self, kind: Kind, convoy: Option<usize>) -> Player {
-        let home = self.home();
-        let mut player = Player {
-            kind,
-            at: home,
-            altitude: 0.0,
-            heading: self.random.between(-3.1, 3.1),
-            speed: 0.0,
-            pace: self.random.between(0.8, 1.3),
-            node: 0,
-            edge: u32::MAX,
-            done: 0.0,
-            wait: self.random.between(0.0, 20.0),
-            route: Route::Stay,
-            convoy: convoy.is_some(),
-            fan: false,
-            fighter: None,
-            toward_east: self.random.unit() < 0.5,
-        };
-        match kind {
-            Kind::Still | Kind::Pedestrian => player.node = self.map.walk.nearest(home),
-            Kind::Car => player.node = self.map.drive.nearest(home),
-            Kind::Runner | Kind::Motorbike => {
-                let west = self.destinations.trees[self.destinations.motorway[0]].target;
-                let mut path = vec![west];
-                let east = &self.destinations.trees[self.destinations.motorway[1]];
-                while let Some(edge) = east.next(path[path.len() - 1]) {
-                    path.push(self.map.drive.edges[edge as usize].to);
-                }
-                player.node = path[self.random.below(path.len())];
-                if let Some(rank) = convoy {
-                    player.node = west;
-                    player.toward_east = true;
-                    player.pace = 1.0;
-                    player.wait = rank as f32 * 0.04;
-                }
-            }
-            Kind::Plane => {
-                player.at = (
-                    self.random.between(WEST, EAST),
-                    self.random.between(SOUTH, NORTH),
-                );
-                player.speed = CRUISE_SPEED;
-                player.altitude = CRUISE_ALTITUDE;
-                player.route = Route::Fly(Flight::Cruise {
-                    goal: self.waypoint(),
-                    left: self.random.below(8) as u8,
-                });
-            }
-        }
-        if kind != Kind::Plane {
-            player.at = self.network(kind).nodes[player.node as usize];
-        }
-        player
-    }
-
-    fn network(&self, kind: Kind) -> &'a Network {
-        match kind {
-            Kind::Still | Kind::Pedestrian => &self.map.walk,
-            _ => &self.map.drive,
-        }
-    }
-
     fn waypoint(&mut self) -> Point {
         let margin = 2_000.0;
-        (
-            self.random.between(WEST + margin, EAST - margin),
-            self.random.between(SOUTH + margin, NORTH - margin),
-        )
+        let x = self.random.between(WEST + margin, EAST - margin);
+        (x, self.random.between(SOUTH + margin, NORTH - margin))
     }
 
     pub fn step(&mut self) {
-        let mut players = std::mem::take(&mut self.players);
-        let concert = self.scenario == Scenario::Concert;
-        if concert && self.time < CONCERT_START && self.time + STEP >= CONCERT_START {
-            self.call_fans(&mut players);
-        }
         self.time += STEP;
-        for war in 0..self.wars.len() {
-            if self.time >= self.wars[war].moves_at {
-                self.wars[war].place = self.battlefield(Some(self.wars[war].place));
-                self.wars[war].moves_at += WAR_LASTS;
-            }
-        }
-        for player in &mut players {
-            self.advance(player);
-        }
-        self.players = players;
+        let mut movers = std::mem::take(&mut self.movers);
+        movers.iter_mut().for_each(|m| self.advance(m));
+        self.movers = movers;
+        self.place_players();
     }
 
-    /// Players on foot come from 2.5 km around, drivers from everywhere.
-    fn call_fans(&mut self, players: &mut [Player]) {
-        let mut able: Vec<usize> = (0..players.len())
-            .filter(|&i| match players[i].kind {
-                Kind::Still | Kind::Pedestrian => {
-                    distance(players[i].at, self.map.square) < 2_500.0
+    fn place_players(&mut self) {
+        let mut parties = std::mem::take(&mut self.parties);
+        for (index, party) in parties.iter_mut().enumerate() {
+            // Three numbers per party: everyone together, then each gang on its own.
+            let group = 3 * index as u32;
+            match party {
+                Party::Friends(convoy) => {
+                    let group = if convoy.delays.len() > 1 {
+                        group
+                    } else {
+                        ALONE
+                    };
+                    self.follow(convoy, group);
                 }
-                Kind::Car => true,
-                _ => false,
-            })
-            .collect();
-        for _ in 0..CONCERT_FANS {
-            let fan = &mut players[able.swap_remove(self.random.below(able.len()))];
-            fan.fan = true;
-            fan.pace = self.random.between(1.6, 2.6);
-            fan.wait = self.random.between(0.0, 60.0);
-            if fan.kind == Kind::Car {
-                fan.route = Route::Follow(self.destinations.square);
-                fan.pace = fan.pace.min(1.3);
+                Party::Chase(convoy, chase) => {
+                    if self.time >= chase.until {
+                        // A caught fugitive rests, then flees again.
+                        chase.active = !chase.active;
+                        let lasts = if chase.active {
+                            (60.0, 180.0)
+                        } else {
+                            (20.0, 40.0)
+                        };
+                        chase.until = self.time + self.random.between(lasts.0, lasts.1);
+                    }
+                    if !chase.active {
+                        self.movers[convoy.mover].wait = 2.0 * STEP;
+                    }
+                    self.follow(convoy, group);
+                }
+                Party::War(war) => self.run_war(war, group),
             }
+        }
+        self.fights.clear();
+        for (index, party) in parties.iter().enumerate() {
+            if let Party::War(war) = party
+                && war.gangs.iter().any(|g| g.stage != Stage::Driving)
+            {
+                self.fights.push((index, war.site));
+            }
+        }
+        self.parties = parties;
+    }
+
+    fn seat(&mut self, first: usize, count: usize, mover: usize, group: u32) {
+        let mover = &self.movers[mover];
+        for player in &mut self.players[first..first + count] {
+            player.at = (mover.at.0 + player.offset.0, mover.at.1 + player.offset.1);
+            player.altitude = mover.altitude;
+            player.group = group;
         }
     }
 
-    fn advance(&mut self, player: &mut Player) {
-        if let Route::Fly(flight) = player.route {
-            player.route = Route::Fly(self.fly(player, flight));
-            return;
+    /// Everyone is where the leader was some seconds ago.
+    fn follow(&mut self, convoy: &mut Convoy, group: u32) {
+        let mover = &self.movers[convoy.mover];
+        convoy.trail.push_front((mover.at, mover.altitude));
+        let longest = convoy.delays.iter().fold(0.0f32, |a, b| a.max(*b));
+        convoy.trail.truncate((longest / STEP) as usize + 1);
+        for (player, delay) in self.players[convoy.first..].iter_mut().zip(&convoy.delays) {
+            let back = ((delay / STEP) as usize).min(convoy.trail.len() - 1);
+            let (at, altitude) = convoy.trail[back];
+            player.at = (at.0 + player.offset.0, at.1 + player.offset.1);
+            player.altitude = altitude;
+            player.group = group;
         }
-        if let Some(fighter) = player.fighter {
-            self.follow_war(player, fighter);
-        }
-        if player.wait > 0.0 {
-            player.wait -= STEP;
-            return;
-        }
-        if let Some(fighter) = player.fighter.filter(|f| f.fighting) {
-            self.fight(player, fighter);
-            return;
-        }
-        if let Route::Crowd(spot) = player.route {
-            let gap = distance(player.at, spot);
-            if gap < 1.0 {
-                player.wait = self.random.between(5.0, 40.0);
-                player.route = Route::Crowd(self.spot());
-            } else {
-                let stride = (1.4 * STEP).min(gap);
-                player.at.0 += (spot.0 - player.at.0) / gap * stride;
-                player.at.1 += (spot.1 - player.at.1) / gap * stride;
+    }
+
+    fn run_war(&mut self, war: &mut War, group: u32) {
+        let over = self.time >= war.ends;
+        for side in 0..2 {
+            let mut stage = war.gangs[side].stage;
+            let car = self.movers[war.gangs[side].mover].at;
+            let arrived = matches!(self.movers[war.gangs[side].mover].route, Route::Stay);
+            if stage == Stage::Driving && arrived && !over {
+                stage = Stage::Fighting;
+                for i in 0..war.gangs[side].fighters.len() {
+                    war.gangs[side].fighters[i] = Fighter {
+                        spot: self.cover(war, side),
+                        wait: 0.0,
+                    };
+                }
             }
-            return;
-        }
-        let network = self.network(player.kind);
-        let mut budget = STEP;
-        while budget > 0.0 {
-            if player.edge == u32::MAX {
-                match self.next_edge(player) {
-                    Some(edge) => player.edge = edge,
-                    None => {
-                        self.arrive(player);
-                        return;
+            if stage == Stage::Fighting && over {
+                stage = Stage::Returning;
+            }
+            war.gangs[side].stage = stage;
+            if stage == Stage::Driving {
+                let gang = &war.gangs[side];
+                self.seat(
+                    gang.first,
+                    gang.fighters.len(),
+                    gang.mover,
+                    group + 1 + side as u32,
+                );
+                continue;
+            }
+            for i in 0..war.gangs[side].fighters.len() {
+                let index = war.gangs[side].first + i;
+                let fighter = &mut war.gangs[side].fighters[i];
+                let goal = if stage == Stage::Returning {
+                    car
+                } else {
+                    fighter.spot
+                };
+                self.players[index].at = toward(self.players[index].at, goal, RUN * STEP);
+                self.players[index].group = group;
+                if stage == Stage::Fighting && self.players[index].at == goal {
+                    fighter.wait -= STEP;
+                    if fighter.wait <= 0.0 {
+                        let wait = self.random.between(3.0, 12.0);
+                        war.gangs[side].fighters[i] = Fighter {
+                            spot: self.cover(war, side),
+                            wait,
+                        };
                     }
                 }
             }
-            let edge = network.edges[player.edge as usize];
-            let speed = match player.kind {
-                Kind::Still | Kind::Pedestrian => 1.4 * player.pace,
-                Kind::Runner => 3.4 * player.pace,
-                Kind::Car => edge.limit * player.pace,
-                Kind::Motorbike if edge.motorway => 55.5,
-                _ => edge.limit * player.pace,
+        }
+        if war.ends == f32::INFINITY && war.gangs.iter().all(|g| g.stage == Stage::Fighting) {
+            // A duel lasts about one minute, a large fight up to five.
+            let size = war.gangs[0].fighters.len() as f32;
+            war.ends = self.time + self.random.between(40.0, 80.0) + 15.0 * size;
+        }
+        let back = |gang: &Gang| {
+            let car = self.movers[gang.mover].at;
+            let mut fighters = self.players[gang.first..].iter().take(gang.fighters.len());
+            gang.stage == Stage::Driving || fighters.all(|p| distance(p.at, car) < 1.0)
+        };
+        if over && war.gangs.iter().all(back) {
+            war.place = self.next_battle(war.place);
+            war.site = self.building_near(war.place);
+            war.angle = self.random.between(0.0, std::f32::consts::TAU);
+            war.ends = f32::INFINITY;
+            for gang in &mut war.gangs {
+                gang.stage = Stage::Driving;
+                self.movers[gang.mover].route = Route::Follow(war.place);
+            }
+        }
+    }
+
+    /// A spot in the gang's own building, 30 m from the middle.
+    fn cover(&mut self, war: &War, side: usize) -> Point {
+        let reach = if side == 0 { -30.0 } else { 30.0 };
+        let building = (
+            war.site.0 + war.angle.cos() * reach,
+            war.site.1 + war.angle.sin() * reach,
+        );
+        self.around(building, 7.0)
+    }
+
+    /// Lists who interacted with whom. Runs once per simulated second.
+    pub fn interact(&mut self) {
+        self.links.clear();
+        for party in &self.parties {
+            match party {
+                Party::Friends(convoy) => {
+                    let first = convoy.first;
+                    let friends = first + 1..first + convoy.delays.len();
+                    self.links
+                        .extend(friends.map(|i| (first, i, Link::Companions)));
+                }
+                Party::Chase(convoy, chase) => {
+                    let first = convoy.first;
+                    let hunters = (first..)
+                        .zip(&convoy.delays)
+                        .filter(|(_, d)| **d > 0.0 && chase.active);
+                    self.links
+                        .extend(hunters.map(|(i, _)| (first, i, Link::Chase)));
+                }
+                Party::War(war) => {
+                    let ready = [0, 1].map(|side| {
+                        let gang = &war.gangs[side];
+                        let fighters = gang.first..gang.first + gang.fighters.len();
+                        let close =
+                            |i: &usize| distance(self.players[*i].at, war.site) < SHOOTS_WITHIN;
+                        let fights = gang.stage == Stage::Fighting;
+                        fighters.filter(|i| fights && close(i)).collect::<Vec<_>>()
+                    });
+                    for (own, other) in [(&ready[0], &ready[1]), (&ready[1], &ready[0])] {
+                        for &shooter in own.iter().filter(|_| !other.is_empty()) {
+                            let target = other[self.random.below(other.len())];
+                            self.links.push((shooter, target, Link::Shot));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self, mover: &mut Mover) {
+        if let Route::Fly(flight) = mover.route {
+            mover.route = Route::Fly(self.fly(mover, flight));
+            return;
+        }
+        if mover.wait > 0.0 {
+            mover.wait -= STEP;
+            return;
+        }
+        let network = self.network(mover.way);
+        let mut budget = STEP;
+        while budget > 0.0 {
+            if mover.edge == u32::MAX {
+                let next = match &mut mover.route {
+                    Route::Walk(path) => path.pop(),
+                    Route::Follow(tree) => self.destinations.trees[*tree].next(mover.node),
+                    _ => None,
+                };
+                let Some(edge) = next else {
+                    self.arrive(mover);
+                    break;
+                };
+                mover.edge = edge;
+            }
+            let edge = network.edges[mover.edge as usize];
+            let speed = match mover.way {
+                Way::Stand | Way::Walk => 1.4 * mover.pace,
+                Way::Motorway if edge.motorway => 55.5,
+                _ => (edge.limit * mover.pace).min(55.5),
             };
-            let left = edge.length - player.done;
+            let left = edge.length - mover.done;
             if speed * budget < left {
-                player.done += speed * budget;
+                mover.done += speed * budget;
                 budget = 0.0;
             } else {
                 budget -= left / speed;
-                player.node = edge.to;
-                player.edge = u32::MAX;
-                player.done = 0.0;
+                mover.node = edge.to;
+                mover.edge = u32::MAX;
+                mover.done = 0.0;
             }
         }
-        player.at = network.nodes[player.node as usize];
-        if player.edge != u32::MAX {
-            let edge = network.edges[player.edge as usize];
-            let to = network.nodes[edge.to as usize];
-            let ratio = player.done / edge.length;
-            player.at = (
-                player.at.0 + (to.0 - player.at.0) * ratio,
-                player.at.1 + (to.1 - player.at.1) * ratio,
-            );
+        mover.at = network.nodes[mover.node as usize];
+        if mover.edge != u32::MAX {
+            let edge = network.edges[mover.edge as usize];
+            mover.at = toward(mover.at, network.nodes[edge.to as usize], mover.done);
         }
     }
 
-    /// Sends a player on when the war has moved. A player on foot first runs back to the car.
-    fn follow_war(&mut self, player: &mut Player, mut fighter: Fighter) {
-        let place = self.wars[fighter.war].place;
-        if fighter.place == place {
-            return;
-        }
-        if fighter.fighting {
-            let car = self.map.drive.nodes[player.node as usize];
-            player.route = Route::Crowd(car);
-            player.wait = 0.0;
-            if distance(player.at, car) >= 1.0 {
-                return;
+    fn arrive(&mut self, mover: &mut Mover) {
+        match mover.way {
+            Way::Stand => mover.wait = f32::INFINITY,
+            Way::Walk => {
+                let goal = self.around(mover.home, 300.0);
+                let goal = self.map.walk.nearest(goal);
+                let path = self.map.walk.walk(mover.node, goal);
+                mover.route = Route::Walk(path.unwrap_or_default());
+                mover.wait = self.random.between(2.0, 60.0);
             }
-        }
-        fighter.fighting = false;
-        fighter.place = place;
-        player.fighter = Some(fighter);
-        player.route = Route::Follow(place);
-    }
-
-    fn fight(&mut self, player: &mut Player, fighter: Fighter) {
-        let Route::Crowd(spot) = player.route else {
-            unreachable!("fighters on site move from spot to spot")
-        };
-        let gap = distance(player.at, spot);
-        if gap >= 1.0 {
-            let stride = (3.0 * STEP).min(gap);
-            player.at.0 += (spot.0 - player.at.0) / gap * stride;
-            player.at.1 += (spot.1 - player.at.1) / gap * stride;
-        } else if self.wars[fighter.war].place == fighter.place {
-            player.wait = self.random.between(2.0, 10.0);
-            player.route = Route::Crowd(self.cover(fighter));
-        }
-    }
-
-    /// A spot on the gang's own side of the fight.
-    fn cover(&mut self, fighter: Fighter) -> Point {
-        let place = self.place(fighter.place);
-        let angle = fighter.war as f32;
-        (
-            place.0 + angle.cos() * 35.0 * fighter.side + self.random.bell() * 25.0,
-            place.1 + angle.sin() * 35.0 * fighter.side + self.random.bell() * 25.0,
-        )
-    }
-
-    fn next_edge(&self, player: &mut Player) -> Option<u32> {
-        if player.fan && player.kind != Kind::Car {
-            return self.destinations.walk_to_square.next(player.node);
-        }
-        match &mut player.route {
-            Route::Walk(path) => path.pop(),
-            Route::Follow(tree) => self.destinations.trees[*tree].next(player.node),
-            _ => None,
-        }
-    }
-
-    fn spot(&mut self) -> Point {
-        (
-            self.map.square.0 + self.random.bell() * 60.0,
-            self.map.square.1 + self.random.bell() * 60.0,
-        )
-    }
-
-    fn arrive(&mut self, player: &mut Player) {
-        if let Some(fighter) = &mut player.fighter {
-            fighter.fighting = true;
-            player.route = Route::Crowd(self.cover(*fighter));
-            return;
-        }
-        let at_square = match player.route {
-            Route::Follow(tree) => tree == self.destinations.square,
-            _ => player.kind != Kind::Car,
-        };
-        if player.fan && at_square {
-            player.route = Route::Crowd(self.spot());
-            return;
-        }
-        match player.kind {
-            Kind::Still => player.wait = f32::INFINITY,
-            Kind::Pedestrian => {
-                let angle = self.random.between(0.0, std::f32::consts::TAU);
-                let reach = self.random.between(150.0, 900.0);
-                let from = self.map.walk.nodes[player.node as usize];
-                let goal = self
-                    .map
-                    .walk
-                    .nearest((from.0 + angle.cos() * reach, from.1 + angle.sin() * reach));
-                player.route =
-                    Route::Walk(self.map.walk.walk(player.node, goal).unwrap_or_default());
-                player.wait = self.random.between(1.0, 15.0);
+            Way::Gang => mover.route = Route::Stay,
+            Way::Drive | Way::Ride => {
+                mover.route = Route::Follow(self.spot());
+                mover.wait = self.random.between(5.0, 60.0);
             }
-            Kind::Car => {
-                let to_center = match self.scenario {
-                    Scenario::RushHour if RUSH.contains(&self.time) => 0.75,
-                    _ => 0.25,
-                };
-                let choices = if self.random.unit() < to_center {
-                    self.destinations.center.clone()
-                } else {
-                    self.destinations.anywhere.clone()
-                };
-                player.route = Route::Follow(choices.start + self.random.below(choices.len()));
-                player.wait = self.random.between(3.0, 30.0);
+            Way::Motorway => {
+                mover.route = Route::Follow(self.destinations.spots + mover.toward_east as usize);
+                mover.toward_east = !mover.toward_east;
+                mover.wait = self.random.between(0.0, 10.0);
             }
-            Kind::Runner | Kind::Motorbike => {
-                player.route =
-                    Route::Follow(self.destinations.motorway[player.toward_east as usize]);
-                player.toward_east = !player.toward_east;
-                player.wait = if player.convoy {
-                    10.0
-                } else {
-                    self.random.between(0.0, 10.0)
-                };
-            }
-            Kind::Plane => unreachable!("planes never leave Route::Fly"),
+            Way::Fly => unreachable!("planes never leave Route::Fly"),
         }
     }
 
-    fn fly(&mut self, plane: &mut Player, flight: Flight) -> Flight {
+    fn fly(&mut self, plane: &mut Mover, flight: Flight) -> Flight {
         let [start, end] = self.map.runway;
         let length = distance(start, end);
         let along = ((end.0 - start.0) / length, (end.1 - start.1) / length);

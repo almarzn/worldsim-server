@@ -1,7 +1,9 @@
 //! Compares zone layouts on identical simulated players.
 //!
-//! zoning-study run    MAP_DIR OUT.tsv SEEDS SCENARIOS planes|no-planes SERVERS air|ground MARGIN SETTINGS.tsv
-//! zoning-study record MAP_DIR OUT_DIR SEED SCENARIO MIX planes|no-planes MARGIN SETTINGS.tsv
+//! zoning-study run    MAP_DIR OUT.tsv SEEDS SERVERS MARGIN SETTINGS.tsv Alone,Together
+//! zoning-study record MAP_DIR OUT_DIR SEED Calm|Wild MARGIN SETTINGS.tsv
+//!
+//! Every layout sees the same players. `record` uses both handover rules.
 
 mod layouts;
 mod map;
@@ -17,8 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use layouts::{COLUMNS, FAMILIES, Family, Layout, ROWS, Tuning};
 use map::Map;
-use observer::{Counter, GHOST_COSTS, Observer, STEPS_PER_SECOND, WARM_UP};
-use world::{Destinations, MIXES, Mix, SCENARIOS, Scenario, World};
+use observer::{Counter, GHOST_COSTS, Observer, RULES, Rule, STEPS_PER_SECOND, WARM_UP};
+use world::{Destinations, MOODS, Mood, World};
 
 const SECONDS: usize = 1_200;
 const GHOST_EVERY: usize = 2;
@@ -28,27 +30,22 @@ struct Entry {
     family: Family,
     tuning: Tuning,
     servers: usize,
-    air: bool,
     margin: f32,
+    rule: Rule,
 }
 
 #[derive(Clone, Copy)]
 struct Job {
-    scenario: Scenario,
-    mix: Mix,
-    planes: bool,
+    mood: Mood,
     seed: u64,
 }
 
 fn observers(entries: &[Entry], counter: &Counter, world: &World) -> Vec<Observer> {
-    entries
-        .iter()
-        .map(|e| {
-            let census = if e.air { &counter.ground } else { &counter.all };
-            let layout = Layout::new(e.family, e.servers - e.air as usize, e.tuning, census);
-            Observer::new(layout, e.air, e.margin, &world.players)
-        })
-        .collect()
+    let observer = |e: &Entry| {
+        let layout = Layout::new(e.family, e.servers, e.tuning, &counter.census);
+        Observer::new(layout, e.rule, e.margin, world)
+    };
+    entries.iter().map(observer).collect()
 }
 
 /// Runs one world once and shows it to every layout. `each` runs after each step.
@@ -74,22 +71,17 @@ fn simulate(
             continue;
         }
         if whole_second {
-            world.fire();
+            world.interact();
         }
         let mut switched = Vec::with_capacity(watching.len());
         for observer in &mut watching {
-            switched.push(observer.step(&world.players, world.time));
+            switched.push(observer.step(world));
             if step % (STEPS_PER_SECOND * ghost_every) == 0 {
                 observer.count_ghosts(&world.players);
             }
             if whole_second {
-                let census = if observer.air {
-                    &counter.ground
-                } else {
-                    &counter.all
-                };
-                observer.count_shots(&world.shots);
-                observer.watch_load(census, world.time);
+                observer.count_links(&world.links);
+                observer.watch_load(&counter.census, world.time);
             }
         }
         each(step, world, &watching, &switched);
@@ -101,14 +93,13 @@ fn row(job: Job, entry: &Entry, observer: &Observer) -> String {
     let t = &observer.totals;
     let seconds = SECONDS as f32;
     let mut cells = vec![
-        format!("{:?}", job.scenario),
-        format!("{:?}", job.mix),
+        format!("{:?}", job.mood),
         job.seed.to_string(),
         format!("{:?}", entry.family),
+        format!("{:?}", entry.rule),
         entry.tuning.border.to_string(),
         entry.tuning.trigger.to_string(),
         entry.servers.to_string(),
-        entry.air.to_string(),
         entry.margin.to_string(),
         t.rebalances.to_string(),
     ];
@@ -117,22 +108,16 @@ fn row(job: Job, entry: &Entry, observer: &Observer) -> String {
         t.rate(t.moved + t.migrated, seconds),
         t.rate(t.moved, seconds),
         t.rate(t.migrated, seconds),
-        t.rate(t.plane_moved, seconds),
-        t.bounced as f32 / t.moved.max(1) as f32,
-        t.plane_ghosts as f32 / t.ghosts.max(1) as f32,
+        t.bounced as f32 / (t.moved + t.migrated).max(1) as f32,
         t.peak(1, 0.5),
     ];
     cells.extend(numbers.iter().map(|n| format!("{n:.5}")));
     cells.extend((0..GHOST_COSTS.len()).map(|c| format!("{:.5}", t.peak(c, 0.95))));
-    cells.extend([
-        t.shots.to_string(),
-        t.crossed.to_string(),
-        job.planes.to_string(),
-    ]);
+    cells.extend(t.links.iter().flatten().map(u64::to_string));
     cells.join("\t")
 }
 
-const HEADER: &str = "scenario\tmix\tseed\tlayout\tborder\ttrigger\tservers\tair\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tplane_handovers\tbounces\tplane_ghosts\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100\tshots\tcrossed\tplanes";
+const HEADER: &str = "mood\tseed\tlayout\trule\tborder\ttrigger\tservers\tmargin\trebalances\tghosts\thandovers\tmoved\tmigrated\tbounces\tpeak_median\tpeak_0\tpeak_25\tpeak_50\tpeak_100\tcompanions\tcompanions_cut\tchases\tchases_cut\tshots\tshots_cut";
 
 fn compare(map: &Map, out: &str, jobs: &[Job], entries: &[Entry]) {
     let destinations = Destinations::new(map);
@@ -141,14 +126,7 @@ fn compare(map: &Map, out: &str, jobs: &[Job], entries: &[Entry]) {
         for _ in 0..4 {
             s.spawn(|| {
                 while let Some(&job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut world = World::new(
-                        map,
-                        &destinations,
-                        job.scenario,
-                        job.mix,
-                        job.planes,
-                        job.seed,
-                    );
+                    let mut world = World::new(map, &destinations, job.mood, job.seed);
                     let seen = simulate(&mut world, entries, GHOST_EVERY, |_, _, _, _| {});
                     let mut lines: Vec<String> = entries
                         .iter()
@@ -189,14 +167,7 @@ fn read_settings(path: &str) -> Vec<(Family, Tuning)> {
 /// Writes positions, owners, ghosts and maps twice per second for the video.
 fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     let destinations = Destinations::new(map);
-    let mut world = World::new(
-        map,
-        &destinations,
-        job.scenario,
-        job.mix,
-        job.planes,
-        job.seed,
-    );
+    let mut world = World::new(map, &destinations, job.mood, job.seed);
     std::fs::create_dir_all(dir).expect("output directory");
     let file = |name: &str| BufWriter::new(File::create(dir.join(name)).expect(name));
     let (mut places, mut states, mut maps, mut series) = (
@@ -205,9 +176,10 @@ fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
         file("maps.bin"),
         file("series.tsv"),
     );
-    let kinds: Vec<u8> = world.players.iter().map(|p| p.kind as u8).collect();
-    std::fs::write(dir.join("kinds.bin"), kinds).expect("kinds");
-    std::fs::write(dir.join("wars.bin"), world.wars()).expect("wars");
+    let (mut groups, mut links, mut grounds) =
+        (file("groups.bin"), file("links.bin"), file("grounds.tsv"));
+    let roles: Vec<u8> = world.players.iter().map(|p| p.role as u8).collect();
+    std::fs::write(dir.join("roles.bin"), roles).expect("roles");
     let mut save_map = |frame: u32, index: usize, observer: &Observer| {
         const FINE: usize = 4;
         maps.write_all(&frame.to_le_bytes()).expect("maps");
@@ -243,6 +215,23 @@ fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
                 places.write_all(&(v as i16).to_le_bytes()).expect("places");
             }
         }
+        if step % STEPS_PER_SECOND == 0 {
+            for p in &world.players {
+                groups.write_all(&p.group.to_le_bytes()).expect("groups");
+            }
+            for &(a, b, link) in &world.links {
+                for v in [frame, a as u32, b as u32, link as u32] {
+                    links.write_all(&v.to_le_bytes()).expect("links");
+                }
+            }
+            for (i, observer) in watching.iter().enumerate() {
+                for g in &observer.grounds {
+                    let (x, y) = g.place();
+                    writeln!(grounds, "{frame}\t{i}\t{x:.1}\t{y:.1}\t{}", g.server)
+                        .expect("grounds");
+                }
+            }
+        }
         for observer in watching {
             let packed: Vec<u8> = observer
                 .owners
@@ -273,72 +262,49 @@ fn record(map: &Map, dir: &Path, job: Job, entries: &[Entry]) {
     .expect("totals");
 }
 
-fn scenario(name: &str) -> Scenario {
-    let found = SCENARIOS.into_iter().find(|s| format!("{s:?}") == name);
-    found.expect("a scenario")
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let entries = |settings, servers, air, margin: &str| -> Vec<Entry> {
+    let entries = |settings, servers, margin: &str, rules: &str| -> Vec<Entry> {
         let margin = margin.parse().expect("a margin in meters");
-        let entry = |(family, tuning)| Entry {
-            family,
-            tuning,
-            servers,
-            air,
-            margin,
+        let settings = read_settings(settings);
+        let with = |rule| {
+            let entry = move |&(family, tuning)| Entry {
+                family,
+                tuning,
+                servers,
+                margin,
+                rule,
+            };
+            settings.iter().map(entry).collect::<Vec<_>>()
         };
-        read_settings(settings).into_iter().map(entry).collect()
+        let named = |rule: &Rule| rules.split(',').any(|name| name == format!("{rule:?}"));
+        RULES.into_iter().filter(named).flat_map(with).collect()
     };
     match args[..] {
-        [
-            "run",
-            map,
-            out,
-            seeds,
-            scenarios,
-            planes,
-            servers,
-            layer,
-            margin,
-            settings,
-        ] => {
-            let servers = servers.parse().expect("a number of servers");
-            let entries = entries(settings, servers, layer == "air", margin);
-            let mut jobs = Vec::new();
-            for seed in seeds.split(',').map(|s| s.parse().expect("a seed")) {
-                for mix in MIXES {
-                    jobs.extend(scenarios.split(',').map(|name| Job {
-                        scenario: scenario(name),
-                        mix,
-                        planes: planes == "planes",
-                        seed,
-                    }));
-                }
-            }
+        ["run", map, out, seeds, servers, margin, settings, rules] => {
+            let entries = entries(
+                settings,
+                servers.parse().expect("a number of servers"),
+                margin,
+                rules,
+            );
+            let seeds = seeds.split(',').map(|s| s.parse().expect("a seed"));
+            let jobs: Vec<Job> = seeds
+                .flat_map(|seed| MOODS.map(|mood| Job { mood, seed }))
+                .collect();
             compare(&Map::load(Path::new(map)), out, &jobs, &entries);
         }
-        [
-            "record",
-            map,
-            out,
-            seed,
-            name,
-            mix,
-            planes,
-            margin,
-            settings,
-        ] => {
-            let mix = MIXES.into_iter().find(|m| format!("{m:?}") == mix);
+        ["record", map, out, seed, mood, margin, settings] => {
+            let mood = MOODS
+                .into_iter()
+                .find(|m| format!("{m:?}") == mood)
+                .expect("a mood");
             let job = Job {
-                scenario: scenario(name),
-                mix: mix.expect("a mix"),
-                planes: planes == "planes",
+                mood,
                 seed: seed.parse().expect("a seed"),
             };
-            let entries = entries(settings, 16, false, margin);
+            let entries = entries(settings, 16, margin, "Alone,Together");
             record(&Map::load(Path::new(map)), Path::new(out), job, &entries);
         }
         _ => {

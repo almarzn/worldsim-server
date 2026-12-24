@@ -1,5 +1,5 @@
 Grid	0	inf
-Quadtree	2	2
-Cells	2	1.2
-Voronoi	2	1.5
-Kd	3	2
+Quadtree	2	1.5
+Cells	1	1.1
+Voronoi	0.1	1.35
+Kd	3	1.7

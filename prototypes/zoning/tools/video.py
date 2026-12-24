@@ -1,8 +1,8 @@
 """Draw the comparison video from recordings and results.
 
-usage: video.py MAP_DIR RECORDINGS_DIR RESULTS.json OUT.mp4 [--scenes 9,11,12] [--still PREFIX SECOND...]
+usage: video.py MAP_DIR RECORDINGS_DIR RESULTS.json OUT.mp4 [--still PREFIX SECOND...]
 
-RECORDINGS_DIR holds one recording per scenario: RushHour, GangWar, Convoy.
+RECORDINGS_DIR holds one recording per mood: Calm, Wild.
 """
 import json
 import math
@@ -23,9 +23,11 @@ TITLES = {
     "Grid": "Grille fixe", "Quadtree": "Quadtree", "Cells": "Cellules de 100 m",
     "Voronoi": "Voronoï pondéré", "Kd": "Arbre k-d",
 }
-KINDS = [("immobile", (150, 158, 170)), ("à pied", (236, 240, 245)), ("court sur l'autoroute", (120, 230, 160)),
-         ("voiture", (255, 200, 70)), ("moto", (255, 110, 80)), ("avion", (90, 210, 255))]
-COLORS = np.array([c for _, c in KINDS], np.uint8)
+ROLES = [("immobile", (150, 158, 170)), ("à pied", (236, 240, 245)), ("en voiture", (255, 200, 70)),
+         ("à moto", (255, 140, 80)), ("en avion", (90, 210, 255)), ("en fuite", (255, 70, 70)),
+         ("poursuivant", (90, 140, 255)), ("gang A", (240, 100, 230)), ("gang B", (100, 230, 120))]
+COLORS = np.array([c for _, c in ROLES], np.uint8)
+FLY, SHOT, CHASE, ALONE = 4, 2, 1, 2**32 - 1
 ZONES = np.array([
     (196, 84, 92), (74, 128, 196), (108, 168, 82), (160, 104, 190), (208, 140, 62), (64, 160, 160), (190, 92, 148),
     (128, 138, 70), (92, 104, 200), (76, 158, 116), (200, 112, 74), (120, 90, 160), (62, 138, 170), (176, 156, 64),
@@ -55,12 +57,14 @@ class Recording:
     def __init__(self, name):
         d = record_dir / name
         self.places = np.memmap(d / "places.bin", "<i2").reshape(-1, PLAYERS, 3)
-        self.states = np.memmap(d / "states.bin", "u1").reshape(-1, 5, PLAYERS)
+        self.states = np.memmap(d / "states.bin", "u1").reshape(-1, 10, PLAYERS)
         self.maps = np.memmap(d / "maps.bin", "u1").reshape(-1, 8 + 960 * 1280)
         self.heads = np.array(self.maps[:, :8]).view("<u4")
-        self.series = np.loadtxt(d / "series.tsv").reshape(-1, 5, 5)
-        self.kinds = np.fromfile(d / "kinds.bin", "u1")
-        self.wars = np.fromfile(d / "wars.bin", "u1")
+        self.series = np.loadtxt(d / "series.tsv").reshape(-1, 10, 5)
+        self.roles = np.fromfile(d / "roles.bin", "u1")
+        self.links = np.fromfile(d / "links.bin", "<u4").reshape(-1, 4)
+        self.groups = np.memmap(d / "groups.bin", "<u4").reshape(-1, PLAYERS)
+        self.grounds = np.loadtxt(d / "grounds.tsv", ndmin=2)
         self.first = int(self.series[0, 0, 0])
         self.last = len(self.places) - 1
 
@@ -70,6 +74,15 @@ class Recording:
     def version(self, layout, second):
         frame = self.at(second) + self.first
         return np.where((self.heads[:, 1] == layout) & (self.heads[:, 0] <= frame))[0][-1]
+
+    def linked(self, second):
+        """Pairs who interact during this second."""
+        frame = int(second) * 2
+        return self.links[slice(*np.searchsorted(self.links[:, 0], (frame, frame + 1)))][:, 1:]
+
+    def split(self, layout, second, pairs):
+        owners = self.states[int(self.at(int(second))), layout] & 15
+        return owners[pairs[:, 0]] != owners[pairs[:, 1]]
 
     def positions(self, second):
         t = self.at(second)
@@ -135,18 +148,22 @@ def ground(left, top, scale, size):
 
 
 @lru_cache(24)
-def backdrop(name, layout, version, left, top, scale, size, tint):
-    """The ground, tinted by zone, with white borders."""
+def backdrop(name, layout, version, second, left, top, scale, size, tint):
+    """The streets, tinted by zone, with white borders. `second` is None when fights are too small to see."""
     base = ground(left, top, scale, size)
     if tint == 0:
         return base.astype(np.uint8)
     raster = np.array(recording(name).maps[version, 8:]).reshape(960, 1280)
-    xs = np.clip(((left + (np.arange(size[0]) + 0.5) / scale) - WEST) / 25, 0, 1279).astype(int)
-    ys = np.clip(((top - (np.arange(size[1]) + 0.5) / scale) - SOUTH) / 25, 0, 959).astype(int)
+    across, up = left + (np.arange(size[0]) + 0.5) / scale, top - (np.arange(size[1]) + 0.5) / scale
+    xs, ys = np.clip((across - WEST) / 25, 0, 1279).astype(int), np.clip((up - SOUTH) / 25, 0, 959).astype(int)
     labels = raster[np.ix_(ys, xs)]
+    if second is not None:
+        kept = recording(name).grounds
+        for _, _, x, y, server in kept[(kept[:, 0] == second * 2) & (kept[:, 1] == layout)][::-1]:
+            labels[np.hypot(across[None] - x, up[:, None] - y) < 100] = server
     out = base * (1 - tint) + ZONES[labels] * tint
     border = np.zeros(labels.shape, bool)
-    reach = 1 if size[0] < 1000 else 2
+    reach = 3 if scale > 0.5 else 1
     border[:, reach:] |= labels[:, reach:] != labels[:, :-reach]
     border[reach:, :] |= labels[reach:, :] != labels[:-reach, :]
     out[border] = out[border] * 0.25 + 255 * 0.75
@@ -165,45 +182,41 @@ def dots(image, points, colors, radius):
             image[y[keep], x[keep]] = colors[keep]
 
 
-def scene(name, layout, second, view, tint=0.42, radius=1, ghosts=False):
+def scene(name, layout, second, view, tint=0.42, radius=1, by_server=False):
     r = recording(name)
-    index = LAYOUTS.index(layout)
-    image = backdrop(name, index, r.version(index, second), *view.key(), tint).copy()
+    near = int(second) if view.scale > 0.5 and layout > 4 else None
+    image = backdrop(name, layout, r.version(layout, second), near, *view.key(), tint).copy()
     points = view.pixels(r.positions(second))
-    order = np.argsort(r.kinds, kind="stable")
-    colors = COLORS[r.kinds]
-    if ghosts:
-        marked = r.states[int(r.at(second)), index] >= 128
-        colors = np.where(marked[:, None], np.array(GHOST, np.uint8), (colors * 0.75).astype(np.uint8))
-        order = np.argsort(marked, kind="stable")
-    dots(image, points[order], colors[order], radius)
-    if name == "Convoy":
-        convoy = np.where(r.kinds == 4)[0][:200]
-        dots(image, points[convoy], np.full((200, 3), 255, np.uint8), 3)
-    planes = r.kinds == 5
-    dots(image, points[planes], np.broadcast_to(COLORS[5], (planes.sum(), 3)), radius + 1)
+    if by_server:
+        light = (ZONES * 0.55 + 255 * 0.45).astype(np.uint8)
+        dots(image, points, np.zeros((PLAYERS, 3), np.uint8), radius + 2)
+        dots(image, points, light[r.states[int(r.at(second)), layout] & 15], radius)
+        return image
+    order = np.argsort(r.roles, kind="stable")
+    dots(image, points[order], COLORS[r.roles][order], radius)
+    planes = r.roles == FLY
+    dots(image, points[planes], np.broadcast_to(COLORS[FLY], (planes.sum(), 3)), radius + 1)
     return image
 
 
-def fights(name, layout, second):
-    """Fighters on site, and whether their fight is split between servers."""
-    r, index, t = recording(name), LAYOUTS.index(layout), int(recording(name).at(second))
-    where, owners = r.places[t, :, :2].astype(np.float32), r.states[t, index] & 15
-    on_site, split, count = np.zeros(PLAYERS, bool), np.zeros(PLAYERS, bool), 0
-    for war in range(1, r.wars.max() + 1):
-        members = np.where(r.wars == war)[0]
-        close = members[np.hypot(*(where[members] - np.median(where[members], axis=0)).T) < 150]
-        if len(close) > len(members) / 2:
-            on_site[close] = True
-            cut = len(np.unique(owners[close])) > 1
-            split[close] = cut
-            count += cut
-    return on_site, split, count
+def draw_links(draw, name, layout, second, view, offset=(0, 0), width=2):
+    """A line per shot or chase in view: white inside one server, red between two. Returns the number of red ones."""
+    r = recording(name)
+    pairs = r.linked(second)
+    pairs = pairs[pairs[:, 2] > 0]
+    points = view.pixels(r.positions(second))
+    split, red = r.split(layout, second, pairs), 0
+    for (a, b, _), cut in zip(pairs, split):
+        if (points[[a, b]] > 0).all() and (points[[a, b]] < view.size).all():
+            line = [(x + offset[0], y + offset[1]) for x, y in points[[a, b]]]
+            red += int(cut)
+            draw.line(line, SPLIT if cut else (235, 238, 245), width * 2 if cut else width)
+    return red
 
 
-def live(name, layout, second):
+def live(name, index, second):
     """Ghosts per 100 players, handovers per second over 10 s, busiest server."""
-    r, index = recording(name), LAYOUTS.index(layout)
+    r = recording(name)
     t = int(r.at(second))
     back = max(t - 20, 0)
     crossed = r.series[t, index, 3] - r.series[back, index, 3]
@@ -224,7 +237,7 @@ def footer(draw):
 
 
 def legend(draw, x, y):
-    for name, color in KINDS[:-1]:
+    for name, color in ROLES:
         draw.ellipse((x, y + 4, x + 14, y + 18), color)
         text(draw, (x + 22, y), name, 20, SOFT)
         x += 44 + font(20).getlength(name)
@@ -237,121 +250,116 @@ def overlay(array, box, alpha=225):
 
 
 def intro(t, length):
-    zoom = 1 - 0.15 * t / length
-    view = View((2_000, -1_000), 32_000 * zoom, (W, H))
-    array = scene("RushHour", "Grid", 120 + t * 12, view, tint=0, radius=1)
+    view = View((2_000, -1_500), 32_000 - 1_500 * t / length, (W, H))
+    array = scene("Calm", 0, 120 + t * 12, view, tint=0, radius=1)
     overlay(array, (0, 0, W, 190), 215)
     image = Image.fromarray(array)
     draw = ImageDraw.Draw(image)
     caption(draw, "10 000 joueurs dans Montpellier",
-            "Vraies rues, vraie A9. Chaque point est un joueur. La vidéo passe en accéléré.")
+            "Des quartiers vides, des quartiers vivants. Vraies rues, vraie A9. Un point = un joueur. Vidéo en accéléré.")
     legend(draw, 48, 142)
     footer(draw)
     return image
 
 
-def explain(t, length):
-    """Zoom on a border with ghosts in yellow."""
-    view = View((-500, -300), 5_200, (W, H))
-    array = scene("RushHour", "Voronoi", 400 + t * 2.5, view, tint=0.38, radius=4, ghosts=True)
-    overlay(array, (0, 0, W, 210), 225)
+@lru_cache(None)
+def life_center():
+    """The busiest square kilometer, counting fights and chases twice."""
+    r = recording("Wild")
+    at = r.positions(300)[r.roles != FLY]
+    cells = np.stack([(at[:, 0] - WEST) // 400, (at[:, 1] - SOUTH) // 400], 1).astype(int)
+    found, counts = np.unique(cells, axis=0, return_counts=True)
+    x, y = found[counts.argmax()]
+    return WEST + (x + 0.5) * 400, SOUTH + (y + 0.5) * 400
+
+
+def life(t, length):
+    view, second = View(life_center(), 1_500, (W, H)), 300 + t * 3
+    image = Image.fromarray(scene("Wild", 0, second, view, tint=0, radius=5))
+    draw_links(ImageDraw.Draw(image), "Wild", 0, second, view)
+    array = np.array(image)
+    overlay(array, (0, 0, W, 190), 215)
     image = Image.fromarray(array)
     draw = ImageDraw.Draw(image)
-    caption(draw, "Le problème : la frontière entre deux serveurs",
-            "Une couleur = un serveur. En jaune, les ghosts : à moins de 300 m d'une frontière, le joueur est copié chez le voisin.")
-    text(draw, (48, 134), "Chaque ghost coûte 20 mises à jour par seconde. Franchir la ligne blanche coûte une passation.", 26, SOFT)
-    text(draw, (48, 172), "Il faut donc peu de monde près des frontières, et une charge égale entre les 16 serveurs.", 24, GOOD)
+    caption(draw, "Surtout de petits groupes",
+            "Des gens seuls ou à 2, parfois 4, 8 ou 12. Des poursuites. Des duels, et quelques vraies batailles. Une ligne = un tir ou une poursuite.")
+    legend(draw, 48, 142)
     footer(draw)
     return image
 
 
-def meters(draw, x, y, name, layout, second, wide=330):
-    ghosts, handovers, peak = live(name, layout, second)
-    rows = [("Ghosts", number(ghosts), ghosts / 6000, ghosts > 3_200),
-            ("Mises à jour entre serveurs", number(ghosts * 20) + " /s", ghosts / 6000, ghosts > 3_200),
-            ("Passations", number(handovers) + " /s", handovers / 100, handovers > 50),
-            ("Serveur le plus chargé", "× " + number(peak, 1), peak / 7, peak > 2)]
-    for label, value, share, bad in rows:
-        text(draw, (x, y), label, 22, SOFT)
-        text(draw, (x, y + 28), value, 40, weight="Bold")
-        draw.rounded_rectangle((x, y + 84, x + wide, y + 92), 4, (50, 58, 74))
-        draw.rounded_rectangle((x, y + 84, x + max(8, wide * min(share, 1)), y + 92), 4, (240, 110, 90) if bad else GOOD)
-        y += 128
-    text(draw, (x, y), "× 1 = charge idéale", 18, SOFT)
+@lru_cache(None)
+def worst(link):
+    """Where the plain rule cuts the most interactions of one kind, in the winner's layout: players, first second."""
+    r, layout = recording("Wild"), LAYOUTS.index(results["order"][0])
+    pairs = r.links[r.links[:, 3] == link]
+    owners = r.states[:, layout] & 15
+    t = pairs[:, 0] - r.first
+    pairs = pairs[owners[t, pairs[:, 1]] != owners[t, pairs[:, 2]]]
+    group = r.groups[(pairs[:, 0] - r.first - r.first % 2) // 2, pairs[:, 1]]
+    window = pairs[:, 0] // 2 // 45
+    found, counts = np.unique(np.stack([group, window], 1), axis=0, return_counts=True)
+    best = None
+    for i in np.argsort(-counts, kind="stable")[:60]:
+        start = found[i, 1] * 45
+        members = np.where(r.groups[start + 20 - (r.first + 1) // 2] == found[i, 0])[0]
+        # A border between the two sides tells more than one that runs beside them.
+        at, raster = r.positions(start + 20)[members], r.maps[r.version(layout, start + 20), 8:].reshape(960, 1280)
+        zones = raster[((at[:, 1] - SOUTH) // 25).astype(int), ((at[:, 0] - WEST) // 25).astype(int)]
+        evenly = min(np.mean(zones == zones[0]), np.mean(zones != zones[0])) if link == SHOT else 1
+        if best is None or evenly * counts[i] > best[0]:
+            best = evenly * counts[i], members, start
+    return best[1:]
 
 
-ABOUT = {
-    "Grid": ("Des rectangles égaux qui ne bougent jamais.", "Tout le centre-ville tombe sur un ou deux serveurs."),
-    "Quadtree": ("Les carrés chargés sont coupés en quatre, puis groupés.", "Équilibré, mais les coupes traversent les foules."),
-    "Cells": ("Des cases de 100 m données une à une aux serveurs.", "Les bords suivent les endroits vides."),
-    "Voronoi": ("Chaque serveur a un centre et un poids.", "Changer un poids pousse la frontière."),
-    "Kd": ("La carte est coupée en deux, encore et encore.", "Un candidat de plus, absent de la documentation."),
-}
-
-
-def solo(layout):
+def versus(link, title, line, wide, speed):
     def draw_it(t, length):
-        size = (1400, 1050)
+        winner = LAYOUTS.index(results["order"][0])
+        members, start = worst(link)
+        r, second, size = recording("Wild"), start + t * speed, (948, 830)
+        middle = r.positions(second)[members].mean(0) if link == CHASE else r.positions(start + 20)[members].mean(0)
+        view = View(np.round(middle), wide, size)
         array = np.full((H, W, 3), DARK, np.uint8)
-        second = 120 + t * 660 / length
-        array[15:1065, 500:1900] = scene("RushHour", layout, second, whole(size), tint=0.45, radius=1)
+        sides = [(8, winner, "Chacun change de serveur seul"), (964, winner + 5, "Le groupe change de serveur ensemble")]
+        for x, layout, _ in sides:
+            array[200:1030, x:x + 948] = scene("Wild", layout, second, view, tint=0.5, radius=6, by_server=True)
         image = Image.fromarray(array)
         draw = ImageDraw.Draw(image)
-        rank = LAYOUTS.index(layout) + 1
-        text(draw, (40, 34), f"Système {rank} sur 5", 22, SOFT)
-        text(draw, (40, 64), TITLES[layout], 44, weight="Bold")
-        for i, line in enumerate(ABOUT[layout]):
-            wrap(draw, 40, 136 + i * 66, line, 23, 430, SOFT if i == 0 else INK)
-        meters(draw, 40, 300, "RushHour", layout, second)
-        text(draw, (40, 880), "Heure de pointe", 26, weight="SemiBold")
-        text(draw, (40, 916), "les voitures convergent vers le centre", 20, SOFT)
-        text(draw, (40, 950), f"temps simulé {clock(second)}", 20, SOFT)
+        caption(draw, title, line)
+        for x, layout, name in sides:
+            bad = draw_links(draw, "Wild", layout, second, view, (x, 200))
+            text(draw, (x + 10, 150), name, 30, weight="SemiBold")
+            words = f"{bad} lien{'s' * (bad > 1)} coupé{'s' * (bad > 1)}" if bad else "rien n'est coupé"
+            text(draw, (x + 938, 150), words, 30, SPLIT if bad else GOOD, "Bold", "ra")
         footer(draw)
         return image
     return draw_it
-
-
-def wrap(draw, x, y, words, size, width, color):
-    line = ""
-    for word in words.split():
-        if font(size).getlength(f"{line} {word}") > width:
-            text(draw, (x, y), line, size, color)
-            line, y = "", y + size + 7
-        line = f"{line} {word}".strip()
-    text(draw, (x, y), line, size, color)
 
 
 def mosaic(name, title, line, start, end):
     def draw_it(t, length):
         second = start + (end - start) * t / length
         array = np.full((H, W, 3), DARK, np.uint8)
-        size, spots, cuts = (632, 440), [], {}
-        for i, layout in enumerate(LAYOUTS):
+        size, spots, r = (632, 440), [], recording(name)
+        for i in range(len(LAYOUTS)):
             x, y = 6 + (i % 3) * 638, 134 + (i // 3) * 474
-            wars = name == "GangWar"
-            view = View((300, 300), 9_000, size) if wars else whole(size)
-            panel = scene(name, layout, second, view, tint=0.42, radius=1)
-            if wars:
-                on_site, split, cuts[layout] = fights(name, layout, second)
-                colors = np.where(split[:, None], SPLIT, 255).astype(np.uint8)
-                points = view.pixels(recording(name).positions(second))
-                dots(panel, points[on_site], colors[on_site], 3)
-            array[y:y + 440, x:x + 632] = panel
+            array[y:y + 440, x:x + 632] = scene(name, i + 5, second, whole(size), tint=0.42, radius=1)
             overlay(array, (x, y, x + 632, y + 74), 205)
-            spots.append((layout, x, y))
+            spots.append((i, x, y))
         image = Image.fromarray(array)
         draw = ImageDraw.Draw(image)
         text(draw, (24, 20), title, 40, weight="Bold")
         text(draw, (24, 76), line, 24, SOFT)
         text(draw, (W - 24, 30), f"temps simulé {clock(second)}", 24, SOFT, anchor="ra")
-        now = {l: live(name, l, second) for l in LAYOUTS}
-        for layout, x, y in spots:
-            ghosts, handovers, peak = now[layout]
-            text(draw, (x + 14, y + 8), TITLES[layout], 24, weight="Bold")
+        now = {l: live(name, i + 5, second) for i, l in enumerate(LAYOUTS)}
+        for i, x, y in spots:
+            ghosts, handovers, peak = now[LAYOUTS[i]]
+            text(draw, (x + 14, y + 8), TITLES[LAYOUTS[i]], 24, weight="Bold")
             text(draw, (x + 14, y + 42), f"{number(ghosts)} ghosts    {number(handovers)} passations/s    chargé × {number(peak, 1)}", 20,
                  (255, 150, 130) if peak > 3 else INK)
-            if cuts.get(layout):
-                text(draw, (x + 618, y + 8), f"{cuts[layout]} coupée{'s' * (cuts[layout] > 1)}", 22, tuple(SPLIT), "Bold", "ra")
+            pairs = r.linked(second)
+            bad = int(r.split(i + 5, second, pairs).sum())
+            text(draw, (x + 618, y + 8), f"{bad} coupée{'s' * (bad > 1)} sur {number(len(pairs))}", 20, SPLIT if bad else GOOD, "Bold", "ra")
         board(draw, 1290, 618, now)
         footer(draw)
         return image
@@ -377,54 +385,54 @@ def board(draw, x, y, now):
 def ranking(t, length):
     image = Image.new("RGB", (W, H), DARK)
     draw = ImageDraw.Draw(image)
-    caption(draw, "Sans avions, avec les guerres de gangs : c'est serré",
-            f"Moyenne de {results['runs']} parties par système : heure de pointe, guerres de gangs, convoi, 2 répartitions de joueurs, 5 tirages au sort.")
-    grow = min(1, t / 1.2)
-    grow = 1 - (1 - grow) ** 3
-    heads = [("ghosts", "Ghosts pour 100 joueurs", 0), ("handovers", "Passations par joueur et par heure", 1),
-             ("peak", "Serveur le plus chargé (1 = idéal)", 1), ("crossed", "Tirs qui traversent deux serveurs, en % (guerres de gangs)", 1)]
-    for i, (key, label, digits) in enumerate(heads):
+    caption(draw, "Les cinq systèmes, avec la règle de groupe",
+            f"Moyenne de {results['runs']} parties par système : monde calme et monde agité, 5 tirages au sort chacun.")
+    grow = 1 - (1 - min(1, t / 1.2)) ** 3
+    heads = [("ghosts", "Ghosts pour 100 joueurs", 1, "layouts"), ("handovers", "Passations par joueur et par heure", 1, "layouts"),
+             ("peak", "Serveur le plus chargé (1 = idéal)", 2, "layouts"),
+             ("shots", "Tirs coupés SANS la règle de groupe, en % (0 avec)", 1, "alone")]
+    for i, (key, label, digits, source) in enumerate(heads):
         x, y = 48 + (i % 2) * 930, 160 + (i // 2) * 400
         draw.rounded_rectangle((x, y, x + 895, y + 380), 14, PANEL)
         text(draw, (x + 28, y + 22), label, 26, weight="SemiBold")
-        top = max(r[key] for r in results["layouts"].values())
+        top = max(r[key] for r in results[source].values())
         for row, layout in enumerate(results["order"]):
-            value, line = results["layouts"][layout][key], y + 80 + row * 56
-            winner = layout == results["winner"]
+            value, line = results[source][layout][key], y + 80 + row * 56
+            winner = row == 0
             text(draw, (x + 28, line + 4), TITLES[layout], 23, INK if winner else SOFT, "Bold" if winner else "Regular")
             draw.rounded_rectangle((x + 270, line + 4, x + 270 + max(6, 490 * value / top * grow), line + 34), 5,
                                    GOOD if winner else (92, 108, 138))
-            text(draw, (x + 282 + 490 * value / top * grow, line + 5), number(value * grow * (100 if key == "crossed" else 1), digits), 23,
+            text(draw, (x + 282 + 490 * value / top * grow, line + 5), number(value * grow, digits), 23,
                  weight="Bold" if winner else "Regular")
-    text(draw, (48, 1008), "Les cellules équilibrent mieux la charge. Voronoï coupe deux fois moins de tirs.", 24, SOFT)
-    text(draw, (48, 972), "La grille est éliminée : un seul serveur y porte environ 40 % des joueurs.", 24, SOFT)
+    text(draw, (48, 985), "La grille est éliminée : un seul serveur y porte environ 40 % de la charge.", 24, SOFT)
     footer(draw)
     return image
 
 
 def facts():
     cells, voronoi = results["layouts"]["Cells"], results["layouts"]["Voronoi"]
+    alone = results["alone"]["Cells"]
     gap = lambda key: f"{100 * (cells[key] / voronoi[key] - 1):+.0f} %".replace("-", "− ").replace("+", "+ ")
     return [
+        ("0", "tir, poursuite ou groupe coupé entre deux serveurs",
+         f"sans la règle de groupe : {number(alone['shots'], 1)} % des tirs et {number(alone['chases'], 1)} % des poursuites"),
+        (gap("ghosts"), "de ghosts et de mises à jour", "cellules par rapport à Voronoï, le deuxième"),
+        (gap("handovers"), "de passations", "cellules par rapport à Voronoï"),
         (gap("peak"), "de charge sur le pire serveur", "cellules par rapport à Voronoï"),
-        (gap("ghosts"), "de ghosts et de mises à jour", "cellules par rapport à Voronoï"),
-        (gap("handovers"), "de passations", "ici, Voronoï fait mieux"),
-        (f"{number(100 * cells['crossed'], 1)} %", "des tirs entre deux serveurs",
-         f"contre {number(100 * voronoi['crossed'], 1)} % avec Voronoï, qui fait mieux"),
     ]
 
 
 def verdict(t, length):
     second = 300 + t * 12
-    array = scene("RushHour", results["winner"], second, View((2_000, -1_500), 32_000, (W, H)), tint=0.4)
+    array = scene("Calm", LAYOUTS.index(results["order"][0]) + 5, second, View((2_000, -1_500), 32_000, (W, H)), tint=0.4)
     overlay(array, (0, 0, W, H), 185)
     image = Image.fromarray(array)
     draw = ImageDraw.Draw(image)
-    text(draw, (120, 130), "Le meilleur choix, de peu", 34, GOOD, "SemiBold")
-    text(draw, (120, 178), "Cellules de 100 m, marge de 50 m", 68, weight="Bold")
+    text(draw, (120, 130), "Le meilleur choix", 34, GOOD, "SemiBold")
+    text(draw, (120, 178), "Cellules de 100 m, et les groupes restent ensemble", 58, weight="Bold")
     for i, (big, what, than) in enumerate(facts()):
         y = 330 + i * 150
-        text(draw, (120, y), big, 56, (255, 170, 80) if "mieux" in than else GOOD, "Bold")
+        text(draw, (120, y), big, 56, GOOD, "Bold")
         text(draw, (420, y + 6), what, 30)
         text(draw, (420, y + 48), than, 24, SOFT)
     footer(draw)
@@ -432,15 +440,13 @@ def verdict(t, length):
 
 
 SCENES = [
-    (9, intro), (13, explain),
-    *[(9, solo(layout)) for layout in LAYOUTS],
-    (15, mosaic("RushHour", "Heure de pointe, les cinq en même temps", "Mêmes joueurs, mêmes trajets. Seul le découpage change.", 150, 900)),
-    (24, mosaic("GangWar", "20 guerres de gangs, sans avions", "Bagarres en blanc. En rouge, une bagarre coupée entre deux serveurs : ses tirs doivent traverser.", 150, 1150)),
-    (13, mosaic("Convoy", "Convoi : 200 motos groupées sur l'A9", "Le convoi est en blanc. À 200 km/h, tout le groupe change de serveur en quelques secondes.", 80, 700)),
+    (10, intro), (16, life),
+    (18, versus(SHOT, "Une bagarre sur une frontière", "Couleur du point = son serveur. Ligne rouge = tir entre deux serveurs. À droite, la bagarre garde son terrain.", 420, 2.5)),
+    (16, versus(CHASE, "Une poursuite qui passe la frontière", "Même poursuite des deux côtés. À droite, tout le monde bascule au même instant.", 900, 2.0)),
+    (20, mosaic("Calm", "Monde calme, les cinq systèmes en même temps", "Mêmes joueurs, mêmes trajets. En vert, les interactions coupées : zéro.", 120, 1000)),
+    (20, mosaic("Wild", "Monde agité : environ 80 bagarres et 100 poursuites à la fois", "Même règle de groupe partout. Seul le découpage change.", 120, 1000)),
     (13, ranking), (13, verdict),
 ]
-if "--scenes" in sys.argv:
-    SCENES = [SCENES[int(i)] for i in sys.argv[sys.argv.index("--scenes") + 1].split(",")]
 TOTAL = sum(length for length, _ in SCENES)
 
 
