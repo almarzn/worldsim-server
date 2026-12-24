@@ -97,7 +97,7 @@ The gateway model takes for granted what `handover/` and `group/` check. The cod
 - The store gives each connection a higher number than the one before, and a new server reads the latest one, never an old copy.
 - A new server starts at a later tick than the last one of the server it replaces.
 
-The intention model has one open gap, `open-expired-but-done`: after a crash, expired does not always mean that nothing happened. With 3 zones, it does not check that an intention always ends.
+After a crash, expired does not always mean that nothing happened. The design accepts it, because an intention names a goal, and carrying it out twice changes nothing. `accepted-expired-but-done` shows the case: like a broken variant, it must fail. With 3 zones, the intention model does not check that an intention always ends.
 
 The gateway model leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
 

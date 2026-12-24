@@ -63,6 +63,8 @@ pub struct IntentionType {
 }
 
 /// What a module wants a character to do. It expires on its own.
+///
+/// It names a goal and never a step, because it can be carried out twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Intention {
     pub id: IntentionId,

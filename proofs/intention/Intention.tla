@@ -388,7 +388,8 @@ NeverMissed ==
 \* after the end, before the stream had the outcome.
 Heard == bySilence /\ ~crashedOwing => live.is \notin CarriedOut
 
-\* The same, crashes included. The design does not promise it.
+\* The same, crashes included. The design accepts that this fails: an intention
+\* names a goal, so a module that asks again changes nothing.
 ExpiredMeansNotDone == bySilence => live.is \notin CarriedOut
 
 \* Never open for good: every intention gets its outcome.

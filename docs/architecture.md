@@ -358,6 +358,9 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
 - **Silence means expired.** If the zone died, no outcome comes. The module waits 15 s after the deadline, reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. Both the 15 s and the longest lifetime, 10 minutes, are starting values.
 
+- **An intention is carried out at least once, and twice changes nothing.** It names a goal, such as “two guards at the gate”, never a step, such as “one more guard”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
+- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks.
+
 An intention reaches every zone server. The one that has the character carries it out.
 
 | Precaution | Without it |
@@ -371,6 +374,8 @@ An intention reaches every zone server. The one that has the character carries i
 | A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
 
 The model in `proofs/intention` breaks as soon as one is removed.
+
+**One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back more than 15 s after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
 
@@ -584,6 +589,5 @@ They live in [rules.md](rules.md).
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
-- [ ] **Expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back more than 15 s after the deadline, the module has already counted the intention as expired. A module that tries again would do it twice.
 - [ ] **What joins a module to the bus.** A slow module only depends on `world-messages`, and no crate may put a module and a bus together in one program. Leading option: one small program per module, a new kind of crate in the harness.
 - [ ] **Name of the universe.** “Modern urban” is provisional.

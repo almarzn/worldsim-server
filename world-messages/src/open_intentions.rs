@@ -39,6 +39,7 @@ impl OpenIntentions {
     /// Closes the intentions that nobody spoke about in time. They count as [`Ending::Expired`].
     ///
     /// Expired means that no outcome came in time. After a crash of a zone server, the character may still have done it.
+    /// Asking again is safe, because an intention names a goal, and a goal already reached changes nothing.
     pub fn close_silent(&mut self, caught_up: CaughtUp) -> Vec<IntentionId> {
         self.deadlines
             .extract_if(.., |_, deadline| {
