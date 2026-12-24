@@ -62,6 +62,8 @@ Playbooks are step lists that the agent follows. Type `/pstack:poteto-mode` and 
 
 Every playbook ends with proof on the running program, then a PR.
 
+After each push to the PR, a separate agent compares the change with the architecture on `main`. It leaves a review comment on each broken rule, changed decision or undocumented part. The steps are in [.agents/playbooks/architecture-check.md](.agents/playbooks/architecture-check.md). To run it yourself, type `/architecture-check` and the PR number. When the same comment comes back, `/pstack:correct` turns it into a check.
+
 ## First run
 
 This prompt lets the agent split the work itself:
