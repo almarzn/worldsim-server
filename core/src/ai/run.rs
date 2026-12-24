@@ -44,66 +44,12 @@ impl Run {
     pub fn since(&self) -> Tick {
         self.since
     }
-
-    pub fn save(&self, tree: &Tree) -> Saved {
-        Saved {
-            states: self
-                .path
-                .iter()
-                .filter_map(|&s| tree.name(s))
-                .map(str::to_owned)
-                .collect(),
-            since: self.since,
-            finished: self.finished.clone(),
-            held: self.held.clone(),
-        }
-    }
-
-    /// Refuses a path that this tree does not have. The caller then starts from a new `Run`.
-    ///
-    /// The first step of a restored run enters the tasks of its whole path.
-    pub fn restore(tree: &Tree, saved: &Saved) -> Result<Run, RestoreError> {
-        let refused = || RestoreError {
-            states: saved.states.clone(),
-        };
-        let path = saved
-            .states
-            .iter()
-            .map(|name| tree.state(name))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(refused)?;
-        if !tree.has_path(&path) {
-            return Err(refused());
-        }
-        let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0)
-            && saved.held.windows(2).all(|w| w[0] < w[1]);
-        let holds_fit = saved.held.iter().all(|&depth| depth < path.len());
-        let results_fit = saved
-            .finished
-            .iter()
-            .all(|&(depth, status)| depth < path.len() && status != Status::Running);
-        // A path only stops at a group when that group found no child, which failed it.
-        let end_fits = path.last().is_none_or(|&end| {
-            matches!(tree.get(end).kind, Kind::Leaf)
-                || saved.finished.last() == Some(&(path.len() - 1, Status::Failed))
-        });
-        if !(depths_in_order && holds_fit && results_fit && end_fits) {
-            return Err(refused());
-        }
-        Ok(Run {
-            path,
-            since: saved.since,
-            finished: saved.finished.clone(),
-            held: saved.held.clone(),
-            entered: false,
-        })
-    }
 }
 
-/// A [`Run`] by state names, to hand a character over or to keep it in a snapshot.
+/// A [`Run`] as plain data, to hand a character over or to keep it in a snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Saved {
-    pub states: Vec<String>,
+    pub place: Place,
     pub since: Tick,
     /// Results not yet acted on, each with the depth of its state.
     pub finished: Vec<(usize, Status)>,
@@ -111,10 +57,20 @@ pub struct Saved {
     pub held: Vec<usize>,
 }
 
-/// The saved states that this tree cannot resume.
+/// Where a saved character is, in the terms of its AI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The active states of a [`Tree`] by name, from the root down.
+    States(Vec<String>),
+    /// The position of the current task of a [`Script`](super::Script), in its list. `None`
+    /// before the first step.
+    Position(Option<u16>),
+}
+
+/// The saved place of a record that this AI cannot resume.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreError {
-    pub states: Vec<String>,
+    pub place: Place,
 }
 
 /// A new path, and how many of its first states stay active through the change.
@@ -171,6 +127,55 @@ impl Ai for Tree {
             }
         }
         self.tick(run, tasks);
+    }
+
+    fn save(&self, run: &Run) -> Saved {
+        let names = run.path.iter().filter_map(|&s| self.name(s));
+        Saved {
+            place: Place::States(names.map(str::to_owned).collect()),
+            since: run.since,
+            finished: run.finished.clone(),
+            held: run.held.clone(),
+        }
+    }
+
+    fn restore(&self, saved: &Saved) -> Result<Run, RestoreError> {
+        let refused = || RestoreError {
+            place: saved.place.clone(),
+        };
+        let Place::States(names) = &saved.place else {
+            return Err(refused());
+        };
+        let path = names
+            .iter()
+            .map(|name| self.state(name))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(refused)?;
+        if !self.has_path(&path) {
+            return Err(refused());
+        }
+        let depths_in_order = saved.finished.windows(2).all(|w| w[0].0 < w[1].0)
+            && saved.held.windows(2).all(|w| w[0] < w[1]);
+        let holds_fit = saved.held.iter().all(|&depth| depth < path.len());
+        let results_fit = saved
+            .finished
+            .iter()
+            .all(|&(depth, status)| depth < path.len() && status != Status::Running);
+        // A path only stops at a group when that group found no child, which failed it.
+        let end_fits = path.last().is_none_or(|&end| {
+            matches!(self.get(end).kind, Kind::Leaf)
+                || saved.finished.last() == Some(&(path.len() - 1, Status::Failed))
+        });
+        if !(depths_in_order && holds_fit && results_fit && end_fits) {
+            return Err(refused());
+        }
+        Ok(Run {
+            path,
+            since: saved.since,
+            finished: saved.finished.clone(),
+            held: saved.held.clone(),
+            entered: false,
+        })
     }
 }
 

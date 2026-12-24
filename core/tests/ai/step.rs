@@ -24,7 +24,8 @@ fn best(bonus: f32) -> Pick {
 }
 
 fn states(tree: &Tree, run: &Run) -> Vec<String> {
-    run.save(tree).states
+    let name = |&state| tree.name(state).unwrap().to_owned();
+    run.path().iter().map(name).collect()
 }
 
 fn two_scored(bonus: f32) -> (Tree, Character) {

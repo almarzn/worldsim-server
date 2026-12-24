@@ -11,7 +11,7 @@ mod tree;
 pub use facts::{FactId, Facts};
 pub use memory::{Memory, Retention, Trace};
 pub use names::{FactTable, Id, NameError, Table};
-pub use run::{RestoreError, Run, Saved, Status, Tasks};
+pub use run::{Place, RestoreError, Run, Saved, Status, Tasks};
 pub use score::{Consideration, Curve, Score, Utility};
 pub use script::Script;
 pub use tree::{
@@ -25,6 +25,13 @@ use crate::Tick;
 pub trait Ai {
     /// Advances one character by one tick, with at most one change of state.
     fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks);
+
+    fn save(&self, run: &Run) -> Saved;
+
+    /// Refuses a record that this AI cannot resume. The caller then starts from a new `Run`.
+    ///
+    /// The first step of a restored run enters its active tasks again.
+    fn restore(&self, saved: &Saved) -> Result<Run, RestoreError>;
 }
 
 /// What one step is given.

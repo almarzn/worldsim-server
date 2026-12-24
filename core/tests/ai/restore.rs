@@ -1,7 +1,7 @@
 use crate::common::{Character, names, scored_by};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Pick, RestoreError, Run, Saved, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary,
+    Ai, Pick, Place, RestoreError, Saved, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary,
 };
 
 fn setup() -> (Vocabulary, Tree) {
@@ -30,6 +30,10 @@ fn setup() -> (Vocabulary, Tree) {
     (names, tree)
 }
 
+fn states(names: &[&str]) -> Place {
+    Place::States(names.iter().map(|s| (*s).to_owned()).collect())
+}
+
 /// The same facts, events and results from here on.
 fn rest_of_the_story(c: &mut Character, tree: &Tree) -> Vec<String> {
     let mut log = vec![c.step(tree), c.step(tree)];
@@ -56,10 +60,10 @@ fn a_run_restored_elsewhere_makes_the_same_choices() {
     assert_eq!(original.step(&tree), "-a +b");
 
     // `b` has just finished, and the result has not been acted on.
-    let saved = original.run.save(&tree);
-    assert_eq!(saved.states, ["root", "g", "b"]);
+    let saved = tree.save(&original.run);
+    assert_eq!(saved.place, states(&["root", "g", "b"]));
     restored.set("y", 0.9);
-    restored.run = Run::restore(&tree, &saved).unwrap();
+    restored.run = tree.restore(&saved).unwrap();
     assert_eq!(restored.run.since(), original.run.since());
 
     let original_log = rest_of_the_story(&mut original, &tree);
@@ -80,7 +84,7 @@ fn the_keep_bonus_holds_after_a_restore() {
     let mut restored = Character::new(&names);
     restored.set("x", 0.6);
     restored.set("y", 0.7);
-    restored.run = Run::restore(&tree, &original.run.save(&tree)).unwrap();
+    restored.run = tree.restore(&tree.save(&original.run)).unwrap();
     // A new character would take `b`, the best. This one stays on `a`.
     assert_eq!(restored.step(&tree), "+root +g +a");
     assert_eq!(restored.step(&tree), "");
@@ -90,7 +94,7 @@ fn the_keep_bonus_holds_after_a_restore() {
 fn an_unknown_path_is_refused() {
     let (_, tree) = setup();
     let saved = |states: &[&str], finished: &[(usize, Status)]| Saved {
-        states: states.iter().map(|s| (*s).to_owned()).collect(),
+        place: self::states(states),
         since: Tick::default(),
         finished: finished.to_vec(),
         held: Vec::new(),
@@ -106,18 +110,21 @@ fn an_unknown_path_is_refused() {
         saved(&["root", "c"], &[(1, Status::Done), (0, Status::Done)]),
     ] {
         assert_eq!(
-            Run::restore(&tree, &bad).map(|_| ()),
+            tree.restore(&bad).map(|_| ()),
             Err(RestoreError {
-                states: bad.states.clone()
+                place: bad.place.clone()
             }),
             "{bad:?}"
         );
     }
     let mut held_too_deep = saved(&["root", "c"], &[]);
     held_too_deep.held = vec![2];
-    assert!(Run::restore(&tree, &held_too_deep).is_err());
-    assert!(Run::restore(&tree, &saved(&["root", "g"], &[(1, Status::Failed)])).is_ok());
-    assert!(Run::restore(&tree, &saved(&[], &[])).is_ok());
+    assert!(tree.restore(&held_too_deep).is_err());
+    assert!(
+        tree.restore(&saved(&["root", "g"], &[(1, Status::Failed)]))
+            .is_ok()
+    );
+    assert!(tree.restore(&saved(&[], &[])).is_ok());
 }
 
 #[test]
@@ -146,7 +153,7 @@ fn a_state_reached_by_a_transition_stays_after_a_restore() {
     original.step(&tree);
     assert_eq!(original.step_with(&tree, &["go"]), "-a +b");
 
-    restored.run = Run::restore(&tree, &original.run.save(&tree)).unwrap();
+    restored.run = tree.restore(&tree.save(&original.run)).unwrap();
     assert_eq!(restored.step(&tree), "+b");
     assert_eq!(restored.step(&tree), "");
 }
