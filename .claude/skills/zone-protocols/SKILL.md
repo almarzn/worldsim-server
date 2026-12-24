@@ -13,6 +13,9 @@ Some designs can lose, duplicate or separate entities, or repeat what they do, i
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had never moved | "How the AI talks to a universe" and "When a zone server dies" |
 | `proofs/state-tree/StateTree.tla` | Scores never undo a transition, a state that runs does not start over, a result always counts, a better state wins | "Scores depend on the situation and on the person" |
+| `proofs/hit/Hit.tla` | A shot never counts twice, and always counts until a crash | "Crossing a border", "Shots" |
+| `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had only paused since its save | "How the AI talks to a universe" and "When a zone server dies" |
+| `proofs/state-tree/StateTree.tla` | Scores never undo a protected transition, a state that runs does not start over, a result counts, the best state wins | "A transition holds" and "One step makes one change" |
 | `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 
@@ -46,8 +49,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Last compared |
 |---|---|---|
-| `state-tree` | `step`, `transition`, `choose_again` and `beaten` in `core/src/ai/run.rs`. `core/tests/ai/choices.rs` checks the same promises | `6628c9e` |
-| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `6628c9e` |
+| `state-tree` | `Tree` in `core/src/ai/run.rs`, from `change` down. `core/tests/ai/choices.rs` plays the same model | `ecc5e68` |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `ecc5e68` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `e8f2536` |
 
-No code implements the handover or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
+No code implements the handover, the hits or the map switch yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
