@@ -15,4 +15,6 @@ A multiplayer simulation server in Rust, for people who make MMO-type games. Wri
 
 Principles that settle an argument here: `pstack:principle-prove-it-works`, `pstack:principle-foundational-thinking`, `pstack:principle-boundary-discipline`, `pstack:principle-type-system-discipline`, `pstack:principle-separate-before-serializing-shared-state`, `pstack:principle-encode-lessons-in-structure`, `pstack:principle-laziness-protocol`.
 
+Check everything: `mise run check`. Fix formatting: `mise run fix`.
+
 Check the protocols: `proofs/check.sh`
