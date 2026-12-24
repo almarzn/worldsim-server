@@ -14,43 +14,46 @@ impl Script {
         let fits = !tasks.is_empty() && tasks.len() <= usize::from(u16::MAX) + 1;
         fits.then_some(Self { tasks })
     }
+
+    fn task(&self, index: u16) -> Option<TaskId> {
+        self.tasks.get(usize::from(index)).copied()
+    }
 }
 
 impl Ai for Script {
     fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks) {
-        let current = run
-            .path
-            .first()
-            .map(|state| usize::from(state.raw()))
-            .filter(|&index| run.path.len() == 1 && index < self.tasks.len());
-        let finished = !run.finished.is_empty();
+        let current = match run.path.as_slice() {
+            [state] => self.task(state.raw()).map(|task| (state.raw(), task)),
+            _ => None,
+        };
+        if let Some((_, task)) = current
+            && !run.entered
+        {
+            tasks.enter(task);
+        }
 
-        let index = match current {
-            Some(index) if !finished => {
-                if !run.entered {
-                    tasks.enter(self.tasks[index]);
-                }
-                index
-            }
+        let (index, task) = match current {
+            Some(current) if run.finished.is_empty() => current,
             _ => {
-                if let Some(index) = current {
-                    if !run.entered {
-                        tasks.enter(self.tasks[index]);
-                    }
-                    tasks.exit(self.tasks[index]);
+                if let Some((_, task)) = current {
+                    tasks.exit(task);
                 }
-                let next = current.map_or(0, |index| (index + 1) % self.tasks.len());
-                tasks.enter(self.tasks[next]);
+                let (index, task) = current
+                    .and_then(|(index, _)| {
+                        let next = index.checked_add(1)?;
+                        Some((next, self.task(next)?))
+                    })
+                    .unwrap_or((0, self.tasks[0]));
+                tasks.enter(task);
                 run.since = input.now;
-                next
+                (index, task)
             }
         };
         run.entered = true;
-        // `new` caps the length, so every index fits.
-        run.path = vec![StateId::from_raw(index as u16)];
+        run.path = vec![StateId::from_raw(index)];
 
         run.finished.clear();
-        let status = tasks.tick(self.tasks[index]);
+        let status = tasks.tick(task);
         if status != Status::Running {
             run.finished.push((0, status));
         }

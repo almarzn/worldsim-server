@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy only allows it inside a test, and these helpers serve tests"
+)]
+
 use worldsim_core::Tick;
 use worldsim_core::ai::{Ai, Input, Run, Status, TaskId, Tasks, Vocabulary};
 use worldsim_urban_rules::{Person, Urban};
@@ -47,7 +52,7 @@ const THREATENED: Person = Person {
 
 #[test]
 fn the_person_matters() {
-    let world = Urban::new();
+    let world = Urban::new().unwrap();
     let fearful = Person {
         courage: 0.1,
         ..THREATENED
@@ -58,7 +63,7 @@ fn the_person_matters() {
 
 #[test]
 fn the_situation_matters() {
-    let world = Urban::new();
+    let world = Urban::new().unwrap();
     let mut run = Run::default();
     let mut person = THREATENED;
     assert_eq!(step(&world, &mut run, &person), "+fight");
@@ -68,7 +73,7 @@ fn the_situation_matters() {
 
 #[test]
 fn a_threat_interrupts_calm_and_calm_returns_after_it() {
-    let world = Urban::new();
+    let world = Urban::new().unwrap();
     let mut run = Run::default();
     let calm = Person {
         threat: 0.0,

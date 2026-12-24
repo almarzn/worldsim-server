@@ -1,8 +1,6 @@
 //! What every `Ai` does, checked on both of them.
 
-mod common;
-
-use common::{Character, names};
+use crate::common::{Character, names};
 use worldsim_core::ai::{Ai, Pick, Script, StateDef, Status, TreeBuilder, Vocabulary};
 
 /// `Script` and a `Tree` that both play the tasks in a loop.

@@ -1,6 +1,6 @@
 use super::names::ids;
 use super::score::Utility;
-use super::{Consideration, FactId, FactTable, Facts, Score, Table};
+use super::{Consideration, FactId, FactTable, Facts, NameError, Score, Table};
 
 ids!(
     /// A state of one [`Tree`]. Opaque.
@@ -178,6 +178,7 @@ impl Tree {
 }
 
 /// The description of one state and everything under it.
+#[must_use]
 #[derive(Clone, Debug)]
 pub struct StateDef {
     name: String,
@@ -271,6 +272,8 @@ fn by_name<S: Into<String>>(condition: Condition<S>) -> Condition<String> {
 /// Why a tree was refused. `state` and `name` are the names at fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeError {
+    /// A name of the vocabulary was refused.
+    Name(NameError),
     UnknownFact {
         state: String,
         fact: String,
@@ -303,11 +306,17 @@ pub enum TreeError {
     ConditionOnRoot {
         name: String,
     },
-    /// A limit that is not finite, or a range from a value to itself.
+    /// A limit that is not finite, or a range too narrow or too wide to divide by.
     BadNumber {
         state: String,
         fact: String,
     },
+}
+
+impl From<NameError> for TreeError {
+    fn from(error: NameError) -> Self {
+        Self::Name(error)
+    }
 }
 
 /// Turns a description, which refers to everything by name, into a [`Tree`].
@@ -340,90 +349,39 @@ impl<'a> TreeBuilder<'a> {
 
     fn resolve(&self, entry: &Found, all: &[Found]) -> Result<State, TreeError> {
         let def = entry.def;
-        let state = || def.name.clone();
-        let fact = |name: &String| {
-            self.names
-                .facts
-                .get(name)
-                .ok_or_else(|| TreeError::UnknownFact {
-                    state: state(),
-                    fact: name.clone(),
-                })
-        };
-        let bad_number = |name: &String| TreeError::BadNumber {
-            state: state(),
-            fact: name.clone(),
-        };
-        let condition = |c: &Condition<String>| {
-            let (Condition::AtLeast(name, limit) | Condition::AtMost(name, limit)) = c;
-            if !limit.is_finite() {
-                return Err(bad_number(name));
-            }
-            Ok(match c {
-                Condition::AtLeast(..) => Condition::AtLeast(fact(name)?, *limit),
-                Condition::AtMost(..) => Condition::AtMost(fact(name)?, *limit),
-            })
-        };
-
         let considerations = def
             .utility
             .considerations
             .iter()
             .map(|c| {
-                if !c.from.is_finite() || !c.to.is_finite() || c.from == c.to {
-                    return Err(bad_number(&c.fact));
+                if !(c.to - c.from).is_normal() {
+                    return Err(bad_number(def, &c.fact));
                 }
-                Ok(Consideration::new(fact(&c.fact)?, c.from, c.to, c.curve))
+                let fact = self.fact(def, &c.fact)?;
+                Ok(Consideration::new(fact, c.from, c.to, c.curve))
             })
             .collect::<Result<_, _>>()?;
-
         let tasks = def
             .tasks
             .iter()
             .map(|name| {
-                self.names
-                    .tasks
-                    .get(name)
-                    .ok_or_else(|| TreeError::UnknownTask {
-                        state: state(),
-                        task: name.clone(),
-                    })
+                let unknown = || TreeError::UnknownTask {
+                    state: def.name.clone(),
+                    task: name.clone(),
+                };
+                self.names.tasks.get(name).ok_or_else(unknown)
             })
             .collect::<Result<_, _>>()?;
-
-        let transitions =
-            def.transitions
-                .iter()
-                .map(|(trigger, target)| {
-                    let on = match trigger {
-                        Trigger::Done => Trigger::Done,
-                        Trigger::Failed => Trigger::Failed,
-                        Trigger::Event(name) => {
-                            let event = self.names.events.get(name).ok_or_else(|| {
-                                TreeError::UnknownEvent {
-                                    state: state(),
-                                    event: name.clone(),
-                                }
-                            })?;
-                            Trigger::Event(event)
-                        }
-                        Trigger::When(all) => {
-                            Trigger::When(all.iter().map(condition).collect::<Result<_, _>>()?)
-                        }
-                    };
-                    let to = all
-                        .iter()
-                        .position(|f| f.def.name == *target)
-                        .and_then(|index| u16::try_from(index).ok())
-                        .map(StateId)
-                        .ok_or_else(|| TreeError::UnknownState {
-                            state: state(),
-                            target: target.clone(),
-                        })?;
-                    Ok(Transition { on, to })
+        let transitions = def
+            .transitions
+            .iter()
+            .map(|(trigger, target)| {
+                Ok(Transition {
+                    on: self.trigger(def, trigger)?,
+                    to: find(def, target, all)?,
                 })
-                .collect::<Result<_, _>>()?;
-
+            })
+            .collect::<Result<_, TreeError>>()?;
         let kind = match &def.group {
             None => Kind::Leaf,
             Some((pick, _)) => Kind::Group {
@@ -433,19 +391,81 @@ impl<'a> TreeBuilder<'a> {
         };
 
         Ok(State {
-            name: state(),
+            name: def.name.clone(),
             parent: entry.parent,
-            conditions: def
-                .conditions
-                .iter()
-                .map(condition)
-                .collect::<Result<_, _>>()?,
+            conditions: self.conditions(def, &def.conditions)?,
             utility: Utility::new(def.utility.weight, considerations),
             tasks,
             transitions,
             kind,
         })
     }
+
+    fn fact(&self, def: &StateDef, name: &str) -> Result<FactId, TreeError> {
+        let unknown = || TreeError::UnknownFact {
+            state: def.name.clone(),
+            fact: name.to_owned(),
+        };
+        self.names.facts.get(name).ok_or_else(unknown)
+    }
+
+    fn conditions(
+        &self,
+        def: &StateDef,
+        conditions: &[Condition<String>],
+    ) -> Result<Vec<Condition>, TreeError> {
+        conditions
+            .iter()
+            .map(|c| {
+                let (Condition::AtLeast(name, limit) | Condition::AtMost(name, limit)) = c;
+                if !limit.is_finite() {
+                    return Err(bad_number(def, name));
+                }
+                let fact = self.fact(def, name)?;
+                Ok(match c {
+                    Condition::AtLeast(..) => Condition::AtLeast(fact, *limit),
+                    Condition::AtMost(..) => Condition::AtMost(fact, *limit),
+                })
+            })
+            .collect()
+    }
+
+    fn trigger(
+        &self,
+        def: &StateDef,
+        trigger: &Trigger<String, String>,
+    ) -> Result<Trigger, TreeError> {
+        Ok(match trigger {
+            Trigger::Done => Trigger::Done,
+            Trigger::Failed => Trigger::Failed,
+            Trigger::Event(name) => {
+                let unknown = || TreeError::UnknownEvent {
+                    state: def.name.clone(),
+                    event: name.clone(),
+                };
+                Trigger::Event(self.names.events.get(name).ok_or_else(unknown)?)
+            }
+            Trigger::When(all) => Trigger::When(self.conditions(def, all)?),
+        })
+    }
+}
+
+fn bad_number(def: &StateDef, fact: &str) -> TreeError {
+    TreeError::BadNumber {
+        state: def.name.clone(),
+        fact: fact.to_owned(),
+    }
+}
+
+fn find(def: &StateDef, target: &str, all: &[Found]) -> Result<StateId, TreeError> {
+    all.iter()
+        .position(|f| f.def.name == target)
+        .and_then(|index| u16::try_from(index).ok())
+        .map(StateId)
+        .ok_or_else(|| TreeError::UnknownState {
+            state: def.name.clone(),
+            target: target.to_owned(),
+        })
 }
 
 struct Found<'a> {

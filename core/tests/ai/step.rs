@@ -1,6 +1,4 @@
-mod common;
-
-use common::{Character, high, names, scored_by};
+use crate::common::{Character, high, names, scored_by};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Pick, Run, Score, StateDef, Status, Tree, TreeBuilder, Utility, Vocabulary,

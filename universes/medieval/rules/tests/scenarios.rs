@@ -1,3 +1,8 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy only allows it inside a test, and these helpers serve tests"
+)]
+
 use worldsim_core::Tick;
 use worldsim_core::ai::{Ai, Input, Run, Status, TaskId, Tasks, Vocabulary};
 use worldsim_medieval_rules::{Medieval, Villager};
@@ -49,7 +54,7 @@ const THREATENED: Villager = Villager {
 
 #[test]
 fn the_person_matters() {
-    let world = Medieval::new();
+    let world = Medieval::new().unwrap();
     let fearful = Villager {
         courage: 0.1,
         ..THREATENED
@@ -63,7 +68,7 @@ fn the_person_matters() {
 
 #[test]
 fn the_situation_matters() {
-    let world = Medieval::new();
+    let world = Medieval::new().unwrap();
     let mut run = Run::default();
     let mut villager = THREATENED;
     assert_eq!(step(&world, &mut run, &villager), "+loose_arrows");
@@ -76,7 +81,7 @@ fn the_situation_matters() {
 
 #[test]
 fn without_arrows_nobody_shoots() {
-    let world = Medieval::new();
+    let world = Medieval::new().unwrap();
     let empty = Villager {
         arrows: 0,
         ..THREATENED
@@ -86,7 +91,7 @@ fn without_arrows_nobody_shoots() {
 
 #[test]
 fn a_threat_interrupts_calm_and_calm_returns_after_it() {
-    let world = Medieval::new();
+    let world = Medieval::new().unwrap();
     let mut run = Run::default();
     let calm = Villager {
         threat: 0.0,

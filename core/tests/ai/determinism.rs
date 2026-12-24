@@ -17,7 +17,7 @@ impl Random {
     }
 
     fn unit(&mut self) -> f32 {
-        (self.next() % 1001) as f32 / 1000.0
+        f32::from(u16::try_from(self.next() % 1001).unwrap()) / 1000.0
     }
 }
 
@@ -111,7 +111,7 @@ fn simulate(seed: u64) -> (u64, u64) {
     for tick in 0..2000 {
         for (run, sheet) in &mut characters {
             if random.next().is_multiple_of(10) {
-                let changed = (random.next() % 3) as usize;
+                let changed = usize::try_from(random.next() % 3).unwrap();
                 sheet.0[changed].1 = random.unit();
             }
             let events = [go];

@@ -2,7 +2,7 @@
 
 use worldsim_core::ai::{
     Condition, Consideration, Curve, FactId, Facts, Pick, Score, StateDef, Tree, TreeBuilder,
-    Utility, Vocabulary,
+    TreeError, Utility, Vocabulary,
 };
 
 /// One character's situation and character.
@@ -61,31 +61,23 @@ impl Facts for Knows<'_> {
     }
 }
 
-impl Default for Medieval {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Medieval {
-    pub fn new() -> Self {
+    pub fn new() -> Result<Self, TreeError> {
         let mut names = Vocabulary::default();
-        let mut fact = |name| names.facts.declare(name).expect("distinct facts");
+        let mut fact = |name| names.facts.declare(name);
         let ids = Ids {
-            threat: fact("threat"),
-            threat_distance: fact("threat_distance"),
-            courage: fact("courage"),
-            health: fact("health"),
-            has_horse: fact("has_horse"),
-            arrows: fact("arrows"),
+            threat: fact("threat")?,
+            threat_distance: fact("threat_distance")?,
+            courage: fact("courage")?,
+            health: fact("health")?,
+            has_horse: fact("has_horse")?,
+            arrows: fact("arrows")?,
         };
         for task in ["walk", "sit", "gallop_away", "loose_arrows"] {
-            names.tasks.declare(task).expect("distinct tasks");
+            names.tasks.declare(task)?;
         }
-        let tree = TreeBuilder::new(&names, tree())
-            .build()
-            .expect("valid tree");
-        Self { names, ids, tree }
+        let tree = TreeBuilder::new(&names, tree()).build()?;
+        Ok(Self { names, ids, tree })
     }
 
     pub fn names(&self) -> &Vocabulary {

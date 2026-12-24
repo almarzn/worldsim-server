@@ -1,6 +1,5 @@
-mod common;
-
-use common::{Character, names, scored_by};
+use crate::common::{Character, names, scored_by};
+use worldsim_core::Tick;
 use worldsim_core::ai::{
     Pick, RestoreError, Run, Saved, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary,
 };
@@ -91,8 +90,8 @@ fn the_keep_bonus_holds_after_a_restore() {
 fn an_unknown_path_is_refused() {
     let (_, tree) = setup();
     let saved = |states: &[&str], finished: &[(usize, Status)]| Saved {
-        states: states.iter().map(|s| s.to_string()).collect(),
-        since: Default::default(),
+        states: states.iter().map(|s| (*s).to_owned()).collect(),
+        since: Tick::default(),
         finished: finished.to_vec(),
         held: Vec::new(),
     };

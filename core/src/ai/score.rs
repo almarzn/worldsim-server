@@ -104,12 +104,17 @@ impl Utility {
         if self.considerations.is_empty() {
             return self.weight;
         }
-        let mut product = 1.0_f64;
+        let (mut product, mut count) = (1.0_f64, 0.0);
         for consideration in &self.considerations {
             product *= f64::from(consideration.score(facts).get());
+            count += 1.0;
         }
-        let mean = product.powf(1.0 / self.considerations.len() as f64);
-        Score::new(self.weight.get() * mean as f32)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a mean of values in 0..=1 stays in range"
+        )]
+        let mean = product.powf(1.0 / count) as f32;
+        Score::new(self.weight.get() * mean)
     }
 
     /// The best of a list, such as targets or abilities. Ties go to the first.

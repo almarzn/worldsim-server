@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Each test file uses its own part of these helpers.
-
 use std::collections::BTreeMap;
 
 use worldsim_core::Tick;
