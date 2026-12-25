@@ -1,6 +1,6 @@
-//! How long one tick takes with many walkers in a made-up city.
+//! How long one tick takes with many walkers, in a made-up city or in a world file.
 //!
-//! `cargo run --release -p worldsim-zone-server --example load`
+//! `cargo run --release -p worldsim-zone-server --example load [-- [FILE] [WALKERS..]]`
 
 #![expect(
     clippy::print_stdout,
@@ -12,13 +12,17 @@
 
 use std::{
     net::{SocketAddr, UdpSocket},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use worldsim_core::{EntityId, Tick, Vec3, Wish};
-use worldsim_navigation::{Agent, Geometry, Mesh, Navmesh, RapierCollisions, Solid};
+use worldsim_navigation::{
+    Agent, Ball, Collisions, Contact, Geometry, Hit, Mesh, Navmesh, NoPath, Paths,
+    RapierCollisions, Solid,
+};
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
-use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World};
+use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World, load_world, walk};
 
 /// Half the side of the city, in meters.
 const HALF: f32 = 500.0;
@@ -80,7 +84,39 @@ fn building(x: f32, y: f32, half: f32) -> Solid {
     Solid::new(Mesh::new(vertices, triangles).expect("a mesh")).expect("closed")
 }
 
-fn world(geometry: &Geometry, body: Body) -> World {
+/// One world for several simulations.
+#[derive(Clone)]
+struct Shared(Arc<World>);
+
+impl Collisions for Shared {
+    fn first_hit(&self, from: Vec3, to: Vec3) -> Option<Hit> {
+        self.0.collisions.first_hit(from, to)
+    }
+
+    fn contacts(&self, ball: Ball) -> Vec<Contact> {
+        self.0.collisions.contacts(ball)
+    }
+}
+
+impl Paths for Shared {
+    fn path(&self, from: Vec3, to: Vec3) -> Result<Vec<Vec3>, NoPath> {
+        self.0.paths.path(from, to)
+    }
+}
+
+impl Shared {
+    fn world(&self) -> World {
+        World {
+            notice: String::new(),
+            collisions: Box::new(self.clone()),
+            paths: Box::new(self.clone()),
+            start: self.0.start,
+        }
+    }
+}
+
+fn made_up(body: Body) -> World {
+    let geometry = city();
     let agent = Agent {
         radius: body.radius(),
         height: body.height(),
@@ -88,8 +124,9 @@ fn world(geometry: &Geometry, body: Body) -> World {
         slope: std::f32::consts::FRAC_PI_4,
     };
     World {
-        collisions: Box::new(RapierCollisions::new(geometry)),
-        paths: Box::new(Navmesh::new(geometry, &agent).expect("paths")),
+        notice: String::new(),
+        collisions: Box::new(RapierCollisions::new(&geometry)),
+        paths: Box::new(Navmesh::new(&geometry, &agent).expect("paths")),
         start: Vec3::default(),
     }
 }
@@ -154,11 +191,10 @@ impl Datagrams for Wire {
     }
 }
 
-fn measure(geometry: &Geometry, walkers: u32, gateways: u16) {
-    let body = Body::new(0.4, 1.8, 4.0).expect("a body");
-    let mut server = Server::new(Simulation::new(world(geometry, body), body, Tick(0)));
+fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
+    let mut server = Server::new(Simulation::new(world.world(), body, Tick(0)));
     // A second simulation with the same inputs, to time the walking alone.
-    let mut alone = Simulation::new(world(geometry, body), body, Tick(0));
+    let mut alone = Simulation::new(world.world(), body, Tick(0));
     // Nobody reads these sockets: the system drops what does not fit.
     let sinks: Vec<UdpSocket> = (0..gateways)
         .map(|_| UdpSocket::bind("127.0.0.1:0").expect("a socket"))
@@ -226,7 +262,7 @@ fn measure(geometry: &Geometry, walkers: u32, gateways: u16) {
         }
     }
 
-    assert_eq!(server.simulation().walkers().len(), walkers as usize);
+    let present = server.simulation().walkers().len();
     assert!(
         server.simulation().walkers().eq(alone.walkers()),
         "the two differ"
@@ -239,7 +275,7 @@ fn measure(geometry: &Geometry, walkers: u32, gateways: u16) {
     }
     let ticks = u64::from(WARM_UP + MEASURED);
     println!(
-        "{walkers} walkers, {gateways} gateway(s): {} datagrams and {} KB per tick, \
+        "{walkers} walkers asked, {present} in the world, {gateways} gateway(s): {} datagrams and {} KB per tick, \
          farthest {far:.0} m, {moving} at more than half speed",
         wire.datagrams / ticks,
         wire.bytes / ticks / 1000
@@ -257,22 +293,84 @@ fn measure(geometry: &Geometry, walkers: u32, gateways: u16) {
     }
 }
 
+/// Walkers all over a map, not only around its start: nothing of the world is in the cache for
+/// the next one.
+fn spread(world: &Shared, body: Body, walkers: u32) {
+    let collisions: &dyn Collisions = world;
+    let mut random = 1_u32;
+    let mut next = move || {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        let [_, _, high, low] = random.to_be_bytes();
+        f32::from(u16::from_be_bytes([high, low])) / f32::from(u16::MAX)
+    };
+    let mut at = Vec::new();
+    while at.len() < walkers as usize {
+        let spot = Vec3::new(
+            next() * 12_000.0 - 6_000.0,
+            next() * 12_000.0 - 6_000.0,
+            0.0,
+        );
+        let chest = Vec3::new(spot.x, spot.y, 0.9);
+        let free = collisions.contacts(Ball {
+            center: chest,
+            radius: 1.0,
+        });
+        let below = Vec3::new(spot.x, spot.y, -0.4);
+        if free.is_empty() && collisions.first_hit(chest, below).is_some() {
+            at.push(spot);
+        }
+    }
+    let mut ticks = Figures::default();
+    for number in 1..=300 {
+        let ran = running();
+        for (entity, position) in (0..).zip(&mut at) {
+            let wish = wish(entity, number);
+            let (east, north) = (wish.east() * 0.2, wish.north() * 0.2);
+            *position = walk(collisions, body, *position, east, north);
+        }
+        ticks.add(running().saturating_sub(ran));
+    }
+    println!(
+        "{walkers} walkers spread over 12 km, walking only, CPU time: {}",
+        ticks.take().expect("ticks")
+    );
+}
+
 fn main() {
-    let geometry = city();
-    let sizes: Vec<u32> = std::env::args()
-        .skip(1)
-        .filter_map(|n| n.parse().ok())
-        .collect();
+    let body = Body::new(0.4, 1.8, 4.0).expect("a body");
+    let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    let file = arguments
+        .first()
+        .is_some_and(|first| first.parse::<u32>().is_err())
+        .then(|| arguments.remove(0));
+    let sizes: Vec<u32> = arguments.iter().filter_map(|n| n.parse().ok()).collect();
     let sizes = if sizes.is_empty() {
         vec![1_000, 5_000, 10_000]
     } else {
         sizes
     };
+    let began = Instant::now();
+    let world = match &file {
+        Some(file) => load_world(file, body).expect("the world"),
+        None => made_up(body),
+    };
+    let world = Shared(Arc::new(world));
     println!(
-        "load average before: {}",
-        std::fs::read_to_string("/proc/loadavg").expect("Linux")
+        "{} ready in {:.1?}, load average {}",
+        file.as_deref().unwrap_or("the made-up city"),
+        began.elapsed(),
+        std::fs::read_to_string("/proc/loadavg")
+            .expect("Linux")
+            .trim()
     );
-    for walkers in sizes {
-        measure(&geometry, walkers, 1);
+    for &walkers in &sizes {
+        measure(&world, body, walkers, 1);
+    }
+    if file.is_some() {
+        for walkers in sizes {
+            spread(&world, body, walkers);
+        }
     }
 }

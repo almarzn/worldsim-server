@@ -108,6 +108,7 @@ pub fn world(geometry: &Geometry, body: Body) -> World {
         slope: std::f32::consts::FRAC_PI_4,
     };
     World {
+        notice: String::new(),
         collisions: Box::new(RapierCollisions::new(geometry)),
         paths: Box::new(Navmesh::new(geometry, &agent).expect("a navigation mesh")),
         start: Vec3::default(),

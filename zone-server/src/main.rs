@@ -12,7 +12,7 @@ use std::{
 use worldsim_network::{Datagrams, MAX_DATAGRAM};
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
-const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world NAME]";
+const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -86,7 +86,16 @@ impl Datagrams for Socket {
 )]
 fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let body = Body::new(0.4, 1.8, 4.0).ok_or("the body of a player makes no sense")?;
+    let loading = Instant::now();
     let world = load_world(&options.world, body)?;
+    for line in world.notice.lines().filter(|line| !line.is_empty()) {
+        report(line);
+    }
+    report(&format!(
+        "loaded {} in {:.1?}",
+        options.world,
+        loading.elapsed()
+    ));
     let (mut socket, arrivals) = Socket::bind(options.listen)?;
 
     let start = Instant::now();

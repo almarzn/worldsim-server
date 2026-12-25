@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use common::{Block, Random, geometry, walker, world};
 use worldsim_core::{EntityId, Tick, Wish};
-use worldsim_zone_server::{Input, Pace, Simulation, Walker, load_world};
+use worldsim_navigation::{Agent, Navmesh, World as Prepared};
+use worldsim_zone_server::{Input, LoadError, Pace, Simulation, Walker, World, load_world};
 
 const LOADED: Tick = Tick(1000);
 
@@ -305,11 +306,56 @@ fn the_tick_number_never_goes_down() {
 }
 
 #[test]
-fn the_test_world_loads_and_others_do_not_yet() {
+fn the_test_world_loads() {
     let world = load_world("test", walker()).expect("the test world");
     let mut simulation = Simulation::new(world, walker(), LOADED);
     let inputs: Vec<Input> = (0..100).map(|id| input(id, 1, 1, Wish::STAY)).collect();
     step(&mut simulation, &inputs);
     assert_eq!(walkers(&simulation).len(), 100);
-    assert!(load_world("montpellier", walker()).is_err());
+}
+
+/// Writes a world file, loads it, and removes it.
+fn load_file(name: &str, bytes: &[u8]) -> Result<World, LoadError> {
+    let path = std::env::temp_dir().join(format!("worldsim-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).expect("a file");
+    let world = load_world(path.to_str().expect("text"), walker());
+    std::fs::remove_file(path).expect("removed");
+    world
+}
+
+#[test]
+fn a_prepared_world_file_is_walked_as_it_was_made() {
+    let block = [Block::new((3.0, 0.0), (1.0, 5.0), 0.0)];
+    let geometry = geometry(&[[-20.0, -20.0, 20.0, 20.0]], &block);
+    let agent = Agent {
+        radius: 0.4,
+        height: 1.8,
+        step: 0.4,
+        slope: std::f32::consts::FRAC_PI_4,
+    };
+    let navmesh = Navmesh::new(&geometry, &agent).expect("a mesh");
+    let bytes = Prepared::write("Made up.", &geometry, Some(&navmesh)).expect("a file");
+
+    let world = load_file("prepared", &bytes).expect("it loads");
+    assert_eq!(world.notice, "Made up.");
+    let mut simulation = Simulation::new(world, walker(), LOADED);
+    step(&mut simulation, &[input(1, 1, 1, wish(1.0, 0.0))]);
+    for sequence in 2..60 {
+        step(&mut simulation, &[input(1, 1, sequence, wish(1.0, 0.0))]);
+    }
+    // The block of the file stops it.
+    assert!(
+        (only(&simulation).0 - 1.6).abs() < 0.05,
+        "{:?}",
+        only(&simulation)
+    );
+
+    let bare = Prepared::write("Made up.", &geometry, None).expect("a file");
+    assert!(matches!(load_file("bare", &bare), Err(LoadError::NoMesh)));
+    let cut = &bytes[..bytes.len() - 1];
+    assert!(matches!(load_file("cut", cut), Err(LoadError::World(_))));
+    assert!(matches!(
+        load_world("no such file", walker()),
+        Err(LoadError::File(_))
+    ));
 }

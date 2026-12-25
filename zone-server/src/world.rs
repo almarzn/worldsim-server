@@ -1,15 +1,18 @@
 //! The world that does not move.
 
-use std::fmt;
+use std::{fmt, fs, io, path::Path};
 
 use worldsim_core::Vec3;
 use worldsim_navigation::{
-    Agent, Collisions, Geometry, Mesh, Navmesh, Paths, RapierCollisions, Solid,
+    Agent, Collisions, Geometry, Mesh, Navmesh, Paths, RapierCollisions, ReadError, Solid,
+    World as Prepared,
 };
 
 use crate::Body;
 
 pub struct World {
+    /// Who the data is from, and under which license. Empty for the made-up world.
+    pub notice: String,
     pub collisions: Box<dyn Collisions>,
     pub paths: Box<dyn Paths>,
     /// Entities appear near here.
@@ -18,8 +21,10 @@ pub struct World {
 
 #[derive(Debug)]
 pub enum LoadError {
-    /// Only the made-up `test` world can be loaded for now.
-    NotSupported(String),
+    File(io::Error),
+    World(ReadError),
+    /// The file has no navigation mesh: `map prepare` adds it.
+    NoMesh,
     /// The made-up world is wrong.
     Test(String),
 }
@@ -27,7 +32,12 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSupported(name) => write!(f, "cannot load {name}: only `test` for now"),
+            Self::File(error) => write!(f, "cannot read the world file: {error}"),
+            Self::World(error) => write!(f, "{error}"),
+            Self::NoMesh => write!(
+                f,
+                "the world file has no navigation mesh: run `map prepare` on it"
+            ),
             Self::Test(error) => write!(f, "cannot make the test world: {error}"),
         }
     }
@@ -35,13 +45,26 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// The world called `name`, for walkers of the size of `body`.
+/// The made-up world for `test`, or else the world file at the path `name`.
 ///
-/// The one place that reads worlds: prepared world files plug in here.
+/// The navigation mesh of a file is the one it was prepared with, for a pedestrian. `body` sizes
+/// the mesh of the made-up world only.
 pub fn load_world(name: &str, body: Body) -> Result<World, LoadError> {
-    if name != "test" {
-        return Err(LoadError::NotSupported(name.to_owned()));
+    if name == "test" {
+        return test_world(body);
     }
+    let file = fs::read(Path::new(name)).map_err(LoadError::File)?;
+    let prepared = Prepared::read(&file).map_err(LoadError::World)?;
+    Ok(World {
+        notice: prepared.notice,
+        collisions: Box::new(prepared.collisions),
+        paths: Box::new(prepared.navmesh.ok_or(LoadError::NoMesh)?),
+        // The origin of a map is the middle of its city.
+        start: Vec3::default(),
+    })
+}
+
+fn test_world(body: Body) -> Result<World, LoadError> {
     let geometry = test_geometry().map_err(LoadError::Test)?;
     let agent = Agent {
         radius: body.radius(),
@@ -52,6 +75,7 @@ pub fn load_world(name: &str, body: Body) -> Result<World, LoadError> {
     let paths =
         Navmesh::new(&geometry, &agent).map_err(|error| LoadError::Test(error.to_string()))?;
     Ok(World {
+        notice: String::new(),
         collisions: Box::new(RapierCollisions::new(&geometry)),
         paths: Box::new(paths),
         start: Vec3::default(),
