@@ -531,7 +531,7 @@ function hear(next) {
   const present = new Set();
   for (const [id, tick, x, y, east, north, heading, kind, stance] of next.others) {
     present.add(id);
-    speed = Math.max(speed, Math.hypot(east, north));
+    if (names.kinds[kind] !== "car") speed = Math.max(speed, Math.hypot(east, north));
     if (!others.has(id)) others.set(id, { samples: [], gap: NO_GAP, since: now });
     const other = others.get(id);
     Object.assign(other, { kind, stance });
