@@ -12,9 +12,13 @@ serde_json = "1.0.157"
 tungstenite = { version = "0.30.0", default-features = false, features = [
   "handshake",
 ] }
+worldsim-bus = { version = "0.1.0", path = "../bus" }
 worldsim-core = { version = "0.1.0", path = "../core" }
+worldsim-gateway = { version = "0.1.0", path = "../gateway" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
 worldsim-network = { version = "0.1.0", path = "../network" }
+worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }
 worldsim-zone-server = { version = "0.1.0", path = "../zone-server" }
 
 [lints]

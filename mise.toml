@@ -72,3 +72,23 @@ fi
 "$programs/play" ${usage_world:+"$usage_world"} --gateway 127.0.0.1:7400 --listen "${usage_listen:-127.0.0.1:8080}" &
 wait -n
 '''
+
+[tasks.bench]
+description = "Measure the server under a simulated crowd: `mise run bench netcode`, `mise run bench` lists the commands"
+run = "cargo run --release --locked -p worldsim-simulator --bin bench --"
+
+[tasks."bench:bus"]
+description = "Load a NATS server of its own as the zones of a world would. Takes the options of `bench bus`"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --release --locked -p worldsim-simulator --bin bench
+store="$(mktemp -d)"
+nats-server --jetstream --addr 127.0.0.1 --port 4333 --store_dir "$store" --log "$store/log" &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; wait; rm -rf "$store"' EXIT
+sleep 1
+# It stops at once when the port is taken: never load the server of someone else.
+kill -0 "$server"
+"${CARGO_TARGET_DIR:-target}/release/bench" bus --nats 127.0.0.1:4333 "$@"
+'''
