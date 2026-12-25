@@ -18,6 +18,7 @@ worldsim-gateway = { version = "0.1.0", path = "../gateway" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
 worldsim-network = { version = "0.1.0", path = "../network" }
 worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }
 worldsim-zone-server = { version = "0.1.0", path = "../zone-server" }
 
 [lints]

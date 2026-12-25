@@ -2595,6 +2595,7 @@ dependencies = [
  "worldsim-network",
  "worldsim-world-messages",
  "worldsim-zone-server",
+ "worldsim-zones",
 ]
 
 [[package]]

@@ -35,7 +35,7 @@ const TOO_LATE: f64 = 10.0;
 pub(crate) fn load(mut options: Options) -> Outcome {
     let server: String = options.or("nats", "127.0.0.1:4222".to_owned())?;
     let players: u32 = options.or("players", 10_000)?;
-    let zones: u32 = options.or("zones", 16)?;
+    let zones: u16 = options.or("zones", 16)?;
     let scales: Vec<f64> = options.list("scales", "0.5,1,2")?;
     let lasts = options.seconds("seconds", 10)?;
     options.done()?;
@@ -56,14 +56,16 @@ pub(crate) fn load(mut options: Options) -> Outcome {
     )?;
     let mut all_arrive = true;
     for scale in scales {
+        // As many players per zone at each scale: what grows is the world.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "a cast to u32 stops at its limits"
+            reason = "a cast stops at the limits of the type"
         )]
-        let part = |count: u32| (f64::from(count) * scale).round() as u32;
-        // As many players per zone at each scale: what grows is the world.
-        let traffic = Traffic::of(part(players), part(zones));
+        let traffic = Traffic::of(
+            (f64::from(players) * scale).round() as u32,
+            (f64::from(zones) * scale).round() as u16,
+        );
         let (heard, unanswered) = run(&server, traffic, lasts)?;
         let lost = heard.ghosts_sent.saturating_sub(heard.ghosts.count());
         let missing = heard
@@ -123,17 +125,19 @@ fn run(
     let connections: Vec<Nats> = (0..traffic.zones)
         .map(|_| Nats::connect(&[server], OPTIONS))
         .collect::<Result<_, _>>()?;
+    let layout = traffic.layout()?;
     let wall = Wall::start();
     let results: Vec<Result<(Heard, usize), String>> = thread::scope(|scope| {
         let zones: Vec<_> = (0..)
             .zip(&connections)
             .map(|(zone, nats)| {
+                let layout = &layout;
                 scope.spawn(move || {
                     let bus = nats.zone(Place::Zone(ZoneId(zone)));
                     // Zones do not tick at the same instant.
-                    let phase = Duration::from_millis(50) * zone / traffic.zones;
+                    let phase = Duration::from_millis(50) * zone / u32::from(traffic.zones);
                     let start = SETTLE + phase;
-                    let mut program = ZoneTraffic::new(bus, zone, traffic, start);
+                    let mut program = ZoneTraffic::new(bus, ZoneId(zone), layout, traffic, start);
                     loop {
                         let now = wall.now();
                         let sends = now >= start && now < start + lasts;

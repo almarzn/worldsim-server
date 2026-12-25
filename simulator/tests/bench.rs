@@ -542,10 +542,11 @@ fn traffic(lost: u8) -> Heard {
         hits: 0.5,
         ..Traffic::of(400, 4)
     };
-    let mut zones: Vec<_> = (0..traffic.zones)
+    let layout = traffic.layout().unwrap();
+    let mut zones: Vec<_> = (0..u32::from(traffic.zones))
         .map(|zone| {
             let bus = network.zone(Place::Zone(ZoneId(zone)));
-            ZoneTraffic::new(bus, zone, traffic, Duration::ZERO)
+            ZoneTraffic::new(bus, ZoneId(zone), &layout, traffic, Duration::ZERO)
         })
         .collect();
     for step in 0..2000 {

@@ -1,11 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
     time::Duration,
 };
 
 use worldsim_bus::{Edge, MustArrive, Passing, ZoneBus, ZoneNews};
 use worldsim_core::{TICKS_PER_SECOND, ZoneId};
 use worldsim_world_messages::{Ticket, TooLarge};
+use worldsim_zones::{FixedGrid, GridError, MIN_ZONE_SIDE, ZoneLayout};
 
 use crate::bench::{Spread, screen::milliseconds};
 
@@ -13,7 +15,7 @@ use crate::bench::{Spread, screen::milliseconds};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Traffic {
     pub players: u32,
-    pub zones: u32,
+    pub zones: u16,
     /// Ghosts for each player.
     pub ghosts: f64,
     pub ghost_bytes: usize,
@@ -25,7 +27,7 @@ pub struct Traffic {
 }
 
 impl Traffic {
-    pub fn of(players: u32, zones: u32) -> Self {
+    pub fn of(players: u32, zones: u16) -> Self {
         Self {
             players,
             zones: zones.max(2),
@@ -37,19 +39,21 @@ impl Traffic {
         }
     }
 
-    /// Of zone `zone`, on a grid that goes around the world, one row after the other.
-    fn neighbors(&self, zone: u32) -> Vec<ZoneId> {
-        let side = (1..=self.zones)
-            .take_while(|side| side * side <= self.zones)
+    /// A grid with this many zones, as near to a square as it can be.
+    pub fn layout(&self) -> Result<FixedGrid, GridError> {
+        let rows = (1..=self.zones)
+            .take_while(|rows| u32::from(*rows).pow(2) <= u32::from(self.zones))
+            .filter(|rows| self.zones.is_multiple_of(*rows))
             .last()
             .unwrap_or(1);
-        let around = [1, self.zones - 1, side, self.zones - side];
-        let neighbors: BTreeSet<u32> = around
-            .iter()
-            .map(|step| (zone + step) % self.zones)
-            .filter(|&other| other != zone)
-            .collect();
-        neighbors.into_iter().map(ZoneId).collect()
+        let count = |count| NonZeroU16::new(count).unwrap_or(NonZeroU16::MIN);
+        FixedGrid::new(
+            0.0,
+            0.0,
+            MIN_ZONE_SIDE,
+            count(self.zones / rows),
+            count(rows),
+        )
     }
 }
 
@@ -124,11 +128,17 @@ pub struct ZoneTraffic<B> {
 
 impl<B: ZoneBus> ZoneTraffic<B> {
     /// Its first tick is at `start`.
-    pub fn new(bus: B, zone: u32, traffic: Traffic, start: Duration) -> Self {
+    pub fn new(
+        bus: B,
+        zone: ZoneId,
+        layout: &impl ZoneLayout,
+        traffic: Traffic,
+        start: Duration,
+    ) -> Self {
         Self {
             bus,
-            zone: ZoneId(zone),
-            neighbors: traffic.neighbors(zone),
+            zone,
+            neighbors: layout.neighbors(zone),
             traffic,
             next_tick: start,
             numbers: 0,
