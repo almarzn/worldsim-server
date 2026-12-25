@@ -11,6 +11,7 @@ members = [
   "mapping",
   "universes/*/rules",
   "universes/*/modules/*",
+  "universes/*/programs/*",
   "zone-server",
   "gateway",
   "coordinator",
@@ -25,6 +26,10 @@ publish = false
 
 # Some tests play millions of steps.
 [profile.dev.package.worldsim-core]
+opt-level = 2
+[profile.dev.package.worldsim-urban-police]
+opt-level = 2
+[profile.dev.package.worldsim-bus]
 opt-level = 2
 
 [workspace.lints.rust]

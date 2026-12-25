@@ -15,6 +15,8 @@ const DIRS: &[&str] = &[
     "universes/medieval/rules",
     "universes/urban/modules/gangs",
     "universes/urban/modules/economy",
+    "universes/urban/programs/gangs",
+    "universes/urban/programs/economy",
     "zone-server",
     "gateway",
     "coordinator",
@@ -85,6 +87,32 @@ fn forbidden_edges_name_their_rule() {
         ("navigation", "snapshots", Some(20)),
         ("world-messages", "core", None),
         ("simulator", "harness", None),
+        ("universes/urban/programs/gangs", "core", None),
+        ("universes/urban/programs/gangs", "zones", None),
+        ("universes/urban/programs/gangs", "mapping", None),
+        (
+            "universes/urban/programs/gangs",
+            "universes/urban/rules",
+            None,
+        ),
+        ("universes/urban/programs/gangs", "zone-server", None),
+        ("universes/urban/programs/gangs", "gateway", None),
+        (
+            "universes/urban/programs/gangs",
+            "universes/urban/programs/economy",
+            None,
+        ),
+        ("universes/urban/modules/gangs", "bus", Some(10)),
+        (
+            "universes/urban/modules/gangs",
+            "universes/urban/programs/gangs",
+            Some(10),
+        ),
+        ("bus", "universes/urban/programs/gangs", None),
+        ("zone-server", "universes/urban/programs/gangs", None),
+        ("gateway", "universes/urban/programs/gangs", None),
+        ("coordinator", "universes/urban/programs/gangs", None),
+        ("core", "universes/urban/programs/gangs", None),
     ];
     for (from, to, rule) in cases {
         for kind in [Kind::Normal, Kind::Dev, Kind::Build] {
@@ -114,6 +142,10 @@ fn legal_edges_pass() {
         ("universes/urban/rules", &["core"]),
         ("universes/urban/modules/gangs", &["world-messages"]),
         (
+            "universes/urban/programs/gangs",
+            &["world-messages", "bus", "universes/urban/modules/gangs"],
+        ),
+        (
             "zone-server",
             &[
                 "core",
@@ -135,6 +167,7 @@ fn legal_edges_pass() {
                 "core",
                 "mapping",
                 "universes/urban/modules/gangs",
+                "universes/urban/programs/gangs",
                 "zone-server",
                 "gateway",
             ],
@@ -219,6 +252,10 @@ fn a_layer_comes_from_the_directory_alone() {
     assert_eq!(
         Layer::of("universes/urban/modules/taxi"),
         Some(Layer::SlowModule)
+    );
+    assert_eq!(
+        Layer::of("universes/urban/programs/taxi"),
+        Some(Layer::ModuleProgram)
     );
     assert_eq!(Layer::of("universes/urban"), None);
     assert_eq!(Layer::of("core/extra"), None);

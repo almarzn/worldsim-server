@@ -2622,6 +2622,18 @@ version = "0.1.0"
 [[package]]
 name = "worldsim-urban-police"
 version = "0.1.0"
+dependencies = [
+ "worldsim-world-messages",
+]
+
+[[package]]
+name = "worldsim-urban-police-program"
+version = "0.1.0"
+dependencies = [
+ "worldsim-bus",
+ "worldsim-urban-police",
+ "worldsim-world-messages",
+]
 
 [[package]]
 name = "worldsim-urban-rules"
