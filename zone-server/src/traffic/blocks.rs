@@ -7,7 +7,7 @@
 
 use std::{cmp::Reverse, iter};
 
-use worldsim_core::{RideState, Traffic, Universe, Vec3};
+use worldsim_core::{Obstacle, RideState, Traffic, Universe, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{STANDSTILL, TICK, people::People, place, rider::Rider, seconds};
@@ -138,8 +138,9 @@ impl Traffic for Blocks {
         &self.states
     }
 
-    fn step(&mut self, on_foot: &[Vec3]) {
-        let people = People::new(on_foot.iter().copied());
+    fn step(&mut self, in_the_way: &[Obstacle]) {
+        // Whatever it is, a ride stops for it and waits.
+        let people = People::new(in_the_way.iter().map(|obstacle| obstacle.at));
         // The longest wait first.
         let mut order: Vec<usize> = (0..self.riders.len()).collect();
         order.sort_by_key(|&number| Reverse(self.riders[number].waited));

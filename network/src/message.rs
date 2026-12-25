@@ -1,7 +1,7 @@
-use worldsim_core::{EntityId, EntityState, ShotNumber, Shots, Tick, Wish};
+use worldsim_core::{EntityId, EntityState, Motion, ShotNumber, Shots, Tick, Wish};
 
 /// The version that a [`FromClient::Hello`] carries. A gateway refuses any other.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// One connection of one entity. Each new connection has a higher number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -16,6 +16,10 @@ pub struct Session(pub u64);
 pub struct Sequence(pub u32);
 
 /// A player to a gateway.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "almost all are inputs, and each one lives for a moment"
+)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FromClient {
     /// Asks for a session. The client sends it again until it has an answer, with the same nonce, so a gateway gives
@@ -35,6 +39,10 @@ pub enum FromClient {
         wish: Wish,
         /// Every shot without an answer.
         shots: Shots,
+        /// The ride that the player wants to be in.
+        board: Option<EntityId>,
+        /// Where the player has driven that ride.
+        motion: Option<Motion>,
     },
     Bye {
         session: Session,
@@ -65,6 +73,9 @@ pub enum ToClient {
         /// The last shot of the player's entity that the zone has answered, whatever connection it came through. A shot
         /// that the rules forbid is answered too.
         shot: ShotNumber,
+        /// The tick at which the zone last decided where the ride that this client drives is. `None` if it drives
+        /// nothing.
+        placed: Option<Tick>,
         entities: Vec<EntityState>,
     },
     /// Nothing to show, but the gateway lives.
@@ -102,6 +113,8 @@ pub enum ToZone {
         seen: Tick,
         wish: Wish,
         shots: Shots,
+        board: Option<EntityId>,
+        motion: Option<Motion>,
     },
 }
 
@@ -127,4 +140,6 @@ pub struct Controlled {
     pub sequence: Sequence,
     /// The last shot answered.
     pub shot: ShotNumber,
+    /// The tick at which the zone last decided where the ride of the player is, if it drives one.
+    pub placed: Option<Tick>,
 }

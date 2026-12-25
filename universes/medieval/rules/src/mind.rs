@@ -118,6 +118,7 @@ impl Universe for Medieval {
             top_speed: 2.0 + dice.roll(),
             gains: 0.6,
             brakes: 1.2,
+            most_gains: 1.5,
         })
     }
 

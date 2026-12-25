@@ -65,6 +65,8 @@ impl Game {
             seen: self.simulation.tick(),
             wish,
             shots: Shots::new(shots.iter().copied()).expect("shots in order"),
+            board: None,
+            motion: None,
         }
     }
 

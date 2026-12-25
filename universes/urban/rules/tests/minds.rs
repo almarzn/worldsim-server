@@ -36,6 +36,7 @@ fn body(id: u64, x: f32, stance: StanceId) -> EntityState {
         position: Vec3::new(x, 0.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        aboard: None,
     }
 }
 

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    EntityId, EntityState, Shot, ShotNumber, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish,
+    EntityId, EntityState, Motion, Shot, ShotNumber, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish,
 };
 
 use crate::{Datagrams, FromClient, Refusal, Sequence, Session, ToClient, VERSION, random::Random};
@@ -46,6 +46,14 @@ pub struct Sighting {
     heard: u64,
 }
 
+/// The ride that this client is at the wheel of.
+#[derive(Clone, Copy, Debug)]
+pub struct Driving<'a> {
+    pub ride: &'a Sighting,
+    /// Every motion repeats it.
+    pub placed: Tick,
+}
+
 /// What the player sees. The state of an entity never goes back in time. When the world stops, because its zone server
 /// died for example, the view stays as it is.
 #[derive(Debug)]
@@ -57,6 +65,8 @@ pub struct View {
     age: u64,
     applied: Option<Sequence>,
     shot: ShotNumber,
+    /// As the newest state of the player's entity said.
+    placed: Option<Tick>,
     entities: BTreeMap<EntityId, Sighting>,
 }
 
@@ -78,6 +88,14 @@ impl View {
     /// The last shot of the player's entity that a zone says it has answered. It may be one of another device.
     pub fn shot(&self) -> ShotNumber {
         self.shot
+    }
+
+    /// What the player drives. `None` until the state of the ride is at least as new as the last decision of the zone
+    /// about its place: a motion never starts again from a state older than a correction.
+    pub fn driving(&self) -> Option<Driving<'_>> {
+        let placed = self.placed?;
+        let ride = self.entities.get(&self.own()?.state.aboard?)?;
+        (ride.tick >= placed).then_some(Driving { ride, placed })
     }
 
     /// The player's own entity, if the world has it.
@@ -120,6 +138,12 @@ pub struct Client {
     random: Random,
     link: Link,
     wish: Wish,
+    /// The ride that the player wants to be in.
+    board: Option<EntityId>,
+    /// Whether the player said nothing of rides since this connection, so that the ride that its entity is in, taken
+    /// by another device or before, stays its wish.
+    adopts_ride: bool,
+    motion: Option<Motion>,
     /// Those without an answer.
     shots: Shots,
     /// The highest number that this client gave to a shot.
@@ -144,6 +168,9 @@ impl Client {
             link: greeting(&mut random, Duration::ZERO),
             random,
             wish: Wish::STAY,
+            board: None,
+            adopts_ride: true,
+            motion: None,
             shots: Shots::NONE,
             last_shot: ShotNumber::default(),
             sequence: Sequence(0),
@@ -155,6 +182,7 @@ impl Client {
                 age: 0,
                 applied: None,
                 shot: ShotNumber::default(),
+                placed: None,
                 entities: BTreeMap::new(),
             },
             left: BTreeMap::new(),
@@ -164,6 +192,20 @@ impl Client {
     /// Where the player wants to go from now on.
     pub fn wish(&mut self, wish: Wish) {
         self.wish = wish;
+    }
+
+    /// The ride that the player wants to be in from now on. `None` gets out, once the ride is slow enough.
+    ///
+    /// Until the first call, and after [`Self::take_back`], a player that is found aboard stays there.
+    pub fn board(&mut self, ride: Option<EntityId>) {
+        self.board = ride;
+        self.adopts_ride = false;
+    }
+
+    /// Where the player has driven its ride. Every input repeats it, as long as its `placed` is that of
+    /// [`View::driving`].
+    pub fn drive(&mut self, motion: Motion) {
+        self.motion = Some(motion);
     }
 
     /// Fires once toward the point `at`, as the player saw the world at the tick `seen`. Every input repeats the shot
@@ -230,6 +272,7 @@ impl Client {
         if matches!(self.link, Link::Replaced) {
             self.link = greeting(&mut self.random, Duration::ZERO);
             self.view.connection = Connection::Connecting;
+            self.adopts_ride = true;
             // The silence counts from the next update.
             self.heard = None;
         }
@@ -299,13 +342,21 @@ impl Client {
                     tick,
                     applied,
                     shot,
+                    placed,
                     entities,
                 },
             ) => {
-                *fresh |= entities.iter().any(|state| state.id == self.view.own);
+                let own = entities.iter().find(|state| state.id == self.view.own);
+                *fresh |= own.is_some();
+                if let Some(own) = own
+                    && self.adopts_ride
+                {
+                    self.board = own.aboard;
+                    self.adopts_ride = own.aboard.is_none();
+                }
                 self.view.shot = self.view.shot.max(shot);
                 self.forget_shots(self.view.shot);
-                self.show(tick, applied, entities);
+                self.show(tick, applied, placed, entities);
             }
             (Link::Connected { .. }, ToClient::Alive) => {}
             (Link::Connected { session, .. }, ToClient::Gone { session: gone })
@@ -319,6 +370,7 @@ impl Client {
                 self.link = Link::Replaced;
                 // The player who takes control back does not fire what was meant for then.
                 self.forget_shots(self.last_shot);
+                self.view.placed = None;
                 self.view.connection = Connection::Replaced;
             }
             (
@@ -371,12 +423,18 @@ impl Client {
                         *next_input = now + INPUT_EVERY;
                     }
                     self.sequence.0 = self.sequence.0.saturating_add(1);
+                    let motion = self.motion.filter(|motion| {
+                        let driving = self.view.driving();
+                        driving.is_some_and(|driving| driving.placed == motion.placed)
+                    });
                     let input = FromClient::Input {
                         session: *session,
                         sequence: self.sequence,
                         seen: self.view.tick,
                         wish: self.wish,
                         shots: self.shots,
+                        board: self.board,
+                        motion,
                     };
                     net.send(gateway, &input.encode());
                 }
@@ -386,7 +444,13 @@ impl Client {
     }
 
     /// Takes the states that are newer than what was shown of each entity.
-    fn show(&mut self, tick: Tick, applied: Option<Sequence>, entities: Vec<EntityState>) {
+    fn show(
+        &mut self,
+        tick: Tick,
+        applied: Option<Sequence>,
+        placed: Option<Tick>,
+        entities: Vec<EntityState>,
+    ) {
         let view = &mut self.view;
         view.age += tick.0.saturating_sub(view.tick.0).min(LONGEST_STEP);
         view.tick = view.tick.max(tick);
@@ -402,6 +466,10 @@ impl Client {
                 .or_else(|| self.left.get(&state.id).copied());
             if shown.is_none_or(|shown| tick > shown) {
                 self.left.remove(&state.id);
+                // It comes with the player's own entity, and is as new as that.
+                if state.id == view.own {
+                    view.placed = placed;
+                }
                 let sighting = Sighting {
                     state,
                     tick,

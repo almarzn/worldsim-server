@@ -23,6 +23,8 @@ message ZoneInput {
   sint32 north = 6;
   uint32 stance = 7;
   repeated Shot shots = 8;
+  uint64 board = 9;
+  Motion motion = 10;
 }
 
 message FromZone {
@@ -46,4 +48,6 @@ message Controlled {
   uint32 sequence = 2;
   // The last shot with an answer. 0 is none.
   uint32 shot = 3;
+  // The tick at which the zone last decided where the ride of the player is. 0: it drives nothing.
+  uint64 placed = 4;
 }

@@ -368,6 +368,8 @@ fn stands(simulation: &mut Simulation, at: Vec3, ticks: usize) {
             seen: tick,
             wish: Wish::STAY,
             shots: Shots::NONE,
+            board: None,
+            motion: None,
         };
         if simulation
             .walkers()
@@ -483,6 +485,8 @@ fn nobody_can_be_entered_with_the_id_of_a_ride() {
                     seen: Tick(0),
                     wish: Wish::STAY,
                     shots: Shots::NONE,
+                    board: None,
+                    motion: None,
                 };
                 simulation.enter(&input, Vec3::default());
                 simulation.step(Tick(0), &[input]);

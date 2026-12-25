@@ -65,6 +65,8 @@ fn measure(players: u32, characters: usize) {
                         .unwrap_or_default()
                         .with_stance(armed),
                     shots: Shots::new(shot).expect("one shot"),
+                    board: None,
+                    motion: None,
                 }
             })
             .collect()

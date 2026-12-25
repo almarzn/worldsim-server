@@ -3,19 +3,20 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic,
-    Universe, Vec3, Wish,
+    EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId, TICKS_PER_SECOND,
+    Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, World,
+    Blow, Body, Harm, Judge, World,
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
     notice::eyes,
     places::{Places, Taken},
     player::Player,
+    rides::Rides,
     shots::{Past, Ray},
     traffic::{FIRST_RIDE, Following},
 };
@@ -47,6 +48,10 @@ pub struct Input {
     pub seen: Tick,
     pub wish: Wish,
     pub shots: Shots,
+    /// The ride that the player wants to be in.
+    pub board: Option<EntityId>,
+    /// Where the player has driven that ride.
+    pub motion: Option<Motion>,
 }
 
 impl Input {
@@ -63,6 +68,8 @@ pub struct Controlled {
     pub sequence: u32,
     /// The last shot answered.
     pub shot: ShotNumber,
+    /// The tick at which the zone last decided where the ride of the player is, if it drives one.
+    pub placed: Option<Tick>,
 }
 
 /// An entity, and what controls it if it is a player.
@@ -150,6 +157,8 @@ pub struct Simulation {
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
+    /// Those that stand until a player drives them.
+    parked: Rides,
     harms: Vec<Harm>,
     /// Who was harmed, and by whom, still to be told before the characters think.
     pains: Vec<(EntityId, EntityId)>,
@@ -171,6 +180,7 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            parked: Rides::default(),
             harms: Vec::new(),
             pains: Vec::new(),
             past: Past::default(),
@@ -215,6 +225,34 @@ impl Simulation {
         self
     }
 
+    /// Stands up to `rides` rides of the universe beside the lanes of the world, for players to drive. One for which
+    /// no place is found is left out. Call it after [`Self::inhabited`]: without a universe there is nothing to ride,
+    /// and the call does nothing.
+    #[must_use]
+    pub fn with_rides(mut self, rides: usize) -> Self {
+        let Some(inhabitants) = &self.inhabitants else {
+            return self;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let judge = self.parked.judge;
+        self.parked = Rides::placed(universe, &self.world, rides);
+        self.parked.judge = judge;
+        self
+    }
+
+    /// Takes the motions that `judge` takes, instead of those within [`crate::Limits`]: what flies has no ground to
+    /// stay on.
+    #[must_use]
+    pub fn judged_by(mut self, judge: Box<dyn Judge>) -> Self {
+        self.parked.judge = judge;
+        self
+    }
+
+    /// How many rides stand, or are driven by a player.
+    pub fn parked(&self) -> usize {
+        self.parked.len()
+    }
+
     /// How many rides go along the lanes.
     pub fn rides(&self) -> usize {
         self.traffic
@@ -232,8 +270,9 @@ impl Simulation {
         self.tick
     }
 
-    /// The players in the order of their IDs, then the characters, then the rides in the order of theirs. A character that takes
-    /// the place of another has a new ID, so theirs are in no order.
+    /// The players in the order of their IDs, then the characters, then the rides of the traffic and those that stand,
+    /// each in the order of theirs. A character that takes the place of another has a new ID, so theirs are in no
+    /// order.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
         let universe = self
             .inhabitants
@@ -242,9 +281,15 @@ impl Simulation {
         let players = self.players.iter().map(move |(&id, player)| {
             let mut state = player.state(id, universe);
             state.stance = player.firing(self.tick).unwrap_or(state.stance);
+            let aboard = self.parked.aboard(id);
+            state.aboard = aboard.as_ref().map(|aboard| aboard.ride);
+            let controlled = Controlled {
+                placed: aboard.map(|aboard| aboard.placed),
+                ..player.controlled()
+            };
             Walker {
                 state,
-                controlled: Some(player.controlled()),
+                controlled: Some(controlled),
             }
         });
         let characters = self
@@ -259,21 +304,24 @@ impl Simulation {
             .traffic
             .iter()
             .flat_map(|traffic| (FIRST_RIDE..).zip(traffic.states()))
+            .map(|(id, ride)| (EntityId(id), ride))
+            .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
-                    id: EntityId(id),
+                    id,
                     kind: ride.kind,
                     stance: StanceId::default(),
                     health: Health::FULL,
                     position: ride.position,
                     velocity: ride.velocity,
                     heading: ride.heading,
+                    aboard: None,
                 },
                 controlled: None,
             });
         Counted {
             items: players.chain(characters).chain(rides),
-            left: self.players.len() + self.characters() + self.rides(),
+            left: self.players.len() + self.characters() + self.rides() + self.parked(),
         }
     }
 
@@ -334,6 +382,12 @@ impl Simulation {
         } else {
             Vec::new()
         };
+        // Also as at the end of the last tick.
+        let in_the_way = if self.traffic.is_some() {
+            self.in_the_way(&seen)
+        } else {
+            Vec::new()
+        };
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
         self.harms.clear();
@@ -349,6 +403,8 @@ impl Simulation {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
+                    player.board = input.board;
+                    player.motion = input.motion;
                     player.take_shots(&input.shots);
                 }
             } else if let Some(&at) = waiting.get(&input.entity) {
@@ -371,13 +427,25 @@ impl Simulation {
             inhabitants.replace(&self.world, self.body, tick);
         }
         if let Some(traffic) = &mut self.traffic {
-            let on_foot = seen.iter().filter(|state| state.id.0 < FIRST_RIDE);
-            let on_foot: Vec<Vec3> = on_foot.map(|state| state.position).collect();
-            traffic.step(&on_foot);
+            traffic.step(&in_the_way);
         }
+        self.parked
+            .step(&self.world, self.body, &mut self.players, tick);
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
         self.remember();
+    }
+
+    /// What the traffic must not run into: whoever is on foot, and the rides that it does not drive.
+    fn in_the_way(&self, seen: &[EntityState]) -> Vec<Obstacle> {
+        let on_foot = seen
+            .iter()
+            .filter(|state| state.id.0 < FIRST_RIDE && state.aboard.is_none())
+            .map(|state| Obstacle {
+                at: state.position,
+                gives_way: true,
+            });
+        on_foot.chain(self.parked.obstacles()).collect()
     }
 
     /// Fires the next shot of each player that can. All of them are worked out before any harm is done.
@@ -388,6 +456,11 @@ impl Simulation {
         let universe = inhabitants.universe.as_ref();
         let mut blows = Vec::new();
         for (&id, player) in &mut self.players {
+            // At the wheel, the shots are answered and dropped.
+            if self.parked.aboard(id).is_some() {
+                player.drop_shots();
+                continue;
+            }
             let Some(shot) = player.next_shot(self.tick) else {
                 continue;
             };
@@ -459,9 +532,9 @@ impl Simulation {
         let stride = self.body.top_speed() / per_second;
         let mut walking: Vec<(&mut Pose, (f32, f32))> = self
             .players
-            .values_mut()
-            .filter(|player| player.life.is_up())
-            .map(|player| {
+            .iter_mut()
+            .filter(|&(&id, ref player)| player.life.is_up() && self.parked.aboard(id).is_none())
+            .map(|(_, player)| {
                 if self.tick.0 - player.heard.0 >= STOPS_AFTER {
                     // It holds itself as before.
                     player.wish = Wish::STAY.with_stance(player.wish.stance());

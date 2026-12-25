@@ -4,7 +4,8 @@ use std::f32::consts::TAU;
 
 use prost::Message;
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Shot, ShotNumber, Shots, StanceId, Tick, Vec3, Wish,
+    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick, Vec3,
+    Wish,
 };
 use worldsim_network::{
     ConnectionId, Controlled, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE,
@@ -56,6 +57,17 @@ impl Random {
                 self.within(MAX_SPEED),
             ),
             heading: self.within(10.0),
+            aboard: [None, Some(EntityId(self.next()))][self.below(2)],
+        }
+    }
+
+    fn motion(&mut self) -> Motion {
+        let state = self.entity();
+        Motion {
+            placed: Tick(self.next() % (MAX_TICK.0 + 1)),
+            position: state.position,
+            velocity: state.velocity,
+            heading: state.heading,
         }
     }
 }
@@ -73,11 +85,15 @@ fn largest() -> EntityState {
         position: Vec3::new(far, far, far),
         velocity: Vec3::new(fast, fast, fast),
         heading: -0.001,
+        aboard: Some(EntityId(u64::MAX)),
     }
 }
 
 fn assert_close(sent: &EntityState, got: &EntityState) {
-    let whole = |state: &EntityState| (state.id, state.kind, state.stance, state.health);
+    let whole = |state: &EntityState| {
+        let what = (state.id, state.kind, state.stance, state.health);
+        (what, state.aboard)
+    };
     assert_eq!(whole(sent), whole(got));
     for (sent, got) in [(sent.position, got.position), (sent.velocity, got.velocity)] {
         for (sent, got) in [(sent.x, got.x), (sent.y, got.y), (sent.z, got.z)] {
@@ -163,6 +179,8 @@ fn what_a_player_says_comes_back() {
             seen: MAX_TICK,
             wish,
             shots: most_shots(),
+            board: None,
+            motion: None,
         },
         FromClient::Input {
             session: Session(7),
@@ -170,6 +188,8 @@ fn what_a_player_says_comes_back() {
             seen: Tick(0),
             wish: Wish::STAY,
             shots: Shots::NONE,
+            board: None,
+            motion: None,
         },
         FromClient::Bye {
             session: Session(u64::MAX),
@@ -204,12 +224,14 @@ fn what_a_gateway_says_comes_back() {
             applied: None,
             shot: ShotNumber(0),
             entities: Vec::new(),
+            placed: None,
         },
         ToClient::State {
             tick: Tick(9),
             applied: Some(Sequence(0)),
             shot: ShotNumber(u32::MAX),
             entities: Vec::new(),
+            placed: None,
         },
         ToClient::Alive,
         ToClient::Gone {
@@ -237,6 +259,8 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
             seen: Tick(3),
             wish: Wish::new(1.0, 0.0).unwrap(),
             shots: most_shots(),
+            board: None,
+            motion: None,
         },
     ] {
         assert_eq!(ToZone::decode(&message.encode()), Ok(message));
@@ -249,6 +273,7 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
         position: Vec3::new(1.25, -3.5, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        aboard: None,
     };
     let message = FromZone::States {
         tick: Tick(8),
@@ -263,6 +288,7 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
                     connection: ConnectionId(0),
                     sequence: Sequence(0),
                     shot: ShotNumber(0),
+                    placed: None,
                 }),
             },
         ],
@@ -283,11 +309,13 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
             let tick = if typical { Tick(1) } else { MAX_TICK };
             let applied = Some(Sequence(u32::MAX));
             let shot = ShotNumber(u32::MAX);
+            let placed = if typical { None } else { Some(MAX_TICK) };
             let to_client = ToClient::State {
                 tick,
                 applied,
                 shot,
                 entities: sent.clone(),
+                placed,
             }
             .encode();
             let from_zone = FromZone::States {
@@ -300,6 +328,7 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                             connection: ConnectionId(u64::MAX),
                             sequence: Sequence(u32::MAX),
                             shot: ShotNumber(u32::MAX),
+                            placed,
                         }),
                     })
                     .collect(),
@@ -312,12 +341,14 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                     tick: got_tick,
                     applied: got_applied,
                     shot: got_shot,
+                    placed: got_placed,
                     entities,
                 }) = ToClient::decode(datagram)
                 else {
                     panic!("not a state");
                 };
                 assert_eq!((got_tick, got_applied, got_shot), (tick, applied, shot));
+                assert_eq!(got_placed, placed);
                 got.extend(entities);
             }
             let mut zone = Vec::new();
@@ -354,6 +385,7 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
                     position: Vec3::default(),
                     velocity: Vec3::default(),
                     heading: 0.0,
+                    aboard: None,
                 },
                 _ => random.entity(),
             })
@@ -362,9 +394,10 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
         let applied = [None, Some(Sequence(0)), Some(Sequence(u32::MAX))][random.below(3)];
         let shot = [ShotNumber(0), ShotNumber(1), ShotNumber(u32::MAX)][random.below(3)];
 
+        let placed = [None, Some(Tick(1)), Some(MAX_TICK)][random.below(3)];
         let encoded: Vec<EncodedEntity> = entities.iter().map(EncodedEntity::new).collect();
         let mut copied = Vec::new();
-        encode_state(tick, applied, shot, &encoded, |datagram| {
+        encode_state(tick, applied, shot, placed, &encoded, |datagram| {
             copied.push(datagram.to_vec());
         });
         let whole = ToClient::State {
@@ -372,6 +405,7 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
             applied,
             shot,
             entities,
+            placed,
         }
         .encode();
         assert!(copied == whole, "round {round}, {} entities", encoded.len());
@@ -386,6 +420,7 @@ fn one_entity_adds_at_most_the_stated_bytes() {
             applied: None,
             shot: ShotNumber(0),
             entities: vec![entity; count],
+            placed: None,
         };
         state.encode()[0].len()
     };
@@ -402,6 +437,7 @@ fn one_entity_adds_at_most_the_stated_bytes() {
         position: Vec3::new(3_000.0, -2_000.0, 30.0),
         velocity: Vec3::new(1.0, -1.0, 0.0),
         heading: 2.0,
+        aboard: None,
     };
     assert_eq!(length(11, typical) - length(10, typical), 26);
 }
@@ -416,12 +452,14 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
         position: Vec3::new(f32::NAN, f32::INFINITY, -1e30),
         velocity: Vec3::new(f32::NEG_INFINITY, f32::MAX, f32::NAN),
         heading: f32::NAN,
+        aboard: None,
     };
     let datagrams = ToClient::State {
         tick: Tick(u64::MAX),
         applied: None,
         shot: ShotNumber(0),
         entities: vec![wild],
+        placed: None,
     }
     .encode();
     assert_eq!(
@@ -438,9 +476,123 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
                 position: Vec3::new(0.0, MAX_COORDINATE, -MAX_COORDINATE),
                 velocity: Vec3::new(-MAX_SPEED, MAX_SPEED, 0.0),
                 heading: 0.0,
+                aboard: None,
             }],
+            placed: None,
         })
     );
+}
+
+fn assert_close_motion(sent: &Motion, got: &Motion) {
+    assert_eq!(sent.placed, got.placed);
+    let state = |motion: &Motion| EntityState {
+        position: motion.position,
+        velocity: motion.velocity,
+        heading: motion.heading,
+        ..largest()
+    };
+    assert_close(&state(sent), &state(got));
+}
+
+#[test]
+fn what_a_driver_says_comes_back_on_both_hops() {
+    let mut random = Random(5);
+    for round in 0..2000 {
+        let board = [None, Some(EntityId(1 + random.next() % (u64::MAX - 1)))][random.below(2)];
+        let motion = (random.below(4) > 0).then(|| random.motion());
+        let message = FromClient::Input {
+            session: Session(random.next()),
+            sequence: Sequence(1),
+            seen: MAX_TICK,
+            wish: Wish::STAY,
+            shots: most_shots(),
+            board,
+            motion,
+        };
+        let Ok(FromClient::Input {
+            board: got_board,
+            motion: got_motion,
+            ..
+        }) = FromClient::decode(&message.encode())
+        else {
+            panic!("round {round}: not an input");
+        };
+        let to_zone = ToZone::Input {
+            entity: EntityId(u64::MAX),
+            connection: ConnectionId(u64::MAX),
+            sequence: Sequence(u32::MAX),
+            seen: MAX_TICK,
+            wish: Wish::STAY,
+            shots: most_shots(),
+            board: got_board,
+            motion: got_motion,
+        };
+        let bytes = to_zone.encode();
+        assert!(bytes.len() <= MAX_DATAGRAM, "{}", bytes.len());
+        // What has been rounded once stays as it is.
+        assert_eq!(ToZone::decode(&bytes), Ok(to_zone), "round {round}");
+        assert_eq!(got_board, board);
+        assert_eq!(got_motion.is_some(), motion.is_some());
+        if let (Some(sent), Some(got)) = (motion, got_motion) {
+            assert_close_motion(&sent, &got);
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawMotion {
+    #[prost(uint64, tag = "1")]
+    placed: u64,
+    #[prost(sint32, tag = "2")]
+    x_cm: i32,
+    #[prost(sint32, tag = "5")]
+    east_cm_s: i32,
+    #[prost(uint32, tag = "8")]
+    heading: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawDriving {
+    #[prost(message, optional, tag = "9")]
+    motion: Option<RawMotion>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawFromDriver {
+    #[prost(message, optional, tag = "2")]
+    input: Option<RawDriving>,
+}
+
+#[test]
+fn a_motion_outside_the_limits_is_refused() {
+    let decode = |motion: RawMotion| {
+        let input = Some(RawDriving {
+            motion: Some(motion),
+        });
+        FromClient::decode(&RawFromDriver { input }.encode_to_vec())
+    };
+    let fine = RawMotion::default();
+    assert!(decode(fine.clone()).is_ok());
+    for wrong in [
+        RawMotion {
+            placed: MAX_TICK.0 + 1,
+            ..fine.clone()
+        },
+        RawMotion {
+            x_cm: i32::MAX,
+            ..fine.clone()
+        },
+        RawMotion {
+            east_cm_s: 20_001,
+            ..fine.clone()
+        },
+        RawMotion {
+            heading: 16384,
+            ..fine
+        },
+    ] {
+        assert_eq!(decode(wrong), Err(DecodeError::Invalid));
+    }
 }
 
 /// The schema again, to write what our encoder never writes.
@@ -464,7 +616,7 @@ struct RawEntity {
 struct RawState {
     #[prost(uint64, tag = "1")]
     tick: u64,
-    #[prost(message, repeated, tag = "4")]
+    #[prost(message, repeated, tag = "5")]
     entities: Vec<RawEntity>,
 }
 
@@ -653,6 +805,8 @@ fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
             seen: Tick(0),
             wish: Wish::STAY,
             shots: Shots::NONE,
+            board: None,
+            motion: None,
         };
         for answer in [ToClient::Gone { session }, ToClient::Replaced { session }] {
             assert!(answer.encode()[0].len() <= input.encode().len());
@@ -677,6 +831,7 @@ fn any_bytes_give_a_value_or_an_error() {
             applied: Some(Sequence(1)),
             shot: ShotNumber(1),
             entities: entities.clone(),
+            placed: None,
         }
         .encode(),
     );
@@ -691,6 +846,7 @@ fn any_bytes_give_a_value_or_an_error() {
                         connection: ConnectionId(1),
                         sequence: Sequence(1),
                         shot: ShotNumber(0),
+                        placed: None,
                     }),
                 })
                 .collect(),
@@ -705,6 +861,8 @@ fn any_bytes_give_a_value_or_an_error() {
             seen: Tick(4),
             wish: Wish::STAY,
             shots: most_shots(),
+            board: None,
+            motion: None,
         }
         .encode(),
     );

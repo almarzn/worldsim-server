@@ -242,6 +242,7 @@ fn watch(drawn: impl Fn(u64, f64) -> Option<f64>) -> Report {
                     position: Vec3::new(x as f32, 0.0, 0.0),
                     velocity: Vec3::new(speed as f32, 0.0, 0.0),
                     heading: 0.0,
+                    aboard: None,
                 };
                 truth.note(Tick(time / 50), &state);
             }
@@ -399,6 +400,7 @@ fn nobody_is_blamed_for_what_the_server_does() {
                 position: Vec3::new(x_at(time / 50), 0.0, 0.0),
                 velocity: Vec3::default(),
                 heading: 0.0,
+                aboard: None,
             };
             truth.note(Tick(time / 50), &state);
         }

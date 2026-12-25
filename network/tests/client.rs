@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Shot, ShotNumber, StanceId, Tick, Vec3, Wish,
+    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, StanceId, Tick, Vec3, Wish,
 };
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromClient, MemoryNetwork, MemorySocket, Refusal,
@@ -42,6 +42,7 @@ fn entity(id: u64, tick: Tick) -> EntityState {
         position: Vec3::new(tick.0 as f32 / 100.0, id as f32, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        aboard: None,
     }
 }
 
@@ -58,6 +59,9 @@ struct Gateway {
     world: fn(Tick) -> Option<Vec<u64>>,
     hellos: usize,
     inputs: Vec<(Sequence, Tick, Wish)>,
+    /// What the last input says of rides.
+    board: Option<EntityId>,
+    motion: Option<Motion>,
     /// What the zone would have fired, and the last number that it says so of.
     fired: Vec<Shot>,
     shot: ShotNumber,
@@ -74,6 +78,8 @@ impl Gateway {
             world: |_| Some(vec![1, 2]),
             hellos: 0,
             inputs: Vec::new(),
+            board: None,
+            motion: None,
             fired: Vec::new(),
             shot: ShotNumber(0),
         }
@@ -110,6 +116,8 @@ impl Gateway {
                     seen,
                     wish,
                     shots,
+                    board,
+                    motion,
                 } => match self.sessions.get_mut(&from) {
                     Some(known) if known.1 == session => {
                         if self.control.is_some_and(|latest| latest.0 > session.0) {
@@ -119,6 +127,7 @@ impl Gateway {
                         self.control = Some(session);
                         known.2 = known.2.max(Some(sequence));
                         self.inputs.push((sequence, seen, wish));
+                        (self.board, self.motion) = (board, motion);
                         for &shot in shots.as_slice() {
                             if shot.number > self.shot {
                                 self.shot = shot.number;
@@ -148,6 +157,7 @@ impl Gateway {
                         applied,
                         shot: self.shot,
                         entities: ids.into_iter().map(|id| entity(id, tick)).collect(),
+                        placed: None,
                     },
                     None => ToClient::Alive,
                 };
@@ -761,4 +771,104 @@ fn the_view_of_an_entity_never_goes_back_in_time() {
     assert!(watched > 190, "{watched}");
     // The run did take entities out of the view and back.
     assert!(returns > 1000, "{returns}");
+}
+
+const RIDE: EntityId = EntityId(9);
+
+impl Run {
+    /// Connects to a gateway that shows nothing by itself.
+    fn quiet() -> Self {
+        let mut run = Self::new(1, Faults::NONE);
+        run.gateways[0].world = |_| None;
+        run.run_for(Duration::from_millis(300));
+        run
+    }
+
+    /// The gateway sends this state, and the client has the time to answer it.
+    fn state(&mut self, tick: u64, placed: Option<u64>, entities: Vec<EntityState>) {
+        let message = ToClient::State {
+            tick: Tick(tick),
+            applied: None,
+            shot: ShotNumber(0),
+            placed: placed.map(Tick),
+            entities,
+        };
+        self.gateways[0].send(address(CLIENT), &message);
+        self.run_for(Duration::from_millis(100));
+    }
+
+    /// The tick of the ride that is driven, and `placed`.
+    fn driving(&self) -> Option<(u64, u64)> {
+        let driving = self.client.view().driving()?;
+        assert_eq!(driving.ride.state.id, RIDE);
+        Some((driving.ride.tick.0, driving.placed.0))
+    }
+}
+
+fn own_aboard(tick: u64) -> EntityState {
+    EntityState {
+        aboard: Some(RIDE),
+        ..entity(OWN.0, Tick(tick))
+    }
+}
+
+fn the_ride(tick: u64) -> EntityState {
+    entity(RIDE.0, Tick(tick))
+}
+
+fn motion(placed: u64) -> Motion {
+    let motion = Motion::new(Tick(placed), Vec3::default(), Vec3::default(), 0.0);
+    motion.unwrap_or_else(|| unreachable!("finite"))
+}
+
+#[test]
+fn a_client_that_hears_placed_before_the_state_of_the_ride_does_not_drive_from_an_older_one() {
+    let mut run = Run::quiet();
+    run.client.board(Some(RIDE));
+    run.state(100, Some(100), vec![own_aboard(100), the_ride(100)]);
+    assert_eq!(run.driving(), Some((100, 100)));
+    run.client.drive(motion(100));
+    run.run_for(Duration::from_millis(100));
+    assert_eq!(run.gateways[0].motion, Some(motion(100)));
+
+    // A correction, in a datagram that does not have the ride.
+    run.state(120, Some(120), vec![own_aboard(120)]);
+    assert_eq!(run.driving(), None);
+    assert_eq!(run.gateways[0].motion, None);
+    // Neither what starts from before nor what claims to start from the correction goes out.
+    run.client.drive(motion(120));
+    run.run_for(Duration::from_millis(100));
+    assert_eq!(run.gateways[0].motion, None);
+
+    run.state(121, Some(120), vec![own_aboard(121), the_ride(121)]);
+    assert_eq!(run.driving(), Some((121, 120)));
+    assert_eq!(run.gateways[0].motion, Some(motion(120)));
+    run.client.drive(motion(100));
+    run.run_for(Duration::from_millis(100));
+    assert_eq!(run.gateways[0].motion, None);
+
+    // Out of the ride.
+    run.state(130, None, vec![entity(OWN.0, Tick(130)), the_ride(130)]);
+    assert_eq!(run.driving(), None);
+}
+
+#[test]
+fn a_client_that_said_nothing_of_rides_stays_in_the_one_it_is_found_in() {
+    let mut run = Run::quiet();
+    assert_eq!(run.gateways[0].board, None);
+    run.state(100, None, vec![own_aboard(100)]);
+    assert_eq!(run.gateways[0].board, Some(RIDE));
+    run.client.board(None);
+    run.state(101, None, vec![own_aboard(101)]);
+    assert_eq!(run.gateways[0].board, None);
+
+    // Another device has played in between.
+    let session = run.gateways[0].control.unwrap_or(Session(0));
+    run.gateways[0].send(address(CLIENT), &ToClient::Replaced { session });
+    run.run_for(Duration::from_millis(100));
+    assert_eq!(run.client.view().connection(), Connection::Replaced);
+    run.client.take_back();
+    run.run_for(Duration::from_millis(300));
+    run.state(140, None, vec![own_aboard(140)]);
+    assert_eq!(run.gateways[0].board, Some(RIDE));
 }

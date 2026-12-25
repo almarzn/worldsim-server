@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Ability, EntityId, EntityState, KindId, Shot, ShotNumber, Shots, StanceId, TICKS_PER_SECOND,
-    Tick, Universe, Vec3, Wish,
+    Ability, EntityId, EntityState, KindId, Motion, Shot, ShotNumber, Shots, StanceId,
+    TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
 };
 
 use crate::{
@@ -30,6 +30,10 @@ struct Fired {
 pub(crate) struct Player {
     pub(crate) pose: Pose,
     pub(crate) wish: Wish,
+    /// The ride that it wants to be in.
+    pub(crate) board: Option<EntityId>,
+    /// From the newest packet, until the next tick takes it.
+    pub(crate) motion: Option<Motion>,
     /// Of the last packet taken: connection, then sequence.
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
@@ -50,6 +54,8 @@ impl Player {
         Self {
             pose,
             wish: input.wish,
+            board: input.board,
+            motion: None,
             number: input.number(),
             heard: now,
             life: Life::FULL,
@@ -131,6 +137,7 @@ impl Player {
             position: self.pose.position,
             velocity: self.pose.velocity,
             heading: self.pose.heading,
+            aboard: None,
         }
     }
 
@@ -139,6 +146,7 @@ impl Player {
             connection: self.number.0,
             sequence: self.number.1,
             shot: self.answered,
+            placed: None,
         }
     }
 }

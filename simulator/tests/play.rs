@@ -206,6 +206,7 @@ fn the_page_is_told_what_each_entity_is_how_it_holds_itself_and_how_healthy_it_i
         position: Vec3::new(1.0, 2.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        aboard: None,
     });
     let mut player = world.player(2, 1);
     world.pass(300, &mut [&mut player], None);

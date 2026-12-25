@@ -10,10 +10,12 @@ mod common;
 use std::{net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
-use worldsim_core::{EntityId, ShotNumber, Shots, Tick, Wish};
+use worldsim_core::{EntityId, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
+use worldsim_navigation::{Lanes, Way};
 use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
 };
+use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{Figures, Server, Simulation};
 
 #[derive(Default)]
@@ -90,6 +92,8 @@ fn an_input_comes_back_in_the_states_and_noise_does_not() {
         seen: Tick(100),
         wish: Wish::new(1.0, 0.0).expect("finite"),
         shots: Shots::NONE,
+        board: None,
+        motion: None,
     };
     server.receive(now, address(1), &input.encode());
     let sent = tick(&mut server, 0);
@@ -103,9 +107,62 @@ fn an_input_comes_back_in_the_states_and_noise_does_not() {
         Some(Controlled {
             connection: ConnectionId(3),
             sequence: Sequence(9),
-            shot: ShotNumber(0)
+            shot: ShotNumber(0),
+            placed: None,
         })
     );
+}
+
+#[test]
+fn a_wish_to_board_and_a_motion_reach_the_simulation_and_placed_comes_back() {
+    let geometry = geometry(&[[-50.0, -50.0, 50.0, 50.0]], &[]);
+    let mut world = world(&geometry, walker());
+    world.lanes = Lanes::along(&[Way {
+        // Far enough north for the ride beside it to stand by the start.
+        line: vec![Vec3::new(-40.0, 3.0, 0.0), Vec3::new(40.0, 3.0, 0.0)],
+        ends: [1, 2],
+        speed: 8.0,
+        both_ways: true,
+    }])
+    .expect("a road");
+    let town = Urban::new().expect("the town");
+    let simulation = Simulation::new(world, walker(), Tick(100))
+        .inhabited(Box::new(town), 0)
+        .with_rides(1);
+    let ride = simulation.walkers().next().expect("a ride").state;
+    let mut server = Server::new(simulation);
+    let now = Duration::ZERO;
+    server.receive(now, address(1), &ToZone::Listen.encode());
+    let say = |server: &mut Server, sequence, motion| {
+        let input = ToZone::Input {
+            entity: EntityId(7),
+            connection: ConnectionId(1),
+            sequence: Sequence(sequence),
+            seen: Tick(100),
+            wish: Wish::STAY,
+            shots: Shots::NONE,
+            board: Some(ride.id),
+            motion,
+        };
+        server.receive(now, address(1), &input.encode());
+        let sent = tick(server, 0);
+        let states = &sent.first().expect("states").2;
+        let of = |id| states.iter().find(|one| one.state.id == id).copied();
+        (
+            of(EntityId(7)).expect("the player"),
+            of(ride.id).expect("the ride"),
+        )
+    };
+    // It appears by the start, then gets in.
+    say(&mut server, 1, None);
+    let (player, _) = say(&mut server, 2, None);
+    assert_eq!(player.state.aboard, Some(ride.id));
+    let placed = player.controlled.and_then(|by| by.placed).expect("placed");
+    let to = Vec3::new(ride.position.x + 0.2, ride.position.y, 0.0);
+    let motion = Motion::new(placed, to, Vec3::default(), ride.heading);
+    let (player, ride) = say(&mut server, 3, motion);
+    assert!((ride.state.position.x - to.x).abs() < 0.01, "{ride:?}");
+    assert_eq!(player.controlled.and_then(|by| by.placed), Some(placed));
 }
 
 #[test]

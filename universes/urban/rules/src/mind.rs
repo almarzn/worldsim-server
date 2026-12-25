@@ -89,6 +89,7 @@ impl Universe for Urban {
             top_speed: between(30.0, 42.0),
             gains: between(1.5, 2.5),
             brakes: between(2.5, 3.5),
+            most_gains: 7.0,
         })
     }
 

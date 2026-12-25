@@ -22,6 +22,24 @@ message Entity {
   uint32 stance = 10;
   // In percent. What is missing rather than what is left, so that a healthy entity costs nothing.
   uint32 lost_health = 11;
+  // The ride that it is in. 0 is none.
+  uint64 aboard = 12;
+}
+
+// Where the driver of a ride has taken it.
+message Motion {
+  // The `placed` that this motion starts from.
+  uint64 placed = 1;
+  // Centimeters.
+  sint32 x_cm = 2;
+  sint32 y_cm = 3;
+  sint32 z_cm = 4;
+  // Centimeters per second.
+  sint32 east_cm_s = 5;
+  sint32 north_cm_s = 6;
+  sint32 up_cm_s = 7;
+  // From the east, counterclockwise, in 1/16384 of a turn.
+  uint32 heading = 8;
 }
 
 message FromClient {
@@ -51,6 +69,9 @@ message Input {
   uint32 stance = 6;
   // Every shot without an answer, oldest first.
   repeated Shot shots = 7;
+  // The ride that the player wants to be in, 0 for none. A wish, repeated, so losing it does no harm.
+  uint64 board = 8;
+  Motion motion = 9;
 }
 
 message Shot {
@@ -106,8 +127,10 @@ message State {
   optional uint32 applied = 2;
   // The last shot of this player with an answer. 0 is none.
   uint32 shot = 3;
+  // The tick at which the zone last decided where the ride of this player is. 0: it drives nothing.
+  uint64 placed = 4;
   // Last, so that a gateway can copy the bytes of each entity after the rest.
-  repeated Entity entities = 4;
+  repeated Entity entities = 5;
 }
 
 message Alive {}

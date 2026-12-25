@@ -28,6 +28,7 @@ pub fn ride(seed: u64) -> Ride {
         top_speed: TOP_SPEED,
         gains: 2.0,
         brakes: 3.0,
+        most_gains: 6.0,
     }
 }
 

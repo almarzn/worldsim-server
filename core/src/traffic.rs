@@ -7,8 +7,17 @@ pub trait Traffic: Send {
     /// Every ride, always as many and in the same order: a ride is known by its place here.
     fn states(&self) -> &[RideState];
 
-    /// Moves every ride by one tick. `on_foot` is where everyone else stood at the end of the last one.
-    fn step(&mut self, on_foot: &[Vec3]);
+    /// Moves every ride by one tick. `in_the_way` is where everything else that they must not run into stood at the end
+    /// of the last one. A ride stops short of each, and never gets past one that does not give way.
+    fn step(&mut self, in_the_way: &[Obstacle]);
+}
+
+/// A point that the rides brake for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+    pub at: Vec3,
+    /// Whoever walks can step aside. A ride with no driver of the traffic cannot.
+    pub gives_way: bool,
 }
 
 /// Where a ride is, and how it moves.

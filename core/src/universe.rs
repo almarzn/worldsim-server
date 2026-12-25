@@ -40,6 +40,8 @@ pub struct Ride {
     pub top_speed: f32,
     /// How fast it gains speed at most, in meters per second, per second.
     pub gains: f32,
+    /// The same with a player at the reins, who may push it harder than the traffic does.
+    pub most_gains: f32,
     /// How fast it usually loses speed, in meters per second, per second.
     pub brakes: f32,
 }

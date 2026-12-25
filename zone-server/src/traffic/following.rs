@@ -5,7 +5,7 @@
 //! Waiting can therefore only go in a circle when a whole ring of lanes is full, and one that has found no room for
 //! 10 s picks another way, which takes most rings apart.
 
-use worldsim_core::{RideState, Traffic, Universe, Vec3};
+use worldsim_core::{Obstacle, RideState, Traffic, Universe, Vec3};
 use worldsim_navigation::Lanes;
 
 use super::{
@@ -47,13 +47,17 @@ impl Traffic for Following {
         &self.states
     }
 
-    fn step(&mut self, on_foot: &[Vec3]) {
+    fn step(&mut self, in_the_way: &[Obstacle]) {
         for rider in &mut self.riders {
             rider.look_ahead(&self.lanes, driving::horizon(rider));
         }
         let road = Road::new(&self.lanes, &self.riders);
         self.junctions.grant(&self.lanes, &road, &mut self.riders);
-        let people = People::new(on_foot.iter().copied());
+        let points = |gives_way| {
+            let of_that_sort = move |obstacle: &&Obstacle| obstacle.gives_way == gives_way;
+            People::new(in_the_way.iter().filter(of_that_sort).map(|one| one.at))
+        };
+        let (people, blocks) = (points(true), points(false));
         // All decide from where everyone was, then all move.
         let moves: Vec<driving::Decision> = (0..self.riders.len())
             .map(|number| {
@@ -62,6 +66,7 @@ impl Traffic for Following {
                     &self.forks,
                     &road,
                     &people,
+                    &blocks,
                     &self.riders,
                     number,
                 )

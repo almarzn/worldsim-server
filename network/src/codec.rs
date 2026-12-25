@@ -11,7 +11,8 @@ use std::{error::Error, f32::consts::TAU, fmt};
 
 use prost::Message;
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Shot, ShotNumber, Shots, StanceId, Tick, Vec3, Wish,
+    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick, Vec3,
+    Wish,
 };
 
 use crate::{
@@ -28,7 +29,7 @@ pub const MAX_TICK: Tick = Tick(1 << 53);
 /// The least length of a [`FromClient::Hello`] datagram. No answer to it is longer.
 pub const HELLO_SIZE: usize = 64;
 /// The most that one entity adds to a [`ToClient::State`] datagram. A typical one adds about 30.
-pub const MAX_ENTITY_BYTES: usize = 53;
+pub const MAX_ENTITY_BYTES: usize = 64;
 
 const HEADINGS: u32 = 1 << 14;
 const CENTIMETERS: f32 = 100.0;
@@ -75,6 +76,8 @@ impl FromClient {
                 seen,
                 wish,
                 shots,
+                board,
+                motion,
             } => {
                 let (east, north) = encode_wish(wish);
                 M::Input(proto::Input {
@@ -85,6 +88,8 @@ impl FromClient {
                     north,
                     stance: wish.stance().0.into(),
                     shots: encode_shots(&shots),
+                    board: encode_ride(board),
+                    motion: motion.map(encode_motion),
                 })
             }
             Self::Bye { session } => M::Bye(proto::Bye { session: session.0 }),
@@ -118,6 +123,8 @@ impl FromClient {
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
                 shots: decode_shots(&input.shots)?,
+                board: decode_ride(input.board),
+                motion: input.motion.as_ref().map(decode_motion).transpose()?,
             },
             M::Bye(bye) => Self::Bye {
                 session: Session(bye.session),
@@ -158,6 +165,7 @@ impl ToClient {
                 tick,
                 applied,
                 shot,
+                placed,
                 entities,
             } => {
                 let empty = proto::State {
@@ -165,6 +173,7 @@ impl ToClient {
                     applied: applied.map(|sequence| sequence.0),
                     entities: Vec::new(),
                     shot: shot.0,
+                    placed: encode_placed(*placed),
                 };
                 return split(empty.encoded_len(), entities.iter().map(encode_entity))
                     .into_iter()
@@ -222,6 +231,7 @@ impl ToClient {
                 tick: decode_tick(state.tick)?,
                 applied: state.applied.map(Sequence),
                 shot: ShotNumber(state.shot),
+                placed: decode_placed(state.placed)?,
                 entities: state
                     .entities
                     .iter()
@@ -276,6 +286,7 @@ pub fn encode_state<'a>(
     tick: Tick,
     applied: Option<Sequence>,
     shot: ShotNumber,
+    placed: Option<Tick>,
     entities: impl IntoIterator<Item = &'a EncodedEntity>,
     mut send: impl FnMut(&[u8]),
 ) {
@@ -285,6 +296,7 @@ pub fn encode_state<'a>(
             applied: applied.map(|sequence| sequence.0),
             entities: Vec::new(),
             shot: shot.0,
+            placed: encode_placed(placed),
         })),
     }
     .encode_to_vec();
@@ -330,6 +342,8 @@ impl ToZone {
                 seen,
                 wish,
                 shots,
+                board,
+                motion,
             } => {
                 let (east, north) = encode_wish(wish);
                 M::Input(proto::ZoneInput {
@@ -341,6 +355,8 @@ impl ToZone {
                     north,
                     stance: wish.stance().0.into(),
                     shots: encode_shots(&shots),
+                    board: encode_ride(board),
+                    motion: motion.map(encode_motion),
                 })
             }
         };
@@ -364,6 +380,8 @@ impl ToZone {
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
                 shots: decode_shots(&input.shots)?,
+                board: decode_ride(input.board),
+                motion: input.motion.as_ref().map(decode_motion).transpose()?,
             },
         })
     }
@@ -383,6 +401,7 @@ impl FromZone {
                 connection: controlled.connection.0,
                 sequence: controlled.sequence.0,
                 shot: controlled.shot.0,
+                placed: encode_placed(controlled.placed),
             }),
         });
         split(empty.encoded_len(), entities)
@@ -411,11 +430,17 @@ impl FromZone {
                 .map(|entity| {
                     Ok(ZoneEntity {
                         state: decode_entity(entity.state.as_ref().ok_or(DecodeError::Invalid)?)?,
-                        controlled: entity.controlled.map(|controlled| Controlled {
-                            connection: ConnectionId(controlled.connection),
-                            sequence: Sequence(controlled.sequence),
-                            shot: ShotNumber(controlled.shot),
-                        }),
+                        controlled: entity
+                            .controlled
+                            .map(|controlled| {
+                                Ok(Controlled {
+                                    connection: ConnectionId(controlled.connection),
+                                    sequence: Sequence(controlled.sequence),
+                                    shot: ShotNumber(controlled.shot),
+                                    placed: decode_placed(controlled.placed)?,
+                                })
+                            })
+                            .transpose()?,
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -478,6 +503,59 @@ fn decode_tick(tick: u64) -> Result<Tick, DecodeError> {
         return Err(DecodeError::Invalid);
     }
     Ok(Tick(tick))
+}
+
+/// 0 stands for none: no ride is placed at the first tick.
+fn encode_placed(placed: Option<Tick>) -> u64 {
+    placed.map_or(0, |tick| tick.0.min(MAX_TICK.0))
+}
+
+fn decode_placed(placed: u64) -> Result<Option<Tick>, DecodeError> {
+    Ok(Some(decode_tick(placed)?).filter(|&tick| tick > Tick(0)))
+}
+
+/// 0 stands for none: no ride has this ID.
+fn encode_ride(ride: Option<EntityId>) -> u64 {
+    ride.map_or(0, |id| id.0)
+}
+
+fn decode_ride(ride: u64) -> Option<EntityId> {
+    (ride != 0).then_some(EntityId(ride))
+}
+
+fn encode_motion(motion: Motion) -> proto::Motion {
+    let position = |value| whole(value, CENTIMETERS, MAX_COORDINATE);
+    let velocity = |value| whole(value, CENTIMETERS, MAX_SPEED);
+    proto::Motion {
+        placed: motion.placed.0.min(MAX_TICK.0),
+        x_cm: position(motion.position.x),
+        y_cm: position(motion.position.y),
+        z_cm: position(motion.position.z),
+        east_cm_s: velocity(motion.velocity.x),
+        north_cm_s: velocity(motion.velocity.y),
+        up_cm_s: velocity(motion.velocity.z),
+        heading: encode_heading(motion.heading),
+    }
+}
+
+fn decode_motion(motion: &proto::Motion) -> Result<Motion, DecodeError> {
+    let position = |value| real(value, CENTIMETERS, MAX_COORDINATE);
+    let velocity = |value| real(value, CENTIMETERS, MAX_SPEED);
+    Motion::new(
+        decode_tick(motion.placed)?,
+        Vec3::new(
+            position(motion.x_cm)?,
+            position(motion.y_cm)?,
+            position(motion.z_cm)?,
+        ),
+        Vec3::new(
+            velocity(motion.east_cm_s)?,
+            velocity(motion.north_cm_s)?,
+            velocity(motion.up_cm_s)?,
+        ),
+        decode_heading(motion.heading)?,
+    )
+    .ok_or(DecodeError::Invalid)
 }
 
 fn encode_wish(wish: Wish) -> (i32, i32) {
@@ -568,6 +646,7 @@ fn encode_entity(state: &EntityState) -> proto::Entity {
         kind: state.kind.0.into(),
         stance: state.stance.0.into(),
         lost_health: (Health::FULL.percent() - state.health.percent()).into(),
+        aboard: encode_ride(state.aboard),
     }
 }
 
@@ -595,5 +674,6 @@ fn decode_entity(entity: &proto::Entity) -> Result<EntityState, DecodeError> {
             velocity(entity.up_cm_s)?,
         ),
         heading: decode_heading(entity.heading)?,
+        aboard: decode_ride(entity.aboard),
     })
 }

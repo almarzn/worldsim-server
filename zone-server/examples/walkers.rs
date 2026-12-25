@@ -173,6 +173,8 @@ impl Scene {
             seen: Tick(tick.into()),
             wish: self.wish(entity, tick),
             shots: Shots::NONE,
+            board: None,
+            motion: None,
         }
     }
 }
@@ -305,6 +307,8 @@ fn measure(
                     seen: input.seen,
                     wish: input.wish,
                     shots: Shots::NONE,
+                    board: None,
+                    motion: None,
                 }
                 .encode()
             })

@@ -38,12 +38,13 @@ impl Ground {
 }
 
 /// Whether every number of a ride is a positive one.
-fn makes_sense(ride: &Ride) -> bool {
+pub(crate) fn makes_sense(ride: &Ride) -> bool {
     let numbers = [
         ride.length,
         ride.width,
         ride.top_speed,
         ride.gains,
+        ride.most_gains,
         ride.brakes,
     ];
     numbers
