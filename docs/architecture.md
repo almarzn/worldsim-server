@@ -109,7 +109,7 @@ worldsim-server/
   zone-server/        program: core + fast rules of one universe
   gateway/            program
   coordinator/        program
-  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), mapping
+  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), programs/ (police), mapping
   universes/medieval/ rules/, tiny, tests the boundary
   simulator/          bots, scenarios, measurements, and a web page to play with its relay
   harness/            checks the crate graph against the rules
@@ -130,6 +130,9 @@ pub trait Universe {
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
+    fn look(&self, state: &EntityState) -> LookId;          // what tells it from others of its kind
+    fn topics(&self) -> &[&'static str];                    // the events that characters cause
+    fn errands(&self) -> &[&'static str];                   // the intentions that characters carry out
     // Later, with fights and carjacking.
     fn abilities(&self, entity: &Entity) -> &[Ability];
     fn interactions(&self) -> &[Interaction];
@@ -140,6 +143,9 @@ pub trait Character {
     fn kind(&self) -> KindId;
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
+    fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
+    fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
+    fn seeks(&self) -> Option<LookId>;                           // the look that it is searching for
 }
 
 pub struct Ability {
@@ -171,6 +177,8 @@ The universe is compiled into the zone server, so these are plain function calls
 **Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
 
 **Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+
+**A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for a look also notices whoever has it, even without a weapon, within 40 m and with a clear line.
 
 **Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
@@ -452,6 +460,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
+- A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
 - A sale is one transaction: the money and the item change hands together.
 - NATS runs as three servers, PostgreSQL with a second one ready to take over.
 
@@ -508,6 +517,34 @@ The check of the clock is not in the model. The tests of the bus cover it: witho
 **One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
+
+**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. As characters are not saved yet, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
+
+### Police
+
+The first slow module that runs. Four parts, each of which knows only its own:
+
+1. **Witnesses.** A passer-by who sees a drawn weapon flees. Four in ten then call the police, once they have seen no weapon and heard no scream for 2 s. A call takes 3 s, and a weapon that comes back into sight cuts it.
+2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees the suspect goes after it, and says where every 3 s.
+3. **The module.** It groups the sightings of one look into a case. It sends officers to search a circle around the newest one, and the circle grows with time.
+4. **The bus** between them. The module reads no position but those that events carry (rule 10).
+
+| A case is | When | Officers | Closes without news after |
+| --- | --- | --- | --- |
+| Reported | A witness called | 2 | 45 s |
+| Confirmed | An officer saw the suspect | 4 | 60 s |
+| A manhunt | Officers still see the suspect after 60 s, or find them again twice | 8 | 120 s |
+
+An officer who stays within 3 m of a suspect without a weapon for 5 s has caught it, and the case is over. Nothing happens to the player yet. All of these are starting values.
+
+**The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed. This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
+
+**Limits, for now.**
+
+- One instance runs at a time. When it dies, someone has to start it again, and officers on an errand finish it alone meanwhile.
+- A module cannot call an errand off. Officers go on until they find nothing, or until it expires.
+- After a restart, an officer without an errand is unknown until it speaks, for 10 s at most. A case can also come back one level lower.
+- Between two zones, characters with the same number would be taken for one. See [To decide](#to-decide).
 
 ### Modules by different authors
 
@@ -751,7 +788,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Eleven designs are already checked:
+Twelve designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -761,6 +798,7 @@ Eleven designs are already checked:
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+| Memory in the stream | A module without a database that restarts knows every intention that the bus held, sends nothing before that, and takes silence for an answer only when it is real | 2 intentions, 2 restarts |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |

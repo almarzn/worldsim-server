@@ -21,6 +21,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
+| `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
 
 Each variant removes one precaution:
 
@@ -151,6 +152,12 @@ Each variant removes one precaution:
 | `broken-publish-first` | A zone saves the character before it publishes the outcome | A crash undoes what the module was told |
 | `broken-send-once` | A zone publishes the outcome until the bus has it | The module counts expired for something done |
 | `broken-silent-heir` | The next server publishes the outcome that it finds in the character | The same |
+| `broken-send-at-once` | A new module without a database sends nothing before it has caught up | It sends a second intention to a character that already has one |
+| `broken-forget-own` | It also reads its own intentions again | The same |
+| `broken-read-from-now` | It reads as far back as the longest lifetime | The same |
+| `broken-drop-early` | It keeps an outcome that comes before its intention | It takes an intention that ended for one that goes on |
+| `broken-no-catch-up`, also in `stream-memory` | It reads what the bus holds before it takes silence for an answer | It counts as expired what was done |
+| `broken-wait-for-ever` | Silence after the deadline counts as expired | The intention stays open for good |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
