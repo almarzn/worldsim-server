@@ -30,6 +30,8 @@ pub struct Server<D> {
     players: BTreeMap<u64, Player>,
     /// Entities with no player, told to everyone as they are.
     pub passers: Vec<EntityState>,
+    /// The height of the ground where a new player appears.
+    pub ground: f32,
     tick: Tick,
     next_tick: Duration,
 }
@@ -40,6 +42,7 @@ impl<D: Datagrams> Server<D> {
             net,
             players: BTreeMap::new(),
             passers: Vec::new(),
+            ground: 0.0,
             tick: Tick(1),
             next_tick: Duration::ZERO,
         }
@@ -104,7 +107,8 @@ impl<D: Datagrams> Server<D> {
                     return;
                 }
                 if !self.players.contains_key(&nonce) {
-                    let position = self.position(entity).unwrap_or_default();
+                    let ground = Vec3::new(0.0, 0.0, self.ground);
+                    let position = self.position(entity).unwrap_or(ground);
                     for player in self.players.values_mut() {
                         player.replaced |= player.entity == entity;
                     }

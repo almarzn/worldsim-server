@@ -19,6 +19,9 @@ const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
 // The outcome of a choice of weapon is awaited for this long at most: another page may have chosen since.
 const SETTLE_MS = 5000;
+// A shot goes this often while the trigger is held. With no pointer, it aims this far ahead of the player.
+const FIRE_EVERY_MS = 250;
+const AHEAD_M = 20;
 
 const canvas = document.getElementById("view");
 const context = canvas.getContext("2d", { alpha: false });
@@ -31,6 +34,7 @@ const stick = document.getElementById("stick");
 const knob = document.getElementById("knob");
 const take = document.getElementById("take");
 const arm = document.getElementById("arm");
+const fire = document.getElementById("fire");
 
 let colors = {};
 let ratio = 1;
@@ -265,6 +269,12 @@ function wish() {
   return { east: east / length, north: north / length };
 }
 
+// The heading that the player walks to. Null when it stands.
+function walking() {
+  const { east, north } = wishes[wishes.length - 1];
+  return east !== 0 || north !== 0 ? Math.atan2(north, east) : null;
+}
+
 function wished() {
   const next = wish();
   const last = wishes[wishes.length - 1];
@@ -302,17 +312,26 @@ function sendWish(walking) {
   send({ ...walking, stance: drawn ? names.stances.indexOf("armed") : 0, choice: choice.number });
 }
 
+// A shot holds the player in a stance of its own for a moment, with the weapon still out.
 function armed() {
-  return Boolean(state && state.own) && names.stances[state.own[6]] === "armed";
+  const how = state && state.own && names.stances[state.own[6]];
+  return how === "armed" || how === "firing";
+}
+
+// At health 0, it lies where it is until it gets up.
+function down() {
+  return Boolean(state && state.own) && state.own[7] === 0;
 }
 
 function canArm() {
-  return Boolean(state && state.own) && state.link === "connected" && drawn !== null && names.stances.includes("armed");
+  if (!state || !state.own || down()) return false;
+  return state.link === "connected" && drawn !== null && names.stances.includes("armed");
 }
 
 // The server has the last word: it may refuse, or another page may choose.
 function heed(next) {
-  if (!next.own || next.link !== "connected" || names.stances.length === 0) return;
+  // Who is out holds nothing: the choice from before stands for when it gets up.
+  if (!next.own || next.link !== "connected" || names.stances.length === 0 || down()) return;
   if (next.choice === choice.number || next.came > choice.at + SETTLE_MS) choice.awaited = false;
   if (drawn === null || !choice.awaited) drawn = armed();
 }
@@ -323,12 +342,17 @@ function showArm() {
   if (arm.textContent !== label) arm.textContent = label;
   arm.classList.toggle("out", out);
   arm.disabled = !canArm();
+  fire.disabled = !canShoot();
+  canvas.classList.toggle("aim", canShoot());
+  // A disabled button may never say that the finger left it.
+  if (!canShoot()) letGo();
 }
 
 function toggle() {
   if (!canArm()) return;
   drawn = !drawn;
   choose();
+  showArm();
 }
 
 // On press: a second finger gets no click while the first one holds the stick. A click with no press is the keyboard's.
@@ -340,7 +364,69 @@ arm.addEventListener("click", (event) => {
   if (event.detail === 0) toggle();
 });
 
+// ---- Shots ----
+
+// What holds the trigger: "mouse", "space" or "button". The last one to press has it.
+let trigger = null;
+let repeat = 0;
+const pointer = { x: 0, y: 0 };
+
+function canShoot() {
+  return canArm() && drawn && armed() && clock !== null;
+}
+
+function ahead() {
+  const heading = walking() ?? own.heading;
+  return { x: own.x + Math.cos(heading) * AHEAD_M, y: own.y + Math.sin(heading) * AHEAD_M };
+}
+
+// The page says when the picture that it aims at was: the server looks for the others where they were then.
+function shoot({ x, y }) {
+  if (!canShoot()) return;
+  send({ shoot: [x, y], at: (performance.now() + clock - BEHIND_MS) / TICK_MS });
+}
+
+function pull(source, aim) {
+  if (!canShoot()) return;
+  letGo();
+  trigger = source;
+  shoot(aim());
+  repeat = setInterval(() => shoot(aim()), FIRE_EVERY_MS);
+}
+
+// With no source, whatever holds it lets go.
+function letGo(source) {
+  if (source !== undefined && source !== trigger) return;
+  clearInterval(repeat);
+  trigger = null;
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.pointerType !== "mouse" || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  pull("mouse", () => onMap(pointer.x, pointer.y));
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "mouse") Object.assign(pointer, { x: event.clientX, y: event.clientY });
+});
+fire.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  if (event.button === 0) pull("button", ahead);
+});
+// A click with no press is the keyboard's.
+fire.addEventListener("click", (event) => {
+  if (event.detail === 0) shoot(ahead());
+});
+for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(end, (event) => {
+    if (event.pointerType === "mouse") letGo("mouse");
+  });
+  fire.addEventListener(end, () => letGo("button"));
+}
+
 function release() {
+  letGo();
   held.clear();
   lift();
   wished();
@@ -350,6 +436,11 @@ function release() {
 addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.code === "KeyF" && !event.repeat) toggle();
+  // On a button, the space bar presses the button.
+  if (event.code === "Space" && !(event.target instanceof HTMLButtonElement)) {
+    event.preventDefault();
+    if (!event.repeat) pull("space", ahead);
+  }
   if (!(event.code in KEYS)) return;
   event.preventDefault();
   held.add(event.code);
@@ -362,6 +453,7 @@ take.addEventListener("click", () => {
 });
 
 addEventListener("keyup", (event) => {
+  if (event.code === "Space") letGo("space");
   if (held.delete(event.code)) wished();
 });
 addEventListener("blur", release);
@@ -485,7 +577,7 @@ function guess(now) {
   if (!state || !state.own) return null;
   const [x, y] = state.own;
   let at = { x, y };
-  if (state.age === null || state.silent > MOST_AHEAD_MS) return at;
+  if (down() || state.age === null || state.silent > MOST_AHEAD_MS) return at;
   let from = Math.max(state.came - state.age, now - MOST_AHEAD_MS);
   for (let i = 0; i < wishes.length; i += 1) {
     const end = i + 1 < wishes.length ? wishes[i + 1].at : now;
@@ -512,12 +604,16 @@ function hear(next) {
     else clock += (offset - clock) * 0.05;
   }
   const before = guess(now);
+  const wasDown = down();
   state = next;
   heed(next);
   showArm();
   if (next.own) speed = Math.max(speed, Math.hypot(next.own[2], next.own[3]));
   const after = guess(now);
-  if (before && after) {
+  if (wasDown || down()) {
+    // It falls and gets up where the state says, with no glide.
+    own.offsetX = own.offsetY = 0;
+  } else if (before && after) {
     own.offsetX += before.x - after.x;
     own.offsetY += before.y - after.y;
     if (Math.hypot(own.offsetX, own.offsetY) > SNAP_M) own.offsetX = own.offsetY = 0;
@@ -526,34 +622,38 @@ function hear(next) {
   while (wishes.length > 1 && wishes[1].at < now - 2 * MOST_AHEAD_MS) wishes.shift();
 
   const present = new Set();
-  for (const [id, tick, x, y, east, north, heading, kind, stance] of next.others) {
+  for (const [id, tick, x, y, east, north, heading, kind, stance, health] of next.others) {
     present.add(id);
     speed = Math.max(speed, Math.hypot(east, north));
     if (!others.has(id)) others.set(id, []);
     const samples = others.get(id);
-    Object.assign(samples, { kind, stance });
+    samples.kind = kind;
     const at = tick * TICK_MS;
     if (samples.length === 0 || samples[samples.length - 1].at < at) {
-      samples.push({ at, x, y, east, north, heading });
+      samples.push({ at, x, y, east, north, heading, stance, health });
       if (samples.length > 8) samples.shift();
     }
   }
   for (const id of others.keys()) if (!present.has(id)) others.delete(id);
 }
 
+// The picture of an entity at a time. Its stance and health are those of the last state before that time.
 function between(samples, at) {
   const newest = samples[samples.length - 1];
   if (at >= newest.at) {
-    const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;
-    return { x: newest.x + newest.east * seconds, y: newest.y + newest.north * seconds, heading: newest.heading };
+    const seconds = newest.health === 0 ? 0 : Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;
+    return { ...newest, x: newest.x + newest.east * seconds, y: newest.y + newest.north * seconds };
   }
   for (let i = samples.length - 2; i >= 0; i -= 1) {
     const a = samples[i];
     if (a.at <= at) {
       const b = samples[i + 1];
+      // Who gets up elsewhere, or jumps farther than anyone runs, is not seen on the way.
+      const far = Math.hypot(b.x - a.x, b.y - a.y);
+      if (a.health === 0 || far > (speed * (b.at - a.at)) / 1000 + SNAP_M) return a;
       const share = (at - a.at) / (b.at - a.at);
       const turn = Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading));
-      return { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, heading: a.heading + turn * share };
+      return { ...a, x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, heading: a.heading + turn * share };
     }
   }
   return samples[0];
@@ -576,14 +676,14 @@ function look(kind, stance, small) {
   if (who === "player") [radius, color] = [small + 1, colors.other];
   if (who === "pedestrian") [radius, color] = [small * 0.8, colors.passer];
   let mark = "";
-  if (how === "armed") mark = "armed";
+  if (how === "armed" || how === "firing") mark = how;
   if (how === "fleeing" || how === "hurrying") [mark, color] = ["running", colors.running];
   if (how === "confronting") [mark, color] = ["confronting", colors.confronting];
   return { radius: Math.round(radius * 2) / 2, color, mark };
 }
 
 // How far each mark goes from the center, in radii.
-const REACH = { "": 1.85, armed: 3.3, running: 2.9, confronting: 1.85 };
+const REACH = { "": 1.85, armed: 3.3, firing: 6, running: 2.9, confronting: 1.85 };
 
 function sprite(direction, { radius, color, mark }) {
   const key = `${color} ${radius} ${mark} ${ratio} ${direction}`;
@@ -614,10 +714,14 @@ function sprite(direction, { radius, color, mark }) {
     target.lineTo(to * radius, side * radius);
     target.stroke();
   };
-  if (mark === "armed") {
+  if (mark === "armed" || mark === "firing") {
     // A barrel forward, edged so that it shows on any ground.
     line(0.5, 3.2, 0, colors.ring, 5);
     line(0.5, 3.1, 0, colors.ink, 2.5);
+    if (mark === "firing") {
+      line(3.3, 5.9, 0, colors.ink, 5);
+      line(3.4, 5.8, 0, colors.flash, 3);
+    }
   } else if (mark === "running") {
     // Streaks behind.
     for (const side of [-0.65, 0.65]) line(-2.8, -1.3, side, color, 2);
@@ -633,10 +737,49 @@ function sprite(direction, { radius, color, mark }) {
   return picture;
 }
 
+// Where a point of the map is on the screen, and back.
+function onScreen(x, y) {
+  return { x: width / 2 + (x - camera.x) * zoom, y: height / 2 - (y - camera.y) * zoom };
+}
+
+function onMap(x, y) {
+  return { x: camera.x + (x - width / 2) / zoom, y: camera.y - (y - height / 2) / zoom };
+}
+
+function seen({ x, y }) {
+  return x >= -50 && y >= -50 && x <= width + 50 && y <= height + 50;
+}
+
+// An entity that is out: flat and faded, with no side that it looks to.
+function lying(x, y, { radius, color }) {
+  const at = onScreen(x, y);
+  if (!seen(at)) return;
+  context.beginPath();
+  context.ellipse(at.x, at.y, radius * 1.4, radius * 0.7, 0, 0, 2 * Math.PI);
+  context.globalAlpha = 0.4;
+  context.fillStyle = color;
+  context.fill();
+  context.globalAlpha = 1;
+}
+
+// The health of who is hurt, as an arc around it that empties.
+function hurt(x, y, radius, health) {
+  const at = onScreen(x, y);
+  if (health >= 100 || !seen(at)) return;
+  const arc = (share, color, thickness) => {
+    context.beginPath();
+    context.arc(at.x, at.y, radius + 4, -Math.PI / 2, (share * 2 - 0.5) * Math.PI);
+    context.strokeStyle = color;
+    context.lineWidth = thickness;
+    context.stroke();
+  };
+  arc(1, colors.edge, 2.5);
+  arc(health / 100, colors.bad, 2.5);
+}
+
 function marker(x, y, heading, appearance) {
-  const sx = width / 2 + (x - camera.x) * zoom;
-  const sy = height / 2 - (y - camera.y) * zoom;
-  if (sx < -50 || sy < -50 || sx > width + 50 || sy > height + 50) return;
+  const { x: sx, y: sy } = onScreen(x, y);
+  if (!seen({ x: sx, y: sy })) return;
   const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
   const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, appearance);
   const size = picture.width / ratio;
@@ -666,8 +809,8 @@ function frame(now) {
   if (target) {
     own.x = target.x + own.offsetX;
     own.y = target.y + own.offsetY;
-    const { east, north } = wishes[wishes.length - 1];
-    own.heading = east !== 0 || north !== 0 ? Math.atan2(north, east) : state.own[4];
+    // A shooter faces where it aimed, even while it walks elsewhere.
+    own.heading = names.stances[state.own[6]] === "firing" ? state.own[4] : (walking() ?? state.own[4]);
     own.seen = true;
     camera.x = own.x;
     camera.y = own.y;
@@ -677,12 +820,20 @@ function frame(now) {
   const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
   if (clock !== null) {
     const at = time + clock - BEHIND_MS;
-    // Players over passers-by: a crowd must not hide them.
-    for (const onTop of [false, true]) {
-      for (const samples of others.values()) {
-        if ((names.kinds[samples.kind] === "player") !== onTop) continue;
-        const { x, y, heading } = between(samples, at);
-        marker(x, y, heading, look(samples.kind, samples.stance, small));
+    // Players over passers-by: a crowd must not hide them. Who is out lies under both.
+    const layers = [[], [], []];
+    for (const samples of others.values()) {
+      const picture = between(samples, at);
+      const above = names.kinds[samples.kind] === "player" ? 2 : 1;
+      layers[picture.health === 0 ? 0 : above].push({ kind: samples.kind, ...picture });
+    }
+    for (const { x, y, heading, kind, stance, health } of layers.flat()) {
+      const appearance = look(kind, stance, small);
+      if (health === 0) {
+        lying(x, y, appearance);
+      } else {
+        marker(x, y, heading, appearance);
+        hurt(x, y, appearance.radius, health);
       }
     }
   }
@@ -694,7 +845,13 @@ function frame(now) {
     context.fill();
     context.globalAlpha = 1;
     const { mark } = look(state.own[5], state.own[6], small);
-    marker(own.x, own.y, own.heading, { radius: Math.round((small + 2) * 2) / 2, color: colors.own, mark });
+    const appearance = { radius: Math.round((small + 2) * 2) / 2, color: colors.own, mark };
+    if (down()) {
+      lying(own.x, own.y, appearance);
+    } else {
+      marker(own.x, own.y, own.heading, appearance);
+      hurt(own.x, own.y, appearance.radius, state.own[7]);
+    }
   }
   if (time - written > 250) {
     written = time;
@@ -713,6 +870,7 @@ function write(now) {
     const strangers = state.others.length - players - passers;
     const many = (number, word) => `${number} ${word}${number > 1 ? "s" : ""}`;
     const parts = ["Connecté"];
+    if (state.own) parts.push(`santé ${state.own[7]} %`);
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
     parts.push(many(players, "joueur"), many(passers, "passant"));
     if (strangers > 0) parts.push(many(strangers, "autre"));
@@ -735,6 +893,8 @@ function write(now) {
     trouble = everConnected ? "Connexion perdue. Nouvel essai…" : "Connexion au serveur…";
   } else if (state.silent >= 1000) {
     trouble = "Le monde ne répond pas. Patientez…";
+  } else if (down()) {
+    trouble = "Vous êtes à terre. Retour dans quelques secondes…";
   }
   message.textContent = trouble;
   notice.hidden = trouble === "";
@@ -753,7 +913,7 @@ function fit() {
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "running", "confronting", "ring", "ink"]) {
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "running", "confronting", "ring", "ink", "flash", "bad"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
   sprites.clear();
@@ -767,6 +927,8 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", theme);
 window.probe = () => ({
   own: own.seen ? { x: own.x, y: own.y } : null,
   server: state && state.own ? { x: state.own[0], y: state.own[1] } : null,
+  health: state && state.own ? state.own[7] : null,
+  stance: state && state.own ? (names.stances[state.own[6]] ?? null) : null,
   others: others.size,
   frames,
   zoom,
