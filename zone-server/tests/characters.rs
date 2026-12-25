@@ -20,8 +20,8 @@ use std::{
 
 use common::{Block, geometry, walker, world};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Sense, Signs, StanceId, Tick, Universe,
-    Vec3, Wish,
+    Ability, Character, EntityId, EntityState, Go, KindId, Order, Sense, Shots, Signs, StanceId,
+    Tick, Universe, Vec3, Wish,
 };
 use worldsim_navigation::{NoPath, Paths};
 use worldsim_network::{Datagrams, FromZone, ToZone};
@@ -79,6 +79,10 @@ impl Universe for Town {
         }
     }
 
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
+    }
+
     fn character(&self, seed: u64) -> Box<dyn Character> {
         let mind = match (self.0, seed % 3) {
             (Mind::Any, 0) => Mind::Flees,
@@ -126,6 +130,7 @@ impl Character for Person {
         match sense {
             Sense::Sight => self.saw = true,
             Sense::Hearing => self.heard = true,
+            Sense::Pain => {}
         }
         if other.kind == PLAYER {
             self.threat = Some(other.position);
@@ -178,6 +183,7 @@ fn input(entity: u64, sequence: u32, wish: Wish) -> Input {
         sequence,
         seen: LOADED,
         wish,
+        shots: Shots::NONE,
     }
 }
 

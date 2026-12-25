@@ -8,7 +8,7 @@
 mod common;
 
 use common::{Block, geometry, walker, world};
-use worldsim_core::{EntityId, EntityState, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Shots, StanceId, Tick, Vec3, Wish};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{Input, Simulation};
 
@@ -33,6 +33,7 @@ fn armed(entity: u64, sequence: u32, east: f32, north: f32) -> Input {
         sequence,
         seen: LOADED,
         wish: wish.with_stance(stance("armed")),
+        shots: Shots::NONE,
     }
 }
 

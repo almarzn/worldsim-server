@@ -17,8 +17,16 @@ pub const KINDS: [&str; 4] = ["unknown", "player", "pedestrian", "car"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
-/// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound.
-pub const STANCES: [&str; 5] = ["usual", "armed", "fleeing", "hurrying", "confronting"];
+/// `armed` holds a weapon in plain sight, and `firing` has just fired it. `fleeing` runs and screams, `hurrying` runs
+/// without a sound.
+pub const STANCES: [&str; 6] = [
+    "usual",
+    "armed",
+    "fleeing",
+    "hurrying",
+    "confronting",
+    "firing",
+];
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const PEDESTRIAN: KindId = KindId(number(&KINDS, "pedestrian"));
@@ -29,6 +37,7 @@ const ARMED: StanceId = StanceId(number(&STANCES, "armed"));
 const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
 const HURRYING: StanceId = StanceId(number(&STANCES, "hurrying"));
 const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
+const FIRING: StanceId = StanceId(number(&STANCES, "firing"));
 
 /// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
 const fn number(names: &[&str], wanted: &str) -> u16 {

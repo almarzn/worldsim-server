@@ -25,8 +25,8 @@ pub use codec::{
 pub use datagrams::{Datagrams, SmallBuffers, Udp, ask_for_room, send_at_once};
 pub use memory::{Faults, MemoryNetwork, MemorySocket};
 pub use message::{
-    ConnectionId, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone, VERSION,
-    ZoneEntity,
+    ConnectionId, Controlled, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
+    VERSION, ZoneEntity,
 };
 
 /// No datagram is longer. It fits in one packet on any network that we expect.

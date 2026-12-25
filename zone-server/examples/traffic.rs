@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 
-use worldsim_core::{EntityId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, Shots, Tick, Vec3, Wish};
 use worldsim_zone_server::{Body, FIRST_RIDE, Figures, Input, Simulation, load_world};
 
 /// Ticks measured, after as many to warm up: traffic takes a while to queue.
@@ -84,6 +84,7 @@ fn measure(rides: usize, ticks: u32) {
             sequence: 0,
             seen: Tick(0),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         })
         .collect();
     for (input, &at) in inputs.iter().zip(&beside) {

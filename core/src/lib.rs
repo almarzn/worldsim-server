@@ -2,14 +2,16 @@
 
 pub mod ai;
 mod entity;
+mod shot;
 mod space;
 mod traffic;
 mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
+pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
 pub use traffic::{RideState, Traffic};
-pub use universe::{Character, Go, Order, Places, Ride, Sense, Signs, Universe};
+pub use universe::{Ability, Character, Go, Order, Places, Ride, Sense, Signs, Universe};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 

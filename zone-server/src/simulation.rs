@@ -3,16 +3,20 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe,
-    Vec3, Wish,
+    EntityId, EntityState, Health, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic,
+    Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Body, World,
+    Blow, Body, Harm, World,
     crew::{Crew, Move},
+    harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
+    notice::eyes,
     places::{Places, Taken},
+    player::Player,
+    shots::{Past, Ray},
     traffic::{FIRST_RIDE, Following},
 };
 
@@ -22,6 +26,11 @@ const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 /// How long the zone remembers that an entity left: 60 s. No packet is that late.
 const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
+/// A player that is out gets up after this long: 5 s.
+const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
+
+/// The most players that get up in one tick: to find each a place takes time.
+const MOST_GETTING_UP: usize = 8;
 
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
@@ -37,20 +46,23 @@ pub struct Input {
     /// The tick on screen when the packet left.
     pub seen: Tick,
     pub wish: Wish,
+    pub shots: Shots,
 }
 
 impl Input {
     /// The order of packets: by connection, then by sequence.
-    fn number(&self) -> (u64, u32) {
+    pub(crate) fn number(&self) -> (u64, u32) {
         (self.connection, self.sequence)
     }
 }
 
-/// The last input that moved a player.
+/// What was last taken from a player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controlled {
     pub connection: u64,
     pub sequence: u32,
+    /// The last shot answered.
+    pub shot: ShotNumber,
 }
 
 /// An entity, and what controls it if it is a player.
@@ -84,13 +96,6 @@ impl Pose {
     }
 }
 
-struct Player {
-    pose: Pose,
-    wish: Wish,
-    number: (u64, u32),
-    heard: Tick,
-}
-
 /// An iterator that knows how many items are left, which a chain of two does not.
 struct Counted<I> {
     items: I,
@@ -112,6 +117,13 @@ impl<I: Iterator> Iterator for Counted<I> {
 }
 
 impl<I: Iterator> ExactSizeIterator for Counted<I> {}
+
+/// One that appears in this tick.
+enum Arrival<'a> {
+    New(&'a Input),
+    /// A player that was out, and where it lies.
+    Up(EntityId, Vec3),
+}
 
 /// The square of 16 m around a position, by row.
 fn neighborhood(position: Vec3) -> (i32, i32) {
@@ -138,6 +150,11 @@ pub struct Simulation {
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
+    harms: Vec<Harm>,
+    /// Who was harmed, and by whom, still to be told before the characters think.
+    pains: Vec<(EntityId, EntityId)>,
+    /// Where the bodies stood in the last ticks, for the shots that were aimed then.
+    past: Past,
 }
 
 impl Simulation {
@@ -154,6 +171,9 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            harms: Vec::new(),
+            pains: Vec::new(),
+            past: Past::default(),
         }
     }
 
@@ -212,28 +232,20 @@ impl Simulation {
         self.tick
     }
 
-    /// The players, then the characters, then the rides, all in the order of their IDs.
+    /// The players in the order of their IDs, then the characters, then the rides in the order of theirs. A character that takes
+    /// the place of another has a new ID, so theirs are in no order.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
         let universe = self
             .inhabitants
             .as_ref()
             .map(|inhabitants| inhabitants.universe.as_ref());
-        let players = self.players.iter().map(move |(&id, player)| Walker {
-            state: EntityState {
-                id,
-                kind: universe.map_or_else(KindId::default, Universe::player),
-                stance: universe.map_or_else(StanceId::default, |universe| {
-                    universe.player_stance(player.wish.stance())
-                }),
-                health: Health::FULL,
-                position: player.pose.position,
-                velocity: player.pose.velocity,
-                heading: player.pose.heading,
-            },
-            controlled: Some(Controlled {
-                connection: player.number.0,
-                sequence: player.number.1,
-            }),
+        let players = self.players.iter().map(move |(&id, player)| {
+            let mut state = player.state(id, universe);
+            state.stance = player.firing(self.tick).unwrap_or(state.stance);
+            Walker {
+                state,
+                controlled: Some(player.controlled()),
+            }
         });
         let characters = self
             .inhabitants
@@ -270,18 +282,61 @@ impl Simulation {
         self.turned_away
     }
 
+    /// The harm done in the last step.
+    pub fn harms(&self) -> &[Harm] {
+        &self.harms
+    }
+
+    /// Takes health away, and nothing else does. An entity that was out already takes nothing more. All of `blows` count,
+    /// and only then does anyone go out. A blow to nobody is ignored.
+    pub fn strike(&mut self, blows: &[Blow]) {
+        let first = self.harms.len();
+        for &Blow { by, target, harm } in blows {
+            let struck = match self.players.get_mut(&target) {
+                Some(player) => player.life.hurt(harm).then_some(player.pose.position),
+                None => self
+                    .inhabitants
+                    .as_mut()
+                    .and_then(|inhabitants| inhabitants.hurt(target, harm)),
+            };
+            if let Some(position) = struck {
+                self.harms.push(Harm {
+                    by,
+                    target,
+                    harm,
+                    out: false,
+                    position,
+                });
+            }
+        }
+        for harm in &mut self.harms[first..] {
+            harm.out = if let Some(player) = self.players.get_mut(&harm.target) {
+                player.fall(self.tick);
+                !player.life.is_up()
+            } else {
+                self.inhabitants
+                    .as_mut()
+                    .is_some_and(|inhabitants| inhabitants.fall(harm.target, self.tick))
+            };
+            if !harm.out {
+                self.pains.push((harm.target, harm.by));
+            }
+        }
+    }
+
     /// Applies `inputs` in order, then moves everyone by one tick. The new tick is `now`, or the
     /// one after the last if `now` is not later.
     pub fn step(&mut self, now: Tick, inputs: &[Input]) {
-        self.tick = now.max(Tick(self.tick.0 + 1));
-        let tick = self.tick;
         // What the characters notice and the rides brake for: everyone as at the end of the last tick, which is also what
-        // the players have been told.
+        // the players have been told. Taken before the tick changes what is shown.
         let seen: Vec<EntityState> = if self.inhabitants.is_some() || self.traffic.is_some() {
             self.walkers().map(|walker| walker.state).collect()
         } else {
             Vec::new()
         };
+        self.tick = now.max(Tick(self.tick.0 + 1));
+        let tick = self.tick;
+        self.harms.clear();
         // In the order of their first input.
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
@@ -294,6 +349,7 @@ impl Simulation {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
+                    player.take_shots(&input.shots);
                 }
             } else if let Some(&at) = waiting.get(&input.entity) {
                 if input.number() > new[at].number() {
@@ -309,7 +365,11 @@ impl Simulation {
             }
         }
         self.remove_silent();
+        self.fire();
         self.walk_all(&seen);
+        if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.replace(&self.world, self.body, tick);
+        }
         if let Some(traffic) = &mut self.traffic {
             let on_foot = seen.iter().filter(|state| state.id.0 < FIRST_RIDE);
             let on_foot: Vec<Vec3> = on_foot.map(|state| state.position).collect();
@@ -317,6 +377,61 @@ impl Simulation {
         }
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
+        self.remember();
+    }
+
+    /// Fires the next shot of each player that can. All of them are worked out before any harm is done.
+    fn fire(&mut self) {
+        let Some(inhabitants) = &self.inhabitants else {
+            return;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let mut blows = Vec::new();
+        for (&id, player) in &mut self.players {
+            let Some(shot) = player.next_shot(self.tick) else {
+                continue;
+            };
+            let Some(ability) = universe.ability(&player.state(id, Some(universe))) else {
+                player.drop_shots();
+                continue;
+            };
+            player.fire(&ability, self.tick);
+            let from = eyes(self.body, player.pose.position);
+            let Some(ray) = Ray::new(from, shot.at, ability.range) else {
+                continue;
+            };
+            player.pose.face(ray.way.x, ray.way.y);
+            let ray = match self.world.collisions.first_hit(from, ray.end()) {
+                Some(wall) => ray.up_to(wall.point),
+                None => ray,
+            };
+            let hit = self
+                .past
+                .at(shot.seen)
+                .and_then(|record| record.nearest(&ray, self.body, id));
+            if let Some(target) = hit {
+                blows.push(Blow {
+                    by: id,
+                    target,
+                    harm: ability.harm,
+                });
+            }
+        }
+        self.strike(&blows);
+    }
+
+    /// Records where everyone who is up stands at the end of this tick.
+    fn remember(&mut self) {
+        let Some(inhabitants) = &self.inhabitants else {
+            return;
+        };
+        let players = self
+            .players
+            .iter()
+            .filter(|(_, player)| player.life.is_up())
+            .map(|(&id, player)| (id, player.pose.position));
+        self.past
+            .record(self.tick, players.chain(inhabitants.bodies()));
     }
 
     fn remove_silent(&mut self) {
@@ -345,17 +460,23 @@ impl Simulation {
         let mut walking: Vec<(&mut Pose, (f32, f32))> = self
             .players
             .values_mut()
+            .filter(|player| player.life.is_up())
             .map(|player| {
                 if self.tick.0 - player.heard.0 >= STOPS_AFTER {
                     // It holds itself as before.
                     player.wish = Wish::STAY.with_stance(player.wish.stance());
                 }
                 let (east, north) = (player.wish.east(), player.wish.north());
-                player.pose.face(east, north);
+                // It faces where it fired until it can fire again.
+                if player.firing(self.tick).is_none() {
+                    player.pose.face(east, north);
+                }
                 (&mut player.pose, (east * stride, north * stride))
             })
             .collect();
+        let pains = std::mem::take(&mut self.pains);
         if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.feel(self.tick, &pains, seen);
             walking.extend(inhabitants.act(&self.world, self.body, self.tick, seen));
         }
         // Neighbors walk one after the other, so that the world around them is still in the cache.
@@ -381,8 +502,18 @@ impl Simulation {
         }
     }
 
+    /// Gets up those who are due, then lets the newcomers in, each at a free place.
     fn appear(&mut self, new: &[Input]) {
-        if new.is_empty() {
+        let due: Vec<Arrival> = self
+            .players
+            .iter()
+            .filter(|(_, player)| {
+                matches!(player.life, Life::Out { since } if self.tick.0 - since.0 >= GETS_UP_AFTER)
+            })
+            .map(|(&id, player)| Arrival::Up(id, player.pose.position))
+            .take(MOST_GETTING_UP)
+            .collect();
+        if new.is_empty() && due.is_empty() {
             return;
         }
         let standing = self
@@ -391,15 +522,28 @@ impl Simulation {
             .map(|player| player.pose.position)
             .chain(self.inhabitants.iter().flat_map(Inhabitants::positions));
         let mut taken = Taken::new(self.body, standing);
+        let arrivals = due.into_iter().chain(new.iter().map(Arrival::New));
         // The others come with their next inputs: a restart must not stall on all the players.
-        for input in new.iter().take(MOST_APPEARING) {
-            // An entity with no place stays out. Its next input asks again.
-            let Some(position) = self.places.free(&self.world, self.body, &mut taken) else {
+        for arrival in arrivals.take(MOST_APPEARING) {
+            // An entity with no place stays out. A later tick asks again.
+            let (world, body) = (&self.world, self.body);
+            let place = match arrival {
+                Arrival::New(_) => self.places.free(world, body, &mut taken),
+                Arrival::Up(_, fell) => self.places.far_from(fell, world, body, &mut taken),
+            };
+            let Some(position) = place else {
                 self.turned_away += 1;
                 continue;
             };
             taken.add(position);
-            self.enter(input, position);
+            match arrival {
+                Arrival::New(input) => self.enter(input, position),
+                Arrival::Up(id, _) => {
+                    if let Some(player) = self.players.get_mut(&id) {
+                        player.get_up(Pose::new(position, player.pose.heading), self.tick);
+                    }
+                }
+            }
         }
     }
 
@@ -410,14 +554,7 @@ impl Simulation {
             return;
         }
         self.left.remove(&input.entity);
-        self.players.insert(
-            input.entity,
-            Player {
-                pose: Pose::new(position, 0.0),
-                wish: input.wish,
-                number: input.number(),
-                heard: self.tick,
-            },
-        );
+        let player = Player::new(input, Pose::new(position, 0.0), self.tick);
+        self.players.insert(input.entity, player);
     }
 }

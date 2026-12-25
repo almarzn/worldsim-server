@@ -23,8 +23,8 @@ use common::walker;
 use grid::{Roads, STREET, TOP_SPEED, WIDTH, flat, length_of};
 use shapes::{fork, ring, street, two_rings};
 use worldsim_core::{
-    Character, EntityId, EntityState, KindId, Ride, Signs, StanceId, Tick, Traffic, Universe, Vec3,
-    Wish,
+    Ability, Character, EntityId, EntityState, KindId, Ride, Shots, Signs, StanceId, Tick, Traffic,
+    Universe, Vec3, Wish,
 };
 use worldsim_navigation::{Lanes, Way};
 use worldsim_urban_rules::Urban;
@@ -287,6 +287,10 @@ impl Universe for OneSlow {
         Roads.player_stance(wished)
     }
 
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
+    }
+
     fn character(&self, seed: u64) -> Box<dyn Character> {
         Roads.character(seed)
     }
@@ -363,6 +367,7 @@ fn stands(simulation: &mut Simulation, at: Vec3, ticks: usize) {
             sequence: u32::try_from(tick.0).expect("few ticks"),
             seen: tick,
             wish: Wish::STAY,
+            shots: Shots::NONE,
         };
         if simulation
             .walkers()
@@ -477,6 +482,7 @@ fn nobody_can_be_entered_with_the_id_of_a_ride() {
                     sequence: 1,
                     seen: Tick(0),
                     wish: Wish::STAY,
+                    shots: Shots::NONE,
                 };
                 simulation.enter(&input, Vec3::default());
                 simulation.step(Tick(0), &[input]);

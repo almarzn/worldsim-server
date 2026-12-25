@@ -25,8 +25,8 @@ use std::{
 };
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Sense, Signs, StanceId, Tick, Universe,
-    Vec3, Wish,
+    Ability, Character, EntityId, EntityState, Go, KindId, Order, Sense, Shots, Signs, StanceId,
+    Tick, Universe, Vec3, Wish,
 };
 use worldsim_navigation::{
     Agent, Ball, Collisions, Contact, Geometry, Hit, Lanes, Mesh, Navmesh, NoPath, Paths,
@@ -172,6 +172,7 @@ impl Scene {
             sequence: tick,
             seen: Tick(tick.into()),
             wish: self.wish(entity, tick),
+            shots: Shots::NONE,
         }
     }
 }
@@ -303,6 +304,7 @@ fn measure(
                     sequence: Sequence(input.sequence),
                     seen: input.seen,
                     wish: input.wish,
+                    shots: Shots::NONE,
                 }
                 .encode()
             })
@@ -380,6 +382,10 @@ impl Universe for Alarm {
 
     fn player_stance(&self, wished: StanceId) -> StanceId {
         wished
+    }
+
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
     }
 
     fn character(&self, _: u64) -> Box<dyn Character> {

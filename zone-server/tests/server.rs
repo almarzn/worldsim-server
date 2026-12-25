@@ -10,8 +10,10 @@ mod common;
 use std::{net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
-use worldsim_core::{EntityId, Tick, Wish};
-use worldsim_network::{ConnectionId, Datagrams, FromZone, Sequence, ToZone, ZoneEntity};
+use worldsim_core::{EntityId, ShotNumber, Shots, Tick, Wish};
+use worldsim_network::{
+    ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
+};
 use worldsim_zone_server::{Figures, Server, Simulation};
 
 #[derive(Default)]
@@ -87,6 +89,7 @@ fn an_input_comes_back_in_the_states_and_noise_does_not() {
         sequence: Sequence(9),
         seen: Tick(100),
         wish: Wish::new(1.0, 0.0).expect("finite"),
+        shots: Shots::NONE,
     };
     server.receive(now, address(1), &input.encode());
     let sent = tick(&mut server, 0);
@@ -95,7 +98,14 @@ fn an_input_comes_back_in_the_states_and_noise_does_not() {
     };
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].state.id, EntityId(7));
-    assert_eq!(states[0].controlled, Some((ConnectionId(3), Sequence(9))));
+    assert_eq!(
+        states[0].controlled,
+        Some(Controlled {
+            connection: ConnectionId(3),
+            sequence: Sequence(9),
+            shot: ShotNumber(0)
+        })
+    );
 }
 
 #[test]
