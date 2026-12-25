@@ -13,7 +13,7 @@ use worldsim_core::ai::{
 use worldsim_core::{EntityId, KindId, StanceId, TICKS_PER_SECOND, Tick, Vec3};
 
 /// The name of each [`KindId`](worldsim_core::KindId), in order.
-pub const KINDS: [&str; 3] = ["unknown", "player", "pedestrian"];
+pub const KINDS: [&str; 4] = ["unknown", "player", "pedestrian", "car"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
@@ -22,6 +22,7 @@ pub const STANCES: [&str; 5] = ["usual", "armed", "fleeing", "hurrying", "confro
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const PEDESTRIAN: KindId = KindId(number(&KINDS, "pedestrian"));
+const CAR: KindId = KindId(number(&KINDS, "car"));
 
 const USUAL: StanceId = StanceId(number(&STANCES, "usual"));
 const ARMED: StanceId = StanceId(number(&STANCES, "armed"));
