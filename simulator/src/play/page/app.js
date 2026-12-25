@@ -633,12 +633,44 @@ function sprite(direction, { radius, color, mark }) {
   return picture;
 }
 
+// Every car is drawn at this size, in meters: a state does not say how long one is.
+const CAR_LONG_M = 4.3;
+const CAR_WIDE_M = 1.8;
+
+// A rounded box to scale, with a lighter windshield towards the front.
+function carSprite(direction) {
+  const key = `car ${zoom} ${ratio} ${direction}`;
+  let picture = sprites.get(key);
+  if (picture) return picture;
+  if (sprites.size > 2000) sprites.clear();
+  const [long, wide] = [CAR_LONG_M * zoom, CAR_WIDE_M * zoom];
+  picture = document.createElement("canvas");
+  const half = Math.ceil((long / 2 + 3) * ratio);
+  picture.width = picture.height = 2 * half;
+  const target = picture.getContext("2d");
+  target.translate(half, half);
+  target.scale(ratio, ratio);
+  target.rotate((-direction / DIRECTIONS) * 2 * Math.PI);
+  target.fillStyle = colors.car;
+  target.beginPath();
+  target.roundRect(-long / 2, -wide / 2, long, wide, wide * 0.3);
+  target.fill();
+  target.fillStyle = colors.windshield;
+  target.beginPath();
+  target.roundRect(long * 0.08, -wide * 0.38, long * 0.18, wide * 0.76, wide * 0.1);
+  target.fill();
+  sprites.set(key, picture);
+  return picture;
+}
+
 function marker(x, y, heading, appearance) {
   const sx = width / 2 + (x - camera.x) * zoom;
   const sy = height / 2 - (y - camera.y) * zoom;
-  if (sx < -50 || sy < -50 || sx > width + 50 || sy > height + 50) return;
+  const out = appearance ? 50 : CAR_LONG_M * zoom;
+  if (sx < -out || sy < -out || sx > width + out || sy > height + out) return;
   const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
-  const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, appearance);
+  const direction = ((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS;
+  const picture = appearance ? sprite(direction, appearance) : carSprite(direction);
   const size = picture.width / ratio;
   context.drawImage(
     picture,
@@ -677,12 +709,13 @@ function frame(now) {
   const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
   if (clock !== null) {
     const at = time + clock - BEHIND_MS;
-    // Players over passers-by: a crowd must not hide them.
-    for (const onTop of [false, true]) {
+    // Cars under people, and players over passers-by: neither must hide them.
+    for (const onTop of ["car", "other", "player"]) {
       for (const samples of others.values()) {
-        if ((names.kinds[samples.kind] === "player") !== onTop) continue;
+        const who = names.kinds[samples.kind];
+        if ((who === "car" || who === "player" ? who : "other") !== onTop) continue;
         const { x, y, heading } = between(samples, at);
-        marker(x, y, heading, look(samples.kind, samples.stance, small));
+        marker(x, y, heading, who === "car" ? null : look(samples.kind, samples.stance, small));
       }
     }
   }
@@ -709,12 +742,12 @@ function write(now) {
   light.classList.toggle("on", connected && state.silent < 1000);
   if (connected) {
     const count = (kind) => state.others.filter((other) => names.kinds[other[7]] === kind).length;
-    const [players, passers] = [count("player"), count("pedestrian")];
-    const strangers = state.others.length - players - passers;
+    const [players, passers, cars] = [count("player"), count("pedestrian"), count("car")];
+    const strangers = state.others.length - players - passers - cars;
     const many = (number, word) => `${number} ${word}${number > 1 ? "s" : ""}`;
     const parts = ["Connecté"];
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
-    parts.push(many(players, "joueur"), many(passers, "passant"));
+    parts.push(many(players, "joueur"), many(passers, "passant"), many(cars, "voiture"));
     if (strangers > 0) parts.push(many(strangers, "autre"));
     parts.push(`${newStates.length} états/s`);
     // A narrow screen breaks the line between two figures, never inside one.
@@ -753,7 +786,7 @@ function fit() {
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "running", "confronting", "ring", "ink"]) {
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "car", "windshield", "running", "confronting", "ring", "ink"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
   sprites.clear();
