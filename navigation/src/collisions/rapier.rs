@@ -49,6 +49,10 @@ impl RapierCollisions {
             + self.first_triangles.capacity() * size_of::<u32>()
     }
 
+    fn is_ground(&self, triangle: u32) -> bool {
+        triangle < self.first_triangles[0]
+    }
+
     fn owner(&self, triangle: u32) -> Option<usize> {
         self.first_triangles
             .partition_point(|&first| first <= triangle)
@@ -70,6 +74,9 @@ impl RapierCollisions {
         // In the order of the geometry. Most balls have nothing around them.
         let mut around: Vec<Around> = Vec::new();
         for (triangle, shape) in triangles {
+            if self.is_ground(triangle) {
+                continue;
+            }
             let nearest = Nearest::on(shape, center);
             let nearest = (nearest.distance < ball.radius).then_some(nearest);
             let crossing = Crossing::above(&shape, center);
