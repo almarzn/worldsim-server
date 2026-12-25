@@ -336,7 +336,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 | What limits it | How to compute it | Today |
 | --- | --- | --- |
 | Balance between servers | A third of the average number of players per server | 208 with 16 servers, 104 with 32 |
-| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight, strangers included |
+| What a player can receive | 1 Mbit/s, divided by about 30 bytes 20 times per second | About 200 entities in sight at every tick, strangers included. About 800 when they [take turns](#gateways) |
 | One handover is one message | 1 MB, the default limit of [NATS](https://docs.nats.io/running-a-nats-service/configuration), divided by the size of a saved entity | Unknown, the size is not set yet |
 | Tick time | The largest fight that a server carries on top of its usual load, with 99% of ticks under 35 ms | Unknown, the load bench measures it |
 
@@ -517,8 +517,10 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - A gateway holds no game state. If one dies, its players reconnect to another, and their state is still in the zones.
 - Near a border, it listens to both zones, so the player sees both sides.
 - It sends each player only what that player can see.
-- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later.
+- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later, or up to 200 ms later in a crowd that takes turns.
 - A zone server sends its states to anyone who asks for them, and takes input from anyone. So its port stays on a private network that only the gateways reach.
+
+**In a crowd, those around a player take turns.** About 200 entities fit in one tick of 1 Mbit/s. When there are more, the gateway sends first those who have waited the longest, and the player's own entity in every tick. It keeps up to 4 ticks' worth of the nearest ones, about 800, so each comes back within 4 ticks. An entity whose datagram was late keeps its place in the queue for 10 ticks. A client draws 100 ms in the past and goes on for up to 300 ms at the last velocity, so nobody stops on screen in between, even when one state is lost. Those farther away are not sent. When each entity was last sent is only a note: a gateway that has lost it starts again with the nearest.
 
 **To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
 
@@ -698,6 +700,8 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 | `bench live` | Running programs, in real time | The same as `netcode`, with real sockets |
 | `bench bus` | A real NATS server, loaded as zones do | Time to arrive, and what is lost |
 
+**A wrong guess fades.** When a new state puts an entity elsewhere than where it was drawn, the client keeps the gap between the two and lets it fade, with a time constant of 100 ms. So jumps become rare, except for someone fast who stops dead while a state is lost. For a moment, an entity is a little away from where it really is: 0.35 m at most around a corner of 8 m at 6 m/s, with a state lost. A gap that is too large for a wrong guess is shown at once: the world has put the entity elsewhere. This is the usual way: [state synchronization](https://gafferongames.com/post/state_synchronization/) keeps the same kind of gap, and [Unity](https://docs.unity3d.com/Packages/com.unity.netcode@6.5/manual/interpolation.html) goes on for a third of a second.
+
 **What a player sees.** A simulated player draws 60 pictures per second by the rule of the page, and each is compared with what the zone had at that instant of the world. It only looks at the other players: the page guesses its own player from the keys, and that rule is not in the harness.
 
 | Measurement | How | Starting limit |
@@ -757,7 +761,7 @@ They live in [rules.md](rules.md).
 - [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
-- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
+- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m. 1 Mbit/s shows about 200 at every tick, or 800 that take turns. Beyond that, some of those nearby are missing: 17% of those within 50 m, with 2,000 players in a circle of 80 m.
 - [ ] **Long paths.** A path over 300 m takes about 0.1 ms, but one over 7 km takes about 25 ms, half a tick, and up to 240 ms. Leading option: follow the road graph from far away, and the navigation mesh for the last few hundred meters.
 - [ ] **How long the bus keeps events.** A module that is down for longer misses some. The time must be far above the longest lifetime of an intention.
 - [ ] **Intentions reach every zone server.** Adding a server does not share that work. The load bench says whether it matters. If it does, the bus can send each intention only to the zones that need it.
