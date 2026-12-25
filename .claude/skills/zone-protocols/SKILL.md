@@ -20,6 +20,7 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
 | `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
 | `proofs/driving/Driving.tla` | A motion from before a correction never undoes it, and the client and the zone end up with the ride at one place | "Driving" |
+| `proofs/crash/Crash.tla` | One contact never pushes a ride twice, no ride is pushed alone, every contact ends | "Crashes" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 
 ## Run

@@ -185,12 +185,12 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
 
-- **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. Nothing collides yet, so it passes slowly someone who has stood there for 8 s.
+- **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. It passes slowly someone who has stood there for 8 s, and does no harm.
 - **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
 
 The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
 
-**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player within 3 m gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk or fire, and can be hit. It gets out beside the ride, once that goes slower than 3 m/s. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long.
+**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player within 3 m gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk or fire, and can be hit. It gets out beside the ride, once that goes slower than 3 m/s. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long. When they touch, both are pushed, see [Crashes](#crashes).
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -630,7 +630,31 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 **Which ride a player wants to be in is a wish**, like a walk. A device that has not said it changes nothing, so a player who changes device stays at the wheel. A client that sees the zone put its player out stops asking.
 
-The model is `proofs/driving`. Rides do not collide yet, and do not change zone.
+The model is `proofs/driving`. Rides do not change zone yet.
+
+### Crashes
+
+Two clients each see the other ride a little late. If each worked out the crash for itself, they would disagree on it. So the zone decides, once and for both rides, and everyone sees its result.
+
+1. After everyone has moved, the zone looks for boxes that overlap by more than 10 cm. It shares out the speed at which the two meet by their weights, which are the ground that they cover, and pushes them apart. A ride does not turn in a crash yet.
+2. A driver gets a new `placed`, as after a correction, so what it sent before the crash moves nothing.
+3. A ride that was hit slides, slower and slower, up to the next wall, or until its driver moves it again.
+4. A ride of the traffic keeps its place on its lane, so that nobody else takes it. It slides, stands for 3 s, goes back there at 2 m/s and drives on.
+
+**The client of a driver shows the crash at once.** It works out the same thing for its own ride, sends the motion that led there, and waits for the answer of the zone for 400 ms at most. While its player drives, it draws the other rides where they should be by now instead of 100 ms ago. Otherwise the player would run into what it does not see yet.
+
+**A driver who runs into someone on foot** harms them once, from 3 m/s on, and takes a whole health from 15 m/s on. All these numbers are starting values.
+
+**When two zones each own one of the rides**, the zone of the ride with the lowest ID decides for both. No code does this yet, but the design is checked. That zone pushes its own ride and sends the push of the other one until it is answered, as it does for a hit.
+
+| Precaution | Without it |
+| --- | --- |
+| No other decision between the two before the answer | The ghost still shows the crash, and it counts again |
+| After the answer, only states of the ghost as new as the answer count | An older state shows a crash that is over |
+| A push says which state of the other ride it was decided from. A ride ignores one from before its last push | A repeated push counts twice, and so does a new one after a server crash |
+| What is waited for goes with the ride when it changes zone, and so does the tick of its last push | The next zone decides, or takes, the same crash again |
+
+The model is `proofs/crash`.
 
 ## Game mapping
 
@@ -801,7 +825,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Eleven designs are already checked:
+Thirteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -812,6 +836,8 @@ Eleven designs are already checked:
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
+| Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
+| Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, when a ride changes zone, or when the server that decides dies | 2 contacts, 1 change of zone, 1 crash of the deciding server |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
 | Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the tasks of its active states have changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
