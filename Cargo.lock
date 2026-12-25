@@ -2558,6 +2558,9 @@ dependencies = [
 [[package]]
 name = "worldsim-medieval-rules"
 version = "0.1.0"
+dependencies = [
+ "worldsim-core",
+]
 
 [[package]]
 name = "worldsim-navigation"
@@ -2617,6 +2620,9 @@ version = "0.1.0"
 [[package]]
 name = "worldsim-urban-rules"
 version = "0.1.0"
+dependencies = [
+ "worldsim-core",
+]
 
 [[package]]
 name = "worldsim-world-messages"

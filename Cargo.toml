@@ -23,6 +23,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Some tests play millions of steps.
+[profile.dev.package.worldsim-core]
+opt-level = 2
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 

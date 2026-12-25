@@ -4,14 +4,19 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about ten minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later and downloads the TLA+ checker once. The slowest model, `state-tree/`, takes more than 15 minutes on four cores. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
-## Protocols, with TLA+
+## Designs, with TLA+
 
 | Model | In plain words | Explored |
 |---|---|---|
 | `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
+| `hit/` | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
+| `state-tree/` | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. The same tree with four conditions, while nothing changes. 11 sets of closed states, one event or condition at a time |
+| `reaction/` | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits, and only once. A condition whose sequence was cut or failed leads again. A brief pause does not start it again, and once it has stopped, the character is not busy with it any more. After an event, a sequence never goes round for ever. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step. The states are side by side |
+| `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, and none is skipped. Its AI goes on like that of a twin who only paused since the save. When the tasks of its active states have changed, both start again from the top, which counts as a new start | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
+| `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | 3 connections and 1 crash with one device, 2 connections with two |
@@ -40,6 +45,73 @@ Each variant removes one precaution:
 | `broken-leave-half-loaded` | A new server loads every member before the group leaves | The store accepts a write from a former owner |
 | `broken-load-once` | A server goes on loading what the store puts in its groups | An entity is never simulated again |
 | `broken-keep-old-copy` | A group that comes back replaces the old copy | Two zones simulate the entity |
+| `broken-start-again` | A new server resumes the active task | What the task did when it started happens twice |
+| `broken-two-ticks` | The AI, and what its tasks did to the character, are saved at the same tick | The AI does again what is already done |
+| `broken-no-result` | The record holds the results not yet acted on | The character stays on a finished task |
+| `broken-no-hold-saved` | The record says which state a transition chose | Scores undo the transition after a move |
+| `broken-no-memory` | The record holds the short memory | The character forgets by crossing a border |
+| `broken-tasks-unchecked` | A server compares the tasks of the active states with its own | It resumes a task that never started |
+| `broken-no-forget` | The old tasks are dropped before the AI starts from the top | An old task never ends |
+| `broken-older-save` | The store refuses a save older than the one it holds | A late copy takes the record back in time |
+| `broken-no-hold`, in both models of the AI | Scores leave a state alone when a transition chose it | The transition is undone at once |
+| `broken-forgets-hold`, in both | The AI notes where each sequence is | The same |
+| `broken-half-held` | Scores also leave alone the groups on the way that were active before | The sequence is cut from further up |
+| `broken-group-ends-first` | The end of a group waits for a sequence that crosses it | A stagger is cut because the task of the group around it finishes |
+| `broken-stuck-group` | After an event, a sequence that leads to a group without a task is over when what is inside is over | The character never leaves that group for a better state |
+| `broken-stuck-around` | Also when what is inside is a sequence of its own | The same |
+| `broken-stays-there` | Once a sequence is over, the AI chooses again in every group it went through | The small bonus keeps the character where the sequence left it |
+| `broken-choice-forgotten` | If another sequence keeps the character there, the AI chooses again after that one | A thief with two reasons to hide never comes out |
+| `broken-result-ignored` | A finished state is replaced even when it has no transition | The character stays on a finished task |
+| `broken-from-the-root` | A finished state is replaced under its parent | The end of a state inside a group undoes the transition to that group |
+| `broken-running-restarted` | The same precaution | A group that still runs starts over |
+| `broken-inner-first` | A better state above comes before the finished one | A group whose child finishes at every tick is never left |
+| `broken-event-ignored`, `broken-result-not-followed` | An event, or the end of a state, leads where its transition says | The character goes elsewhere |
+| `broken-empty-group` | A group with nothing open inside is closed | The character does nothing beside a state that is open |
+| `broken-condition-unprotected` | Scores leave alone the states that the sequence of a condition goes through | The character leaves them, then comes back |
+| `broken-condition-elsewhere` | Once that sequence leaves the state that the condition is written on, it goes on as after an event | The condition keeps the character in a place where it should not count |
+| `broken-condition-too-late` | A condition leads nowhere when the state that it is written on is about to be left | A score and a condition pull the character back and forth at every tick |
+| `broken-reaction-cut` | A condition that held already waits for the end of a sequence | A soldier under threat never staggers for more than a tick |
+| `broken-hidden-condition` | The same, for a condition that another one hid when it started | The same, once the other one stops |
+| `broken-sequence-cut` | The whole sequence, not only its first state | A citizen under threat aims, then never shoots |
+| `broken-pulled-apart` | The same precaution | Two conditions that hold together cut each other for ever |
+| `broken-written-after` | A new condition does not cut what one before it started | The same as `broken-reaction-cut`, for a lesser reason |
+| `broken-out-of-order` | Nor does it pass one before it that waits | The first condition written comes last |
+| `broken-with-event` | A condition that starts on the tick of an event leads one tick later | The character never sees the new threat |
+| `broken-round-and-round` | After an event, a sequence that comes back to one of its states is over | A character on patrol never chooses again |
+| `broken-rising-waits` | A condition that starts to hold does not wait | The character finishes its reaction before it sees a new threat |
+| `broken-condition-stuck`, `broken-condition-holds-on` in `reaction` | The sequence of a condition is over once the condition has stopped | A thief hides for ever |
+| `broken-brief-pause` | A condition stops only after a while | A fact that flickers cuts every reaction |
+| `broken-cut-for-good` | A sequence that something cut starts again | A citizen who is hit on the run strolls under the threat |
+| `broken-closed-for-good` | Also when a state of it closed | The same |
+| `broken-failed-for-good` | A condition still counts after a failure | A guard who misses never attacks again |
+| `broken-failed-condition` | Once its state has been left aside for a while | The guard attacks at every tick |
+| `broken-again-and-again` | A condition has had its turn when its sequence is done | The character calls the police at every tick |
+| `broken-finished-and-hit` | Even if an event leads elsewhere at that moment | The character calls the police twice |
+| `broken-never-again` | A condition counts again once it has stopped holding | The next threat is ignored |
+| `broken-end-ignored` | The end of the state that a condition names leads where it says | The character calls the police and never flees |
+| `broken-score-before-condition` | After that state, the next condition comes before scores | The character goes elsewhere for a tick |
+| `broken-failed-at-once` | A state that failed is left aside | It is tried at every tick, and the next best one never is |
+| `broken-failed-alone` | Unless nothing else is open | The character does nothing |
+| `broken-retry-cut` | A state that is tried again is not aside any more | A lesser state interrupts it |
+| `broken-conditions-not-saved` | The record holds what is known of the conditions | A move makes the character call the police again |
+| `broken-busy-not-saved` | The record holds what the character is busy with | A condition cuts the stagger after a move |
+| `broken-failed-not-saved` | The record holds the states left aside | A move makes it try again at once |
+| `broken-start-again-on-others` | A new server resumes the active task | Another entity receives an action twice |
+| `broken-send-once` | A hit is sent again until the acknowledgment | A lost message loses the shot |
+| `broken-frozen-answers` | A zone does not answer a hit on a frozen target | The hit counts on the copy that is thrown away |
+| `broken-no-list` | A target remembers the shots it took | A repeated message counts twice |
+| `broken-one-list` | The target keeps one list for each zone that shoots at it | The shot of one zone is taken for that of another, and is lost |
+| `broken-list-left-behind` | The list goes with the target in the handover | A shot counts once in each zone |
+| `broken-list-not-saved` | The list is in the record of the target | After a crash, a repeated message counts twice |
+| `broken-two-records` | The list and the health are in the same record | After a crash, the target refuses a hit that its health has lost |
+| `broken-forgets-too-early` | The target refuses a number older than its list | A late copy of a forgotten shot counts again |
+| `broken-same-numbers` | A zone that restarts takes new numbers | A new shot is taken for an old one, and is lost |
+| `broken-owner-unknown` | A zone that no longer has the target says who does | The shooter’s zone sends the hit for ever |
+| `broken-any-answer` | The shooter’s zone only believes the answer to its last question | Two late answers send the hit from one wrong zone to the other for ever |
+| `broken-nobody-answers` | A zone acknowledges a hit on an entity that the store does not have | The shooter’s zone sends the hit for ever |
+| `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
+| `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
+| `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
 | `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
 | `broken-no-packet-number` | The zone ignores a packet that is not newer | A repeated packet is applied twice |
 | `broken-forget-input` | A handover carries the last input | The next zone applies a packet again |
@@ -107,13 +179,38 @@ After a crash, expired does not always mean that nothing happened. The design ac
 
 The gateway model leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
 
+The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
+
+- After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
+- The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
+
+The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.
+
+All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet.
+
+The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. The `reaction` model says what can interrupt a character, with states side by side. None of them covers several events in one tick, nor a group that takes the first open state. In `state-tree`, a group with nothing left to try after a failure counts as closed, and the end of a state can come back to a state of the sequence, or not, as it likes. Tests cover all of this.
+
+Two larger runs of `ai-save` also pass, and are not part of the check: 2 moves and 2 crashes in about three minutes (11.6 million states), and a change of AI with 4 ticks in 40 seconds. Change the `.cfg` files to repeat them.
+
 A pass covers the design within these sizes. It says nothing about the code: the replay bench does that.
 
 To see a failure step by step, or a chart of the states, use `/pstack:statechart`.
 
 ## Code
 
-Nothing here yet. `/pstack:create-formal-verification-skill` sets one up when a crate needs it.
+These tests play the models on the real code:
+
+- `core/tests/ai/choices.rs` plays `state-tree` with the same tree and inputs. It works out what each step must do by itself, and must reach as many situations as the first line of `design.cfg` says. It leaves out the conditions that lead somewhere.
+- `core/tests/ai/reaction.rs` plays the stories of `reaction`: a soldier under fire, a citizen who calls the police, a thief who hides, a guard who misses, a beast that cannot reach its prey.
+- `core/tests/ai/oracle.rs` holds the rules of the architecture, written a second time, and compares every step with them on 5,000 random trees. States there have several conditions, transitions of every kind and weights, up to 8 levels deep. It does not cover the curves of a score.
+- `core/tests/ai/settles.rs` checks that a character settles on 20,000 random trees where no task ends, with conditions on any state.
+- `core/tests/ai/progress.rs` checks on random trees that a character goes back to what a new one does once every condition has stopped, and that conditions that hold for ever all have their turn without any endless loop. 6,000 trees each.
+- `core/tests/ai/traps.rs` checks the two kinds of trees that are refused at start-up. On 6,000 random trees, none that was accepted forgets the best state of a group inside the state that its condition is on. On 3,000, each one that was refused can really forget the state it names. A larger run of the first one, with 150,000 trees, also passes. In a larger run of the second one, with 60,000 trees, 1 of the 13,415 refused was not seen to forget it in 30,000 draws, so it may be refused for nothing.
+- `core/tests/ai/exhaustive.rs` plays `ai-save` in every sequence of 4 ticks, with a save, a move, a crash or nothing before each one. The AI is a flat tree of two states, or a list of tasks.
+- `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI. The second version of a tree has one more condition, before the others.
+- `core/tests/ai/memory.rs` learns a fixed set of traces in every order.
+
+None of the tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.
 
 | Question | Tool | Command |
 |---|---|---|

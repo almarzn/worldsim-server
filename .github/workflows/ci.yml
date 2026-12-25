@@ -26,8 +26,25 @@ jobs:
       - run: sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
       - run: mise run check
 
-  proofs:
+  # Each folder of proofs/ is one model, checked in a job of its own.
+  models:
     runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
     steps:
       - uses: actions/checkout@v6
-      - run: proofs/check.sh
+      - id: list
+        run: echo "list=$(cd proofs && ls -d */ | tr -d / | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  proofs:
+    needs: models
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.models.outputs.list) }}
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: proofs/check.sh "$MODEL"

@@ -1,5 +1,6 @@
 //! The core only knows entities, zones, paths, events and intentions.
 
+pub mod ai;
 mod entity;
 mod space;
 

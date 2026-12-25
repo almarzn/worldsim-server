@@ -23,14 +23,17 @@ if [ ! -f "$jar" ]; then
 fi
 [ "$(sha256 "$jar")" = "$SHA256" ] || { echo "Wrong checksum for $jar. Delete it and run again." >&2; exit 1; }
 
-failed=0
-for cfg in "$here"/${1:-*}/*.cfg; do
+# Runs one configuration, and writes the verdict to a file of its own.
+check() {
+  cfg=$1
   dir=$(dirname "$cfg"); area=$(basename "$dir"); variant=$(basename "$cfg" .cfg)
   run=$work/$area-$variant
   mkdir "$run"
   cp "$dir"/*.tla "$cfg" "$run"
   module=$(basename "$dir"/*.tla .tla)
-  (cd "$run" && java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$run/states" \
+  # TLC unpacks its own modules in the temporary folder, so runs side by side cannot share one.
+  mkdir "$run/tmp"
+  (cd "$run" && java -XX:+UseParallelGC -Djava.io.tmpdir="$run/tmp" -cp "$jar" tlc2.TLC -workers "$workers" -metadir "$run/states" \
     -config "$variant.cfg" "$module.tla") >"$run/log" 2>&1 || true
 
   # A broken variant names the check it must violate on its first line: \* expect: NeverLost
@@ -39,6 +42,11 @@ for cfg in "$here"/${1:-*}/*.cfg; do
   if [ -z "$expected" ]; then
     grep -q 'No error has been found' "$run/log" && verdict=ok || verdict=FAILED
     detail=$(grep -Eo '[0-9,]+ distinct states found' "$run/log" | tail -1 || true)
+    # A test of the code compares its own count with this line.
+    count=$(sed -n '1s/^\\\* situations: //p' "$cfg")
+    if [ -n "$count" ] && [ "$detail" != "$count distinct states found" ]; then
+      verdict=FAILED; detail="$detail, but the first line of $variant.cfg says $count"
+    fi
   else
     grep -Eq "Invariant $expected is violated|Temporal properties were violated" "$run/log" && verdict=ok || verdict=FAILED
     detail="breaks $expected in $(grep -c '^State [0-9]*:' "$run/log" || true) states, as it should"
@@ -50,7 +58,17 @@ for cfg in "$here"/${1:-*}/*.cfg; do
       fi
     fi
   fi
-  printf '%-7s %-14s %-24s %s\n' "$verdict" "$area" "$variant" "$detail"
-  if [ "$verdict" = FAILED ]; then failed=1; sed 's/^/    /' "$run/log" | tail -60; fi
-done
-exit $failed
+  printf '%-7s %-14s %-28s %s\n' "$verdict" "$area" "$variant" "$detail" >"$run/verdict"
+  if [ "$verdict" = FAILED ]; then sed 's/^/    /' "$run/log" | tail -60 >>"$run/verdict"; fi
+}
+export -f check
+export work jar workers
+
+# The broken variants stop early, so they run side by side. The others need every core.
+cores=$(getconf _NPROCESSORS_ONLN)
+list() { find "$here"/${1:-*} -name '*.cfg' | sort; }
+workers=1; list "${1:-}" | grep -v '/design[^/]*$' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
+workers=$cores; list "${1:-}" | grep '/design[^/]*$' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}
+
+cat "$work"/*/verdict
+! grep -q '^FAILED' "$work"/*/verdict
