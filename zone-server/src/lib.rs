@@ -4,10 +4,12 @@
 
 mod crew;
 mod figures;
+mod harm;
 mod inhabitants;
 mod notice;
 mod pace;
 mod places;
+mod player;
 mod random;
 mod server;
 mod simulation;
@@ -16,6 +18,7 @@ mod walk;
 mod world;
 
 pub use figures::{Figures, Report};
+pub use harm::{Blow, Harm};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK};
 pub use pace::Pace;
 pub use server::Server;
