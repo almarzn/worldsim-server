@@ -9,13 +9,20 @@ use worldsim_core::{
 };
 
 use crate::{
-    ARMED, CONFRONTING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone, Threat, USUAL,
-    Urban, World, worst,
+    ARMED, CONFRONTING, FIRING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone, Threat,
+    USUAL, Urban, World, worst,
 };
 
 /// Meters.
 const WEAPON_SEEN_FROM: f32 = 40.0;
+const SHOT_HEARD_FROM: f32 = 60.0;
 const SCREAM_HEARD_FROM: f32 = 15.0;
+
+const PISTOL_RANGE: f32 = 60.0;
+/// Percent of a whole health.
+const PISTOL_HARM: u8 = 34;
+/// Ticks.
+const PISTOL_COOLDOWN: u64 = 5;
 
 /// Meters per second.
 const STROLL_SPEED: f32 = 1.2;
@@ -41,8 +48,13 @@ impl Universe for Urban {
         if wished == ARMED { ARMED } else { USUAL }
     }
 
-    fn ability(&self, _: &EntityState) -> Option<Ability> {
-        None
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        (own.stance == ARMED).then_some(Ability {
+            range: PISTOL_RANGE,
+            harm: PISTOL_HARM,
+            cooldown: PISTOL_COOLDOWN,
+            stance: FIRING,
+        })
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {
@@ -69,8 +81,15 @@ impl Universe for Urban {
 
     fn signs(&self, state: &EntityState) -> Signs {
         let mut signs = Signs::default();
+        // Whoever is down draws no attention.
+        if state.health.percent() == 0 {
+            return signs;
+        }
         if state.stance == ARMED {
             signs.seen = WEAPON_SEEN_FROM;
+        } else if state.stance == FIRING {
+            signs.seen = WEAPON_SEEN_FROM;
+            signs.heard = SHOT_HEARD_FROM;
         } else if state.stance == FLEEING {
             signs.heard = SCREAM_HEARD_FROM;
         }
@@ -113,7 +132,10 @@ impl Character for Townsperson {
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
-        let (memory, certainty) = if other.stance == ARMED && sense == Sense::Sight {
+        let threatens = sense == Sense::Pain
+            || other.stance == FIRING
+            || (other.stance == ARMED && sense == Sense::Sight);
+        let (memory, certainty) = if threatens {
             (&mut self.person.memory, Score::ONE)
         } else if other.stance == FLEEING {
             (&mut self.person.rumors, Score::new(RUMOR_CERTAINTY))

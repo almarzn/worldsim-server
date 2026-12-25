@@ -6,8 +6,8 @@
 )]
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, Health, KindId, Sense, Signs, StanceId, TICKS_PER_SECOND,
-    Tick, Universe, Vec3,
+    Ability, Character, EntityId, EntityState, Go, Health, KindId, Sense, Signs, StanceId,
+    TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_medieval_rules::{KINDS, Medieval, STANCES};
 
@@ -112,6 +112,7 @@ fn only_a_drawn_blade_is_noticed() {
         heard: 0.0,
     };
     assert_eq!(signs("blade_drawn"), seen);
+    assert_eq!(signs("striking"), seen);
     for name in ["usual", "fleeing", "confronting"] {
         assert_eq!(signs(name), Signs::default(), "{name}");
     }
@@ -147,5 +148,39 @@ fn the_same_seed_gives_the_same_orders() {
             let order = a.think(Tick(now), &me);
             assert_eq!(order, b.think(Tick(now), &me), "seed {seed} at {now}");
         }
+    }
+}
+
+#[test]
+fn only_a_drawn_blade_can_strike() {
+    let world = world();
+    for name in STANCES {
+        let ability = world.ability(&body(1, 0.0, stance(name)));
+        let expected = (name == "blade_drawn").then(|| Ability {
+            range: 2.0,
+            harm: 40,
+            cooldown: 12,
+            stance: stance("striking"),
+        });
+        assert_eq!(ability, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_blow_that_is_seen_or_felt_is_fled_like_a_drawn_blade() {
+    let world = world();
+    let me = body(0, 0.0, stance("usual"));
+    let cases = [
+        ("striking", Sense::Sight),
+        ("usual", Sense::Pain),
+        ("striking", Sense::Pain),
+    ];
+    for (name, sense) in cases {
+        let mut character = one(&*world, "villager");
+        character.notice(Tick(0), &me, &body(1, 10.0, stance(name)), sense);
+        let order = character.think(Tick(0), &me);
+        assert_eq!(order.stance, stance("fleeing"), "{name}, {sense:?}");
+        let place = Vec3::new(10.0, 0.0, 0.0);
+        assert_eq!(order.go, Go::AwayFrom(place.into()), "{name}, {sense:?}");
     }
 }
