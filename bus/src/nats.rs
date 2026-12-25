@@ -32,6 +32,12 @@ use crate::{
 
 const STREAM: &str = "world";
 const EVERY_WORLD_SUBJECT: &str = "world.*.*";
+/// A machine that loses power closes no connection. The client gives up on it when the third ping is due and none was
+/// answered, so after 1.5 s.
+const PING_EVERY: Duration = Duration::from_millis(500);
+/// The client can then try the dead machine first. With the pings, that makes 2.5 s at most: a zone server stops after
+/// 3 s without the store.
+const CONNECT_WITHIN: Duration = Duration::from_secs(1);
 /// What waits for the program before the background tasks stop reading.
 const QUEUE: usize = 1024;
 /// The server forgets where a zone server was in the stream this long after it is gone.
@@ -72,6 +78,8 @@ impl Nats {
             .map_err(NatsError::Runtime)?;
         let (client, context) = runtime.block_on(async {
             let client = ConnectOptions::new()
+                .ping_interval(PING_EVERY)
+                .connection_timeout(CONNECT_WITHIN)
                 .connect(servers)
                 .await
                 .map_err(NatsError::Connect)?;

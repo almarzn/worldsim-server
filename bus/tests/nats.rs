@@ -10,9 +10,15 @@
 mod contract;
 
 use std::{
-    fs,
+    fs, io,
+    net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio, id},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::{Duration, SystemTime},
 };
 
@@ -93,6 +99,51 @@ impl Drop for Server {
         self.process.kill().ok();
         self.process.wait().ok();
         fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// Stands for a machine with a server on it, which can lose power: nothing closes the connections, and nothing answers.
+struct Machine {
+    address: String,
+    to_server: Arc<Mutex<Vec<TcpStream>>>,
+    ignore_next: Arc<AtomicBool>,
+}
+
+impl Machine {
+    fn with(server: &Server) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let machine = Self {
+            address: listener.local_addr().unwrap().to_string(),
+            to_server: Arc::default(),
+            ignore_next: Arc::default(),
+        };
+        let (to_server, ignore_next) = (machine.to_server.clone(), machine.ignore_next.clone());
+        let server = server.address.clone();
+        thread::spawn(move || {
+            let mut kept_open = Vec::new();
+            for client in listener.incoming().map(Result::unwrap) {
+                if !ignore_next.swap(false, Ordering::Relaxed) {
+                    let server = TcpStream::connect(&server).unwrap();
+                    for (from, to) in [(&client, &server), (&server, &client)] {
+                        let (mut from, mut to) =
+                            (from.try_clone().unwrap(), to.try_clone().unwrap());
+                        thread::spawn(move || io::copy(&mut from, &mut to));
+                    }
+                    to_server.lock().unwrap().push(server);
+                }
+                kept_open.push(client);
+            }
+        });
+        machine
+    }
+
+    /// The next connection gets no answer either: a client that looks for another machine can try the dead one first.
+    /// The ones after that reach the server, as if it ran on another machine.
+    fn lose_power(&self) {
+        self.ignore_next.store(true, Ordering::Relaxed);
+        for server in self.to_server.lock().unwrap().drain(..) {
+            server.shutdown(Shutdown::Both).unwrap();
+        }
     }
 }
 
@@ -215,6 +266,40 @@ fn a_module_that_comes_back_reads_each_message_once() {
         false
     });
     assert_eq!(read, 150);
+}
+
+/// A zone server stops after 3 s without the store. Losing power must not cut it off for longer, give or take a second
+/// for a busy machine.
+#[test]
+fn a_machine_that_loses_power_cuts_nobody_off_for_long() {
+    let server = Server::start();
+    let machine = Machine::with(&server);
+    let nats = Nats::connect(&[&machine.address], OPTIONS).unwrap();
+    let mut bench = NatsBench { nats, server };
+    let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
+    let mut reader = bench.world(Reader::Resume(name("reader")), &[Filter::outcomes()]);
+    let mut wait_for = |bench: &mut NatsBench, wanted: WorldMessage| {
+        wait_until(bench, "the outcome", || {
+            while let Some(news) = reader.receive() {
+                if let WorldNews::Message { delivery, message } = news {
+                    reader.acknowledge(delivery);
+                    if message == wanted {
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+    };
+    writer.publish(&outcome(1)).unwrap();
+    wait_for(&mut bench, outcome(1));
+
+    machine.lose_power();
+    let lost_at = bench.now();
+    writer.publish(&outcome(2)).unwrap();
+    wait_for(&mut bench, outcome(2));
+    let cut_off = bench.now().0 - lost_at.0;
+    assert!(cut_off < 4000, "{cut_off} ms");
 }
 
 #[test]
