@@ -74,7 +74,8 @@ Each part of the core is behind an interface and can be replaced alone.
 | --- | --- | --- |
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
-| Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
+| Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
+| Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
 | AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -95,7 +96,7 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 
 A universe contains three things:
 
-- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees.
+- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees. A universe may drive its rides itself, or leave it to the zone server.
 - **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis. Each one has a small program of its own that connects it to the bus, so a module that crashes stops alone.
 - **A game mapping**, which says how long actions take and how they look.
 
@@ -129,6 +130,7 @@ pub trait Universe {
     fn player(&self) -> KindId;
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride and how it moves, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
     // Later, with fights and carjacking.
     fn abilities(&self, entity: &Entity) -> &[Ability];
@@ -140,6 +142,12 @@ pub trait Character {
     fn kind(&self) -> KindId;
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
+}
+
+/// What drives the rides of one zone. The zone server gives them their IDs.
+pub trait Traffic {
+    fn states(&self) -> &[RideState];                       // always the same rides, in the same order
+    fn step(&mut self, on_foot: &[Vec3]);                   // one tick
 }
 
 pub struct Ability {
@@ -174,7 +182,12 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
-**Rides go by themselves, and also stay in one zone for now.** The zone server makes as many as `--traffic` says and drives them along lanes: each follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. Nothing collides yet, so it passes slowly someone who has stood there for 8 s. Their IDs come after those of the characters.
+**Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
+
+- **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. Nothing collides yet, so it passes slowly someone who has stood there for 8 s.
+- **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
+
+The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 

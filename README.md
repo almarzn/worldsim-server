@@ -60,7 +60,7 @@ It starts a zone server, a gateway, 40 bots, 150 passers-by, 40 cars and a web p
 
 ## The real map
 
-Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes that `navigation` reads:
+Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes and the lanes that `navigation` reads:
 
 ```bash
 cargo run --release --bin map -- import Montpellier.osm.pbf montpellier.map
