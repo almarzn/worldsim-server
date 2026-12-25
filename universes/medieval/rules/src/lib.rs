@@ -12,7 +12,7 @@ use worldsim_core::ai::{
 use worldsim_core::{KindId, StanceId, TICKS_PER_SECOND};
 
 /// The name of each [`KindId`], in order.
-pub const KINDS: [&str; 4] = ["unknown", "player", "villager", "guard"];
+pub const KINDS: [&str; 5] = ["unknown", "player", "villager", "guard", "cart"];
 
 /// The name of each [`StanceId`], in order.
 pub const STANCES: [&str; 4] = ["usual", "blade_drawn", "fleeing", "confronting"];
@@ -20,6 +20,7 @@ pub const STANCES: [&str; 4] = ["usual", "blade_drawn", "fleeing", "confronting"
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const VILLAGER: KindId = KindId(number(&KINDS, "villager"));
 const GUARD: KindId = KindId(number(&KINDS, "guard"));
+const CART: KindId = KindId(number(&KINDS, "cart"));
 
 const USUAL: StanceId = StanceId(number(&STANCES, "usual"));
 const BLADE_DRAWN: StanceId = StanceId(number(&STANCES, "blade_drawn"));

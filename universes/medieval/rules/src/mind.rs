@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
-    Universe, Vec3,
+    Character, EntityId, EntityState, Go, KindId, Order, Places, Ride, Sense, Signs, StanceId,
+    Tick, Universe, Vec3,
 };
 
 use crate::{
-    BLADE_DRAWN, CONFRONTING, FLEEING, GUARD, Knows, Medieval, PLAYER, USUAL, VILLAGER, Villager,
-    World,
+    BLADE_DRAWN, CART, CONFRONTING, FLEEING, GUARD, Knows, Medieval, PLAYER, USUAL, VILLAGER,
+    Villager, World,
 };
 
 /// Meters.
@@ -90,6 +90,19 @@ impl Universe for Medieval {
             },
             blades: Memory::new(self.world.memory),
             run: Run::default(),
+        })
+    }
+
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        let mut dice = Dice(seed);
+        // Carts are all built alike. Some horses are quicker.
+        Some(Ride {
+            kind: CART,
+            length: 3.5,
+            width: 1.6,
+            top_speed: 2.0 + dice.roll(),
+            gains: 0.6,
+            brakes: 1.2,
         })
     }
 
