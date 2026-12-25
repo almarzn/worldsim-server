@@ -147,7 +147,7 @@ pub trait Character {
 /// What drives the rides of one zone. The zone server gives them their IDs.
 pub trait Traffic {
     fn states(&self) -> &[RideState];                       // always the same rides, in the same order
-    fn step(&mut self, on_foot: &[Vec3]);                   // one tick
+    fn step(&mut self, in_the_way: &[Obstacle]);            // one tick. Someone on foot can step aside, a ride cannot
 }
 
 pub struct Ability {
@@ -189,6 +189,8 @@ The universe is compiled into the zone server, so these are plain function calls
 - **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
 
 The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
+
+**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player within 3 m gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk or fire, and can be hit. It gets out beside the ride, once that goes slower than 3 m/s. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -608,6 +610,25 @@ Until then too, a new zone server does not know the last connection. After a cra
 | The client only shows a state with a later tick | The screen goes back in time |
 
 After a crash, the new server must start at a later tick than the last one of the dead server. The model in `proofs/gateway` breaks as soon as one precaution is removed.
+
+### Driving
+
+A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driving is optimistic: the client of the driver moves the ride at once, and the zone checks each motion afterwards. It takes the motion, or keeps the ride where it was and says so. This is for rides that a player drives, and nothing else: the zone still decides who is aboard, who is hit, and everything about a walker.
+
+**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls and ground. `Speeds` leaves out the walls and the ground, for what flies.
+
+**Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. These are starting values.
+
+**`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
+
+| Precaution | Without it |
+| --- | --- |
+| The zone ignores a motion that starts from another decision | A late motion undoes the correction |
+| `placed` is a tick, not a count | After a crash, the new server gives an old number again, and takes a motion from before |
+| The client starts again only from a state of the ride as new as `placed` | It starts from the place that the zone has just refused |
+| The client only takes a later state | It ends up elsewhere than the zone |
+
+The model is `proofs/driving`. Rides do not collide yet, and do not change zone.
 
 ## Game mapping
 

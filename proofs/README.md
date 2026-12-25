@@ -20,6 +20,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
+| `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
@@ -134,6 +135,10 @@ Each variant removes one precaution:
 | `broken-raise-for-late` | It only does so for an input sent after the player saw the other in control | A late packet puts the player out |
 | `broken-note-at-input` | A gateway notes who has the entity as soon as the zone says so, not at the next input | The earlier device takes the entity back |
 | `broken-keep-number` | A zone forgets the number of an entity that left | The player who comes back is ignored |
+| `broken-no-placed` | The zone ignores a motion that starts from another decision | A late motion undoes a correction |
+| `broken-count-decisions` | A decision is named by its tick | After a crash, a motion from before counts |
+| `broken-start-at-once` | The client waits for a state of the ride as new as the decision | It drives on from the place that was refused |
+| `broken-hear-the-past` | The client only takes a later state | The client and the zone have the ride at two places |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
 | `broken-second-counts` | Only the first outcome counts | The module acts twice |
 | `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |

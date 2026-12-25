@@ -19,6 +19,7 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
 | `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
+| `proofs/driving/Driving.tla` | A motion from before a correction never undoes it, and the client and the zone end up with the ride at one place | "Driving" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 
 ## Run
@@ -61,6 +62,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `gateway`, the client: `See`, `Reconnect` and `SendAgain` | `network/src/client.rs` | `9024727` |
 | `gateway`, the zone side, without crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs` | `9024727` |
 | `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `9024727` |
+| `driving` | `Rides::drive` in `zone-server/src/rides.rs`, `View::driving`, `Client::show` and `Client::speak` in `network/src/client.rs`, `obey` in `simulator/src/play/page/app.js` | `8552b53` |
 | `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
