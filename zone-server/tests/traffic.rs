@@ -11,13 +11,21 @@ mod grid;
 #[path = "common/shapes.rs"]
 mod shapes;
 
-use std::{collections::BTreeMap, f32::consts::TAU, num::NonZeroUsize};
+use std::{
+    collections::BTreeMap,
+    f32::consts::TAU,
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use common::walker;
 use grid::{Roads, STREET, TOP_SPEED, WIDTH, flat, length_of};
 use shapes::{fork, ring, street, two_rings};
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{
+    Character, EntityId, EntityState, KindId, Ride, Signs, StanceId, Tick, Universe, Vec3, Wish,
+};
 use worldsim_navigation::Lanes;
+use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{FIRST_CHARACTER, FIRST_RIDE, Input, Simulation, load_world};
 
 const SECOND: usize = 20;
@@ -224,27 +232,71 @@ fn whoever_goes_straight_waits_for_the_one_that_has_not_left_the_fork_yet() {
     assert!(straight > 5, "{straight}");
 }
 
+/// Like [`Roads`], but the first ride that it gives is slow.
+#[derive(Default)]
+struct OneSlow(AtomicUsize);
+
+impl Universe for OneSlow {
+    fn player(&self) -> KindId {
+        Roads.player()
+    }
+
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        Roads.player_stance(wished)
+    }
+
+    fn character(&self, seed: u64) -> Box<dyn Character> {
+        Roads.character(seed)
+    }
+
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        let mut ride = grid::ride(seed);
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            ride.top_speed = 3.0;
+        }
+        Some(ride)
+    }
+
+    fn signs(&self, state: &EntityState) -> Signs {
+        Roads.signs(state)
+    }
+}
+
 #[test]
 fn a_slow_one_ahead_is_followed() {
-    // One fast ride behind one that the lane ahead of it keeps slow is not needed: the speeds of a ring differ
-    // by lane, and all queue behind whoever is on the slow one.
-    let mut shapes: Vec<_> = ring(flat(0.0, 0.0), 80.0, 4, 20.0)
-        .iter()
-        .map(|lane| lane.shape().clone())
-        .collect();
-    shapes[2].speed = 3.0;
-    let mut simulation = simulation(Lanes::new(shapes).expect("a ring"), 8);
-    let gone = watch(&mut simulation, 200 * SECOND, 20.0);
-    // As far as each other, within one lap: nobody passes.
-    let (least, most) = gone
-        .iter()
-        .fold((f32::INFINITY, 0.0_f32), |(least, most), &far| {
-            (least.min(far), most.max(far))
-        });
-    assert!(most - least < 503.0, "{gone:?}");
-    // Nobody does a lap faster than the slow lane allows: 126 m at 3 m/s and 377 m at 20 m/s take 61 s.
-    assert!(most < 200.0 / 60.0 * 503.0, "{gone:?}");
-    assert!(least > 503.0, "{gone:?}");
+    let world = load_world("test", walker()).expect("the test world");
+    let mut simulation = Simulation::new(world, walker(), Tick(0))
+        .inhabited(Box::new(OneSlow::default()), 0)
+        .with_traffic(ring(flat(0.0, 0.0), 60.0, 4, STREET), 6);
+    let gone = watch(&mut simulation, 200 * SECOND, STREET);
+    // 200 s at 3 m/s: nobody gets farther than the slow one by more than the ring is long, as nobody passes.
+    assert!(
+        gone.iter().all(|&far| (500.0..977.0).contains(&far)),
+        "{gone:?}"
+    );
+    assert!(gone[0] <= 600.0, "{gone:?}");
+}
+
+#[test]
+fn rides_come_after_the_characters_and_show_no_signs() {
+    let world = load_world("test", walker()).expect("the test world");
+    let town = Urban::new().expect("a town");
+    let mut simulation = Simulation::new(world, walker(), Tick(0))
+        .inhabited(Box::new(town), 5)
+        .with_traffic(grid::grid(4, &[40.0]), 5);
+    simulation.step(Tick(0), &[]);
+    assert_eq!((simulation.characters(), simulation.rides()), (5, 5));
+    assert_eq!(simulation.walkers().len(), 10);
+    let states: Vec<EntityState> = simulation.walkers().map(|walker| walker.state).collect();
+    assert!(states.is_sorted_by_key(|state| state.id), "{states:?}");
+    let town = Urban::new().expect("a town");
+    let ridden = rides(&simulation);
+    assert_eq!(ridden.len(), 5);
+    assert!(
+        ridden
+            .iter()
+            .all(|state| town.signs(state) == Signs::default())
+    );
 }
 
 /// A player that stands at `at`. It says so at every tick, or it would leave.

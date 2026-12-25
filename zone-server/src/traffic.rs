@@ -3,7 +3,8 @@
 //!
 //! Why the junctions cannot lock up: a ride enters a turn only with a grant for its whole way to a stretch with room for
 //! it, with nobody waiting on the way, so whoever holds a turn can always drive on, and whoever waits holds none.
-//! Waiting can therefore only go in a circle when a whole ring of lanes is full.
+//! Waiting can therefore only go in a circle when a whole ring of lanes is full, and one that has found no room for
+//! 10 s picks another way, which takes most rings apart.
 //!
 //! Lanes that join must join through the turns of a junction: nothing else keeps two rides apart there.
 
