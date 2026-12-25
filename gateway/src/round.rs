@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use worldsim_core::{EntityId, EntityState, Tick};
 use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
 
-use crate::nearby::{Found, Nearby, Point};
+use crate::{
+    BURST,
+    nearby::{Found, Nearby, Point},
+    turns::{Desk, Turns},
+};
 
 /// A player sees entities up to this far, in meters.
 pub const SIGHT: f32 = 300.0;
@@ -94,12 +98,14 @@ impl Heards {
             .retain(|_, heard| heard.tick.0 + FORGOTTEN >= newest.0);
         let mut shares = Vec::with_capacity(self.fresh.len());
         let mut points = Vec::with_capacity(self.fresh.len());
+        let mut ids = Vec::with_capacity(self.fresh.len());
         // In the order of the IDs, so that the slots are too.
         for id in std::mem::take(&mut self.fresh) {
             let Some(heard) = self.entities.get_mut(&id) else {
                 continue;
             };
             heard.fresh = false;
+            ids.push(id);
             points.push(point(&heard.entity.state, shares.len()));
             shares.push(Share::new(&heard.entity.state, heard.tick));
         }
@@ -109,6 +115,7 @@ impl Heards {
             // At least 1, so that it can divide.
             typical_size: (total / shares.len().max(1)).max(1),
             nearby: Nearby::build(points),
+            ids,
             shares,
         }
     }
@@ -139,7 +146,6 @@ fn point(state: &EntityState, slot: usize) -> Point {
 
 /// What a round sends of one entity.
 struct Share {
-    id: EntityId,
     tick: Tick,
     encoded: EncodedEntity,
 }
@@ -147,7 +153,6 @@ struct Share {
 impl Share {
     fn new(state: &EntityState, tick: Tick) -> Self {
         Self {
-            id: state.id,
             tick,
             encoded: EncodedEntity::new(state),
         }
@@ -156,9 +161,72 @@ impl Share {
 
 pub(crate) struct Round {
     newest: Tick,
+    /// Of the shares, in order.
+    ids: Vec<EntityId>,
     shares: Vec<Share>,
     nearby: Nearby,
     typical_size: usize,
+}
+
+/// For the work of [`Round::datagrams`]. It can be used again.
+#[derive(Default)]
+pub(crate) struct Space {
+    found: Vec<Found>,
+    desk: Desk,
+}
+
+/// What one player gets in one round.
+struct Parcel<'a> {
+    budget: usize,
+    /// Of each datagram.
+    header: usize,
+    spent: usize,
+    /// About how many entities the budget has room for.
+    fits: usize,
+    /// For each tick, the bytes in its last datagram and its entities. Almost always there is only one tick.
+    groups: Vec<(Tick, usize, Vec<&'a EncodedEntity>)>,
+}
+
+impl<'a> Parcel<'a> {
+    fn new(budget: usize, header: usize, fits: usize) -> Self {
+        Self {
+            budget,
+            header,
+            spent: 0,
+            fits,
+            groups: Vec::new(),
+        }
+    }
+
+    /// `false` if there is no room left for it.
+    fn add(&mut self, share: &'a Share) -> bool {
+        let size = share.encoded.size();
+        let group = self
+            .groups
+            .iter()
+            .position(|(tick, ..)| *tick == share.tick);
+        let used = group.map_or(MAX_DATAGRAM, |group| self.groups[group].1);
+        let opens = used + size > MAX_DATAGRAM;
+        let (used, cost) = if opens {
+            (AROUND_ENTITIES + size, self.header + AROUND_ENTITIES + size)
+        } else {
+            (used + size, size)
+        };
+        if self.spent + cost > self.budget {
+            return false;
+        }
+        self.spent += cost;
+        if let Some(group) = group {
+            self.groups[group].1 = used;
+            self.groups[group].2.push(&share.encoded);
+        } else {
+            // Room for all at once: growing step by step makes the threads of a round wait for each other's memory.
+            let mut entities = Vec::with_capacity(self.fits + 1);
+            entities.push(&share.encoded);
+            self.groups.push((share.tick, used, entities));
+        }
+        true
+    }
 }
 
 /// The bytes of a datagram that are not entities, at most.
@@ -166,7 +234,7 @@ const AROUND_ENTITIES: usize = 24;
 
 impl Round {
     /// Hands to `send` the datagrams for the player of `entity`: its own entity first, then the nearest ones, as long
-    /// as they and their headers of `header` bytes fit in `budget` bytes.
+    /// as they and their headers of `header` bytes fit in `budget` bytes. When not all fit, those around take turns.
     #[expect(clippy::too_many_arguments, reason = "all of one player")]
     pub(crate) fn datagrams(
         &self,
@@ -175,7 +243,8 @@ impl Round {
         connection: ConnectionId,
         budget: usize,
         header: usize,
-        space: &mut Vec<Found>,
+        turns: &mut Turns,
+        space: &mut Space,
         mut send: impl FnMut(&[u8]),
     ) {
         // A player with no entity still has to learn the tick: the zone ignores input from before it last loaded.
@@ -189,47 +258,26 @@ impl Round {
             .filter(|&(of, _)| of == connection)
             .map(|(_, sequence)| sequence);
         let position = own.entity.state.position;
-        // One more than fits, and one for the player's own entity.
-        let most = budget / self.typical_size + 2;
-        let found = self
-            .nearby
-            .nearest([position.x, position.y], SIGHT, most, space);
-
+        let usual = usize::try_from(BURST).unwrap_or(budget);
+        let room = turns.room(budget, usual, self.typical_size);
+        let near =
+            self.nearby
+                .nearest([position.x, position.y], SIGHT, room.most, &mut space.found);
         let own = Share::new(&own.entity.state, own.tick);
-        let others = found
-            .iter()
-            .map(|one| &self.shares[one.slot()])
-            .filter(|share| share.id != entity);
-        // For each tick, the bytes in its last datagram and its entities, the player's own first. Almost always there is
-        // only one tick.
-        let mut groups: Vec<(Tick, usize, Vec<&EncodedEntity>)> = Vec::new();
-        let mut spent = 0;
-        for share in std::iter::once(&own).chain(others) {
-            let size = share.encoded.size();
-            let group = groups.iter().position(|(tick, ..)| *tick == share.tick);
-            let used = group.map_or(MAX_DATAGRAM, |group| groups[group].1);
-            let opens = used + size > MAX_DATAGRAM;
-            let (used, cost) = if opens {
-                (AROUND_ENTITIES + size, header + AROUND_ENTITIES + size)
-            } else {
-                (used + size, size)
-            };
-            if spent + cost > budget {
-                break;
-            }
-            spent += cost;
-            if let Some(group) = group {
-                groups[group].1 = used;
-                groups[group].2.push(&share.encoded);
-            } else {
-                let mut entities = Vec::with_capacity(found.len() + 1);
-                entities.push(&share.encoded);
-                groups.push((share.tick, used, entities));
-            }
-        }
+        let mut parcel = Parcel::new(budget, header, room.fits);
+        parcel.add(&own);
+        turns.take(
+            self.newest,
+            near,
+            &self.ids,
+            room,
+            &mut space.desk,
+            // Its own entity counts as sent: it is.
+            |slot| self.ids[slot] == entity || parcel.add(&self.shares[slot]),
+        );
 
         // The player's own entity is in the first group.
-        for (n, (tick, _, entities)) in groups.into_iter().enumerate() {
+        for (n, (tick, _, entities)) in parcel.groups.into_iter().enumerate() {
             encode_state(tick, applied.filter(|_| n == 0), entities, &mut send);
         }
     }
