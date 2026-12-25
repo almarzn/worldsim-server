@@ -225,6 +225,27 @@ fn a_player_that_is_out_does_not_move_and_gets_up_elsewhere_after_five_seconds()
 }
 
 #[test]
+fn whoever_gets_up_is_far_from_where_it_fell() {
+    let mut game = Game::new(100.0, &[], 0);
+    let ids = 1..=20;
+    for (id, x) in ids.clone().zip((0_u8..).map(f32::from)) {
+        game.enter(id, "usual", at(2.0 * x, 0.0));
+    }
+    game.wait(1);
+    let fell: Vec<Vec3> = ids.clone().map(|id| game.state(id).position).collect();
+    for id in ids.clone() {
+        game.strike(NOBODY, EntityId(id), 100);
+    }
+    // A few get up in each tick.
+    game.wait(110);
+    for (id, fell) in ids.zip(fell) {
+        let up = game.state(id);
+        assert_eq!(up.health, Health::FULL, "{id}");
+        assert!(flat(up.position, fell) >= 50.0, "{id}: {:?}", up.position);
+    }
+}
+
+#[test]
 fn whoever_gets_up_finds_a_place_before_the_newcomers_and_waits_without_one() {
     // Room for a few bodies only.
     let mut game = Game::new(1.5, &[], 0);
@@ -422,9 +443,10 @@ fn a_target_that_ran_is_hit_where_it_was_seen() {
         game.tick(&[(2, run)]);
     }
     let then = game.shot(1, game.state(2).position);
-    for _ in 0..8 {
+    for _ in 0..4 {
         game.tick(&[(2, run)]);
     }
+    assert!(flat(game.state(2).position, then.at) > 0.5, "it is gone");
     game.fire(1, &[then]);
     assert_eq!(game.simulation.harms().len(), 1);
     for _ in 0..5 {
@@ -437,6 +459,19 @@ fn a_target_that_ran_is_hit_where_it_was_seen() {
         ..then
     };
     game.fire(1, &[now]);
+    assert_eq!(game.simulation.harms(), []);
+    assert_eq!(game.state(1).stance, stance("firing"), "it did fire");
+}
+
+#[test]
+fn a_target_seen_longer_ago_than_250_ms_is_hit_only_where_it_was_250_ms_ago() {
+    let mut game = range(&[], &[(2, at(10.0, 0.0))]);
+    let run = walking("usual", 0.0, 1.0);
+    let then = game.shot(1, game.state(2).position);
+    for _ in 0..12 {
+        game.tick(&[(2, run)]);
+    }
+    game.fire(1, &[then]);
     assert_eq!(game.simulation.harms(), []);
     assert_eq!(game.state(1).stance, stance("firing"), "it did fire");
 }

@@ -26,6 +26,9 @@ const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 /// A player that is out gets up after this long: 5 s.
 const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 
+/// The most players that get up in one tick: to find each a place takes time.
+const MOST_GETTING_UP: usize = 8;
+
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
 
@@ -115,8 +118,8 @@ impl<I: Iterator> ExactSizeIterator for Counted<I> {}
 /// One that appears in this tick.
 enum Arrival<'a> {
     New(&'a Input),
-    /// A player that was out.
-    Up(EntityId),
+    /// A player that was out, and where it lies.
+    Up(EntityId, Vec3),
 }
 
 /// The square of 16 m around a position, by row.
@@ -444,13 +447,14 @@ impl Simulation {
 
     /// Gets up those who are due, then lets the newcomers in, each at a free place.
     fn appear(&mut self, new: &[Input]) {
-        let due: Vec<EntityId> = self
+        let due: Vec<Arrival> = self
             .players
             .iter()
             .filter(|(_, player)| {
                 matches!(player.life, Life::Out { since } if self.tick.0 - since.0 >= GETS_UP_AFTER)
             })
-            .map(|(&id, _)| id)
+            .map(|(&id, player)| Arrival::Up(id, player.pose.position))
+            .take(MOST_GETTING_UP)
             .collect();
         if new.is_empty() && due.is_empty() {
             return;
@@ -461,21 +465,23 @@ impl Simulation {
             .map(|player| player.pose.position)
             .chain(self.inhabitants.iter().flat_map(Inhabitants::positions));
         let mut taken = Taken::new(self.body, standing);
-        let arrivals = due
-            .into_iter()
-            .map(Arrival::Up)
-            .chain(new.iter().map(Arrival::New));
+        let arrivals = due.into_iter().chain(new.iter().map(Arrival::New));
         // The others come with their next inputs: a restart must not stall on all the players.
         for arrival in arrivals.take(MOST_APPEARING) {
             // An entity with no place stays out. A later tick asks again.
-            let Some(position) = self.places.free(&self.world, self.body, &mut taken) else {
+            let (world, body) = (&self.world, self.body);
+            let place = match arrival {
+                Arrival::New(_) => self.places.free(world, body, &mut taken),
+                Arrival::Up(_, fell) => self.places.far_from(fell, world, body, &mut taken),
+            };
+            let Some(position) = place else {
                 self.turned_away += 1;
                 continue;
             };
             taken.add(position);
             match arrival {
                 Arrival::New(input) => self.enter(input, position),
-                Arrival::Up(id) => {
+                Arrival::Up(id, _) => {
                     if let Some(player) = self.players.get_mut(&id) {
                         player.get_up(Pose::new(position, player.pose.heading));
                     }

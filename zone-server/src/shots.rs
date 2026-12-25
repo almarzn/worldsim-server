@@ -9,8 +9,9 @@ use crate::{
     notice::{CELL, along},
 };
 
-/// The ticks whose positions are kept.
-const KEPT: usize = 11;
+/// The ticks whose positions are kept: a shot finds the bodies where its shooter saw them, up to 250 ms before the last
+/// tick. Any longer, and people are hit well after they took cover. A player whose picture is later has to aim ahead.
+const KEPT: usize = 6;
 /// Cells this much farther than a radius are read too, so that no rounding leaves a body out.
 const SPARE: f32 = 0.1;
 
@@ -59,8 +60,9 @@ impl Ray {
         }
     }
 
-    /// How far along the line it first is in an upright cylinder that stands on `feet`, of the size of `body`. 0 if it
-    /// starts inside.
+    /// How far along the line it first is in an upright cylinder that stands on `feet`, of the size of `body`. If it
+    /// starts inside, 0 on the way to the middle and `None` on the way out: bodies can stand in each other, and nobody
+    /// hits the one behind.
     pub(crate) fn enters(&self, feet: Vec3, body: Body) -> Option<f64> {
         let (radius, height) = (f64::from(body.radius()), f64::from(body.height()));
         let x = f64::from(self.from.x) - f64::from(feet.x);
@@ -71,11 +73,14 @@ impl Ray {
             f64::from(self.way.y),
             f64::from(self.way.z),
         );
+        let toward = x * east + y * north;
+        let outside = x * x + y * y - radius * radius;
+        if outside < 0.0 && toward > 0.0 && (0.0..=height).contains(&z) {
+            return None;
+        }
         let (mut enter, mut leave) = (0.0, f64::from(self.length));
         // Between the two distances where it is as far from the axis as the radius.
         let square = east * east + north * north;
-        let toward = x * east + y * north;
-        let outside = x * x + y * y - radius * radius;
         if square > 0.0 {
             let room = toward * toward - square * outside;
             if room < 0.0 {
@@ -214,6 +219,9 @@ mod tests {
         near(enters(Vec3::new(-5.0, 0.0, 1.0), ahead, 60.0), 4.6);
         near(enters(Vec3::new(0.0, 0.0, 5.0), Vec3::default(), 60.0), 3.2);
         near(enters(ahead, Vec3::new(9.0, 0.0, 1.0), 60.0), 0.0);
+        let beside = Vec3::new(0.3, 0.0, 1.0);
+        near(enters(beside, Vec3::new(-9.0, 0.0, 1.0), 60.0), 0.0);
+        assert_eq!(enters(beside, Vec3::new(9.0, 0.0, 1.0), 60.0), None);
         // Too short, too high, to the side, and away from it.
         assert_eq!(enters(Vec3::new(-5.0, 0.0, 1.0), ahead, 4.5), None);
         for (from, through) in [
@@ -296,6 +304,6 @@ mod tests {
         let tick = |seen| past.at(Tick(seen)).expect("a record").tick;
         assert_eq!(tick(100), Tick(38));
         assert_eq!(tick(31), Tick(30));
-        assert_eq!(tick(3), Tick(18));
+        assert_eq!(tick(3), Tick(28));
     }
 }
