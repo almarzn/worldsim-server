@@ -14,8 +14,9 @@ const ROOM: f32 = 6.0;
 const SIDE: f32 = 2.5;
 /// No bend asks to go slower than this, in meters per second.
 const SLOWEST: f32 = 2.0;
-/// The cosine of 150 degrees: a turn that bends more than this turns back.
-const BACK: f32 = -0.866;
+/// The cosine of 135 degrees: a turn that bends more than this turns back. Lower than the 180 of a true turn round,
+/// since two ways that part from a junction bend away from each other.
+const BACK: f32 = -0.707;
 /// Points of a way closer than this are taken as one, in meters.
 const CLOSE: f32 = 0.25;
 
@@ -54,11 +55,12 @@ impl Lanes {
             check(given, way)?;
             let line = cleaned(&given.line);
             let length: f32 = line.windows(2).map(|ends| apart(ends[0], ends[1])).sum();
-            if length < CLOSE / 8.0 {
-                continue;
-            }
             let room = ROOM.min(length / 3.0);
             let middle = between(&line, room, length - room);
+            // All of it is in one place.
+            if middle.len() < 2 {
+                continue;
+            }
             let Way {
                 ends: [first, last],
                 speed,

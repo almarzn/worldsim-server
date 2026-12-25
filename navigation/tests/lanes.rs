@@ -157,6 +157,27 @@ fn a_dead_end_turns_round_only_where_there_is_no_other_way() {
     assert_all_reach_all(&lanes);
 }
 
+#[test]
+fn nobody_turns_back_where_one_ways_part() {
+    // A way to the north parts into one that goes south west and one that comes from the south east.
+    let lanes = along(&[
+        way([0, 1], &[(0.0, 0.0), (0.0, 100.0)], true),
+        way([0, 2], &[(0.0, 0.0), (-36.0, -100.0)], false),
+        way(
+            [2, 0],
+            &[(-36.0, -100.0), (36.0, -100.0), (0.0, 0.0)],
+            false,
+        ),
+    ]);
+    let arriving = lanes
+        .iter()
+        .find(|lane| {
+            !lane.is_turn() && end(lane).x > 0.0 && end(lane).y < -5.0 && end(lane).y > -8.0
+        })
+        .expect("a lane from the south east");
+    assert_eq!(arriving.shape().next.len(), 1, "{arriving:?}");
+}
+
 /// A square that goes one way round, anticlockwise.
 fn ring() -> Vec<Way> {
     let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
@@ -260,6 +281,16 @@ fn short_and_crowded_ways_still_make_lanes() {
     assert_all_reach_all(&lanes);
     for lane in lanes.iter() {
         assert!(lane.length() > 0.05, "{lane:?}");
+    }
+}
+
+#[test]
+fn a_way_of_almost_no_length_is_no_trouble() {
+    for length in [0.0, 0.005, 0.02, 0.031, 0.04, 0.3] {
+        let mut ways = ring();
+        let end = (8000.0 + length, 8000.0);
+        ways.push(way([2, 3], &[(8000.0, 8000.0), end], true));
+        along(&ways);
     }
 }
 
