@@ -19,6 +19,9 @@ const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
 // The outcome of a choice of weapon is awaited for this long at most: another page may have chosen since.
 const SETTLE_MS = 5000;
+// A shot goes this often while the trigger is held. With no pointer, it aims this far ahead of the player.
+const FIRE_EVERY_MS = 250;
+const AHEAD_M = 20;
 
 const canvas = document.getElementById("view");
 const context = canvas.getContext("2d", { alpha: false });
@@ -31,6 +34,7 @@ const stick = document.getElementById("stick");
 const knob = document.getElementById("knob");
 const take = document.getElementById("take");
 const arm = document.getElementById("arm");
+const fire = document.getElementById("fire");
 
 let colors = {};
 let ratio = 1;
@@ -338,12 +342,17 @@ function showArm() {
   if (arm.textContent !== label) arm.textContent = label;
   arm.classList.toggle("out", out);
   arm.disabled = !canArm();
+  fire.disabled = !canShoot();
+  canvas.classList.toggle("aim", canShoot());
+  // A disabled button may never say that the finger left it.
+  if (!canShoot()) letGo();
 }
 
 function toggle() {
   if (!canArm()) return;
   drawn = !drawn;
   choose();
+  showArm();
 }
 
 // On press: a second finger gets no click while the first one holds the stick. A click with no press is the keyboard's.
@@ -355,7 +364,69 @@ arm.addEventListener("click", (event) => {
   if (event.detail === 0) toggle();
 });
 
+// ---- Shots ----
+
+// What holds the trigger: "mouse", "space" or "button". The last one to press has it.
+let trigger = null;
+let repeat = 0;
+const pointer = { x: 0, y: 0 };
+
+function canShoot() {
+  return canArm() && drawn && armed() && clock !== null;
+}
+
+function ahead() {
+  const heading = walking() ?? own.heading;
+  return { x: own.x + Math.cos(heading) * AHEAD_M, y: own.y + Math.sin(heading) * AHEAD_M };
+}
+
+// The page says when the picture that it aims at was: the server looks for the others where they were then.
+function shoot({ x, y }) {
+  if (!canShoot()) return;
+  send({ shoot: [x, y], at: (performance.now() + clock - BEHIND_MS) / TICK_MS });
+}
+
+function pull(source, aim) {
+  if (!canShoot()) return;
+  letGo();
+  trigger = source;
+  shoot(aim());
+  repeat = setInterval(() => shoot(aim()), FIRE_EVERY_MS);
+}
+
+// With no source, whatever holds it lets go.
+function letGo(source) {
+  if (source !== undefined && source !== trigger) return;
+  clearInterval(repeat);
+  trigger = null;
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.pointerType !== "mouse" || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  pull("mouse", () => onMap(pointer.x, pointer.y));
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "mouse") Object.assign(pointer, { x: event.clientX, y: event.clientY });
+});
+fire.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  if (event.button === 0) pull("button", ahead);
+});
+// A click with no press is the keyboard's.
+fire.addEventListener("click", (event) => {
+  if (event.detail === 0) shoot(ahead());
+});
+for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(end, (event) => {
+    if (event.pointerType === "mouse") letGo("mouse");
+  });
+  fire.addEventListener(end, () => letGo("button"));
+}
+
 function release() {
+  letGo();
   held.clear();
   lift();
   wished();
@@ -365,6 +436,11 @@ function release() {
 addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.code === "KeyF" && !event.repeat) toggle();
+  // On a button, the space bar presses the button.
+  if (event.code === "Space" && !(event.target instanceof HTMLButtonElement)) {
+    event.preventDefault();
+    if (!event.repeat) pull("space", ahead);
+  }
   if (!(event.code in KEYS)) return;
   event.preventDefault();
   held.add(event.code);
@@ -377,6 +453,7 @@ take.addEventListener("click", () => {
 });
 
 addEventListener("keyup", (event) => {
+  if (event.code === "Space") letGo("space");
   if (held.delete(event.code)) wished();
 });
 addEventListener("blur", release);
@@ -696,7 +773,7 @@ function hurt(x, y, radius, health) {
     context.lineWidth = thickness;
     context.stroke();
   };
-  arc(1, colors.ring, 4);
+  arc(1, colors.edge, 2.5);
   arc(health / 100, colors.bad, 2.5);
 }
 
