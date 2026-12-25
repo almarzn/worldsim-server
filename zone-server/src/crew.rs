@@ -1,14 +1,17 @@
 //! Threads that help with the walking of a tick.
 
-use std::{
-    io,
-    num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, SyncSender, channel, sync_channel},
-    },
-    thread,
+use std::{io, num::NonZeroUsize, sync::Arc};
+
+// In the unit tests, Shuttle stands in for the threads of the system, and tries each order of their
+// steps. `tests/simulation.rs` runs the real ones.
+#[cfg(test)]
+use shuttle::{sync, thread};
+#[cfg(not(test))]
+use std::{sync, thread};
+
+use sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{Receiver, Sender, SyncSender, channel, sync_channel},
 };
 
 use worldsim_core::Vec3;
@@ -16,7 +19,7 @@ use worldsim_core::Vec3;
 use crate::{Body, World, walk};
 
 /// How many walkers a thread takes at a time: about 0.1 ms of work.
-const AT_ONCE: usize = 64;
+const AT_ONCE: usize = if cfg!(test) { 2 } else { 64 };
 
 /// One walker of a tick, and how far it wants to go.
 #[derive(Clone, Copy)]
@@ -134,12 +137,12 @@ mod tests {
     use crate::load_world;
 
     /// Walkers on a line through the test world, blocks included, each with its own way.
-    fn moves() -> Vec<Move> {
-        (0..500_u16)
+    fn moves(walkers: u16, tick: u16) -> Vec<Move> {
+        (0..walkers)
             .map(|i| {
-                let angle = f32::from(i);
+                let angle = f32::from(i) + f32::from(tick) / 2.0;
                 Move {
-                    from: Vec3::new(f32::from(i) * 0.3 - 75.0, 5.0, 0.0),
+                    from: Vec3::new(f32::from(i) * 20.0 - 40.0, 5.0, 0.0),
                     east: angle.cos() * 3.0,
                     north: angle.sin() * 3.0,
                 }
@@ -147,42 +150,60 @@ mod tests {
             .collect()
     }
 
-    /// Whatever the other threads do, every walker gets to the same place.
-    #[test]
-    fn helpers_that_are_late_or_gone_change_nothing() {
+    /// Some ticks of a crew. Shuttle fails a run in which a thread waits for good.
+    fn run(ticks: u16, walkers: u16, crew: fn() -> Crew) -> impl Fn() + Send + Sync + 'static {
         let body = Body::new(0.4, 1.8, 4.0).expect("a body");
         let world = Arc::new(load_world("test", body).expect("the test world"));
-        let expected: Vec<Vec3> = moves()
-            .iter()
-            .map(|m| walk(world.collisions.as_ref(), body, m.from, m.east, m.north))
+        let ticks: Vec<(Vec<Move>, Vec<Vec3>)> = (0..ticks)
+            .map(|tick| {
+                let moves = moves(walkers, tick);
+                let ends = moves
+                    .iter()
+                    .map(|m| walk(world.collisions.as_ref(), body, m.from, m.east, m.north))
+                    .collect();
+                (moves, ends)
+            })
             .collect();
-        assert!(moves().iter().zip(&expected).any(|(m, end)| m.from != *end));
-
-        let alone = Crew::default();
-        assert_eq!(alone.walk(&world, body, moves()), expected, "alone");
-
-        let four = Crew::new(NonZeroUsize::new(4).expect("not zero")).expect("threads");
-        for _ in 0..20 {
-            assert_eq!(four.walk(&world, body, moves()), expected, "four threads");
+        move || {
+            let crew = crew();
+            for (moves, ends) in &ticks {
+                assert_eq!(crew.walk(&world, body, moves.clone()), *ends);
+            }
         }
+    }
 
-        let (asleep, _unread) = sync_channel(1);
+    fn threads(count: usize) -> Crew {
+        Crew::new(NonZeroUsize::new(count).expect("not zero")).expect("threads")
+    }
+
+    /// One helper never reads what it gets, one is gone, and one takes a share of every round and
+    /// never says what came out.
+    fn bad_helpers() -> Crew {
+        let (asleep, unread) = sync_channel(1);
         let (gone, _) = sync_channel(1);
-        // Takes a share of every round, and never says what came out.
         let (thief, stolen) = sync_channel::<Round>(1);
-        let thief_thread = thread::spawn(move || {
-            stolen
-                .iter()
-                .map(|round| usize::from(round.take().is_some()))
-                .sum::<usize>()
+        thread::spawn(move || {
+            for round in stolen {
+                round.take();
+            }
+            drop(unread);
         });
-        let bad = Crew {
-            helpers: vec![asleep, gone, thief],
-        };
-        for _ in 0..60 {
-            assert_eq!(bad.walk(&world, body, moves()), expected, "bad helpers");
+        Crew {
+            helpers: vec![thief, asleep, gone],
         }
-        drop(bad);
-        assert!(thief_thread.join().expect("the thief") > 0, "none stolen");
+    }
+
+    #[test]
+    fn every_order_of_one_tick_gives_the_same_places() {
+        shuttle::check_dfs(run(1, 5, || threads(2)), None);
+        shuttle::check_dfs(run(1, 7, bad_helpers), None);
+    }
+
+    /// With more ticks or threads there are too many orders to try them all.
+    #[test]
+    fn many_orders_of_two_ticks_give_the_same_places() {
+        for crew in [|| threads(4), bad_helpers] {
+            shuttle::check_random_with_seed(run(2, 7, crew), 1, 10_000);
+        }
     }
 }

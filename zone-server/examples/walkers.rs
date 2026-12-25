@@ -1,6 +1,6 @@
 //! How long one tick takes with many walkers, in a made-up city or in a world file.
 //!
-//! `cargo run --release -p worldsim-zone-server --example load [-- [--ticks N] [--threads N] [FILE] [WALKERS..]]`
+//! `cargo run --release -p worldsim-zone-server --example walkers [-- [--ticks N] [--threads N] [FILE] [WALKERS..]]`
 //!
 //! Two runs with the same options print the same digest of the states, unless walking has changed.
 
