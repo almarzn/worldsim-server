@@ -51,7 +51,8 @@ pub trait Character: Send {
     /// It has just noticed `other`. Called again for as long as it does, a few times per second.
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
 
-    /// Once per tick, after everything that it noticed.
+    /// A few times per second near a player, and less often elsewhere, after everything that it
+    /// noticed. Time is what `now` says, not the number of calls.
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;
 }
 

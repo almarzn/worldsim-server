@@ -1,6 +1,6 @@
 //! The characters of a zone: where they appear, and what they do in a tick.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use worldsim_core::{
     Character, EntityId, EntityState, Go, Order, Sense, StanceId, TICKS_PER_SECOND, Tick, Universe,
@@ -10,7 +10,7 @@ use worldsim_core::{
 use crate::{
     Body, World,
     harm::Life,
-    notice::{LOOK_EVERY, Noteworthy},
+    notice::Noteworthy,
     places::{Places, Taken},
     random::Random,
     simulation::Pose,
@@ -22,6 +22,17 @@ use crate::{
 pub const FIRST_CHARACTER: u64 = 1 << 52;
 /// The most searches for a way in one tick, at about 0.1 ms each. The others wait their turn.
 pub const SEARCHES_PER_TICK: usize = 32;
+/// Ticks from one turn of a character to its next, to look around and think: 5 turns per second near
+/// a player.
+const NEAR_TURN: u64 = TICKS_PER_SECOND / 5;
+/// The same far from every player: two turns per second. This is half of [`Tree::LINGER`], after
+/// which a condition that holds all along seems to start again. So a late server may skip every
+/// other tick number.
+///
+/// [`Tree::LINGER`]: worldsim_core::ai::Tree::LINGER
+const FAR_TURN: u64 = TICKS_PER_SECOND / 2;
+/// Whoever is this close to a player is near, in meters. Up to about three times that may be too.
+const NEAR: f32 = 100.0;
 /// How far from the start characters appear, in meters.
 const SPAWN_RADIUS: f32 = 150.0;
 /// How often a place is picked for one character before it is left out.
@@ -34,6 +45,38 @@ const MIND: u64 = 2 << 32;
 const WAY: u64 = 3 << 32;
 const NEW_PLACE: u64 = 4 << 32;
 
+/// The squares of the map, [`NEAR`] wide, that have a player in them or beside them.
+struct NearPlayers(BTreeSet<(i32, i32)>);
+
+impl NearPlayers {
+    fn new(seen: &[EntityState]) -> Self {
+        let players: BTreeSet<_> = seen
+            .iter()
+            .filter(|state| state.id.0 < FIRST_CHARACTER)
+            .map(|state| Self::square(state.position))
+            .collect();
+        let around = |(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)));
+        Self(players.into_iter().flat_map(around).collect())
+    }
+
+    fn square(at: Vec3) -> (i32, i32) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a map is a few kilometers wide"
+        )]
+        let along = |value: f32| (value / NEAR).floor() as i32;
+        (along(at.x), along(at.y))
+    }
+
+    fn turn(&self, at: Vec3) -> u64 {
+        if self.0.contains(&Self::square(at)) {
+            NEAR_TURN
+        } else {
+            FAR_TURN
+        }
+    }
+}
+
 struct Resident {
     id: EntityId,
     life: Life,
@@ -41,6 +84,8 @@ struct Resident {
     order: Order,
     pose: Pose,
     steering: Steering,
+    /// Whether something happened that it must think about before its turn.
+    startled: bool,
 }
 
 impl Resident {
@@ -58,6 +103,7 @@ impl Resident {
             },
             pose: Pose::new(position, heading),
             steering: Steering::new(Random::new(WAY, seed), position),
+            startled: false,
         }
     }
 
@@ -225,6 +271,7 @@ impl Inhabitants {
             {
                 let own = resident.state();
                 resident.mind.notice(now, &own, other, Sense::Pain);
+                resident.startled = true;
             }
         }
     }
@@ -268,14 +315,16 @@ impl Inhabitants {
         seen: &[EntityState],
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
         let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
+        let near = NearPlayers::new(seen);
         self.lived += 1;
         for (number, resident) in self.residents.iter_mut().enumerate() {
             if !resident.life.is_up() {
                 continue;
             }
             let own = resident.state();
-            // By their IDs, so that as many look at each tick.
-            if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
+            // By their IDs, so that as many take their turn at each tick.
+            let turn = (self.lived + own.id.0).is_multiple_of(near.turn(own.position));
+            if turn {
                 let wary = resident.order.wary;
                 noteworthy.look(
                     world.collisions.as_ref(),
@@ -287,7 +336,10 @@ impl Inhabitants {
                     },
                 );
             }
-            resident.order = resident.mind.think(now, &own);
+            // Whoever is hit reacts at once.
+            if std::mem::take(&mut resident.startled) || turn {
+                resident.order = resident.mind.think(now, &own);
+            }
             let due = resident
                 .steering
                 .heed(self.lived, own.position, &resident.order, body);

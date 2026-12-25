@@ -1,12 +1,10 @@
 //! What the characters see and hear.
 
-use worldsim_core::{EntityState, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
+use worldsim_core::{EntityState, Sense, Signs, Universe, Vec3};
 use worldsim_navigation::Collisions;
 
 use crate::Body;
 
-/// Ticks from one look of a character to its next: 5 looks per second.
-pub(crate) const LOOK_EVERY: u64 = TICKS_PER_SECOND / 5;
 /// Where the eyes are, as a share of the height of the body: 1.6 m of 1.8 m.
 const EYES: f32 = 8.0 / 9.0;
 /// The cosine of the widest angle from the heading that is still seen: 100 degrees.
