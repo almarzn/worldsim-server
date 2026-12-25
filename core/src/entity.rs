@@ -3,10 +3,45 @@ use crate::Vec3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityId(pub u64);
 
+/// What an entity is. The universe gives each number its meaning, and 0 is a kind that it did not name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KindId(pub u16);
+
+/// How an entity holds itself, for as long as it does. The universe gives each number its meaning, and 0 is the usual
+/// stance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StanceId(pub u16);
+
+/// What is left of an entity, in percent. At 0, it is out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Health(u8);
+
+impl Health {
+    pub const FULL: Self = Self(100);
+
+    /// `None` above 100.
+    pub fn new(percent: u8) -> Option<Self> {
+        (percent <= Self::FULL.0).then_some(Self(percent))
+    }
+
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
+
 /// How an entity stands and moves at the end of a tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EntityState {
     pub id: EntityId,
+    pub kind: KindId,
+    pub stance: StanceId,
+    pub health: Health,
     /// Where it touches the ground.
     pub position: Vec3,
     /// Meters per second.
@@ -15,20 +50,22 @@ pub struct EntityState {
     pub heading: f32,
 }
 
-/// Where a player wants to go. The next one replaces it, so losing one does no harm.
+/// Where a player wants to go, and how. The next one replaces it, so losing one does no harm.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wish {
     east: f32,
     north: f32,
+    stance: StanceId,
 }
 
 impl Wish {
     pub const STAY: Self = Self {
         east: 0.0,
         north: 0.0,
+        stance: StanceId(0),
     };
 
-    /// Length 0 stays and length 1 goes as fast as the entity can. A longer one counts as 1, so that nobody asks for
+    /// In the usual stance. Length 0 stays and length 1 goes as fast as the entity can. A longer one counts as 1, so that nobody asks for
     /// more. `None` if a number is not finite.
     pub fn new(east: f32, north: f32) -> Option<Self> {
         if !(east.is_finite() && north.is_finite()) {
@@ -36,7 +73,11 @@ impl Wish {
         }
         let length = east.hypot(north);
         if length <= 1.0 {
-            return Some(Self { east, north });
+            return Some(Self {
+                east,
+                north,
+                ..Self::STAY
+            });
         }
         // `length` overflows for the largest numbers.
         let largest = east.abs().max(north.abs());
@@ -45,7 +86,18 @@ impl Wish {
         Some(Self {
             east: east / length,
             north: north / length,
+            ..Self::STAY
         })
+    }
+
+    /// The same way, in another stance. The universe has the last word on it.
+    #[must_use]
+    pub fn with_stance(self, stance: StanceId) -> Self {
+        Self { stance, ..self }
+    }
+
+    pub fn stance(self) -> StanceId {
+        self.stance
     }
 
     pub fn east(self) -> f32 {

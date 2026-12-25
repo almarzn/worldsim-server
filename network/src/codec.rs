@@ -9,7 +9,7 @@
 use std::{error::Error, f32::consts::TAU, fmt};
 
 use prost::Message;
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 
 use crate::{
     ConnectionId, FromClient, FromZone, MAX_DATAGRAM, Refusal, Sequence, Session, ToClient, ToZone,
@@ -25,7 +25,7 @@ pub const MAX_TICK: Tick = Tick(1 << 53);
 /// The least length of a [`FromClient::Hello`] datagram. No answer to it is longer.
 pub const HELLO_SIZE: usize = 64;
 /// The most that one entity adds to a [`ToClient::State`] datagram. A typical one adds about 30.
-pub const MAX_ENTITY_BYTES: usize = 43;
+pub const MAX_ENTITY_BYTES: usize = 53;
 
 const HEADINGS: u32 = 1 << 14;
 const CENTIMETERS: f32 = 100.0;
@@ -79,6 +79,7 @@ impl FromClient {
                     seen: seen.0.min(MAX_TICK.0),
                     east,
                     north,
+                    stance: wish.stance().0.into(),
                 })
             }
             Self::Bye { session } => M::Bye(proto::Bye { session: session.0 }),
@@ -110,7 +111,7 @@ impl FromClient {
                 session: Session(input.session),
                 sequence: Sequence(input.sequence),
                 seen: decode_tick(input.seen)?,
-                wish: decode_wish(input.east, input.north)?,
+                wish: decode_wish(input.east, input.north, input.stance)?,
             },
             M::Bye(bye) => Self::Bye {
                 session: Session(bye.session),
@@ -326,6 +327,7 @@ impl ToZone {
                     seen: seen.0.min(MAX_TICK.0),
                     east,
                     north,
+                    stance: wish.stance().0.into(),
                 })
             }
         };
@@ -347,7 +349,7 @@ impl ToZone {
                 connection: ConnectionId(input.connection),
                 sequence: Sequence(input.sequence),
                 seen: decode_tick(input.seen)?,
-                wish: decode_wish(input.east, input.north)?,
+                wish: decode_wish(input.east, input.north, input.stance)?,
             },
         })
     }
@@ -473,12 +475,17 @@ fn encode_wish(wish: Wish) -> (i32, i32) {
     )
 }
 
-fn decode_wish(east: i32, north: i32) -> Result<Wish, DecodeError> {
-    Wish::new(
+fn decode_wish(east: i32, north: i32, stance: u32) -> Result<Wish, DecodeError> {
+    let wish = Wish::new(
         real(east, THOUSANDTHS, 1.0)?,
         real(north, THOUSANDTHS, 1.0)?,
     )
-    .ok_or(DecodeError::Invalid)
+    .ok_or(DecodeError::Invalid)?;
+    Ok(wish.with_stance(StanceId(small(stance)?)))
+}
+
+fn small<T: TryFrom<u32>>(value: u32) -> Result<T, DecodeError> {
+    T::try_from(value).map_err(|_| DecodeError::Invalid)
 }
 
 #[expect(
@@ -512,14 +519,25 @@ fn encode_entity(state: &EntityState) -> proto::Entity {
         north_cm_s: velocity(state.velocity.y),
         up_cm_s: velocity(state.velocity.z),
         heading: encode_heading(state.heading),
+        kind: state.kind.0.into(),
+        stance: state.stance.0.into(),
+        lost_health: (Health::FULL.percent() - state.health.percent()).into(),
     }
 }
 
 fn decode_entity(entity: &proto::Entity) -> Result<EntityState, DecodeError> {
     let position = |value| real(value, CENTIMETERS, MAX_COORDINATE);
     let velocity = |value| real(value, CENTIMETERS, MAX_SPEED);
+    let health = Health::FULL
+        .percent()
+        .checked_sub(small(entity.lost_health)?)
+        .and_then(Health::new)
+        .ok_or(DecodeError::Invalid)?;
     Ok(EntityState {
         id: EntityId(entity.id),
+        kind: KindId(small(entity.kind)?),
+        stance: StanceId(small(entity.stance)?),
+        health,
         position: Vec3::new(
             position(entity.x_cm)?,
             position(entity.y_cm)?,

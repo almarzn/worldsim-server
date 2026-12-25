@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
 pub const TOP_SPEED: f32 = 5.0;
@@ -144,6 +144,9 @@ impl<D: Datagrams> Server<D> {
             .filter(|player| !player.replaced)
             .map(|player| EntityState {
                 id: player.entity,
+                kind: KindId::default(),
+                stance: StanceId::default(),
+                health: Health::FULL,
                 position: player.position,
                 velocity: Vec3::new(
                     player.wish.east() * TOP_SPEED,

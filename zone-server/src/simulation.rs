@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
-use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Vec3, Wish,
+};
 
 use crate::{
     Body, World,
@@ -112,6 +114,9 @@ impl Simulation {
         self.players.iter().map(|(&id, player)| Walker {
             state: EntityState {
                 id,
+                kind: KindId::default(),
+                stance: StanceId::default(),
+                health: Health::FULL,
                 position: player.position,
                 velocity: player.velocity,
                 heading: player.heading,

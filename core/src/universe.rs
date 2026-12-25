@@ -1,0 +1,68 @@
+//! What a universe plugs into the zone server to fill the world with characters.
+//!
+//! The universe says what a character wants, the zone server how it gets there: a universe knows neither the walls nor
+//! the paths, and the zone server knows neither what a character is nor why it runs.
+
+use crate::{EntityState, KindId, StanceId, Tick, Vec3};
+
+pub trait Universe: Send {
+    /// What a player is.
+    fn player(&self) -> KindId;
+
+    /// The stance that a player gets when it asks for `wished`. The usual one if a player cannot have it.
+    fn player_stance(&self, wished: StanceId) -> StanceId;
+
+    /// A new character. The same `seed` gives the same one (rule 23).
+    fn character(&self, seed: u64) -> Box<dyn Character>;
+
+    /// How others notice an entity that looks like this. Asked for every entity, at every tick.
+    fn signs(&self, state: &EntityState) -> Signs;
+}
+
+/// How far an entity is noticed, in meters. At 0, nobody pays attention to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Signs {
+    /// By those who look its way, with nothing in between.
+    pub seen: f32,
+    /// By everyone, through walls.
+    pub heard: f32,
+}
+
+/// The mind of one character. The zone server keeps its body.
+pub trait Character: Send {
+    fn kind(&self) -> KindId;
+
+    /// It has just noticed `other`. Called again for as long as it does, a few times per second.
+    fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
+
+    /// Once per tick, after everything that it noticed.
+    fn think(&mut self, now: Tick, own: &EntityState) -> Order;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sense {
+    Sight,
+    Hearing,
+}
+
+/// What a character wants its body to do. It holds until the next one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Order {
+    pub go: Go,
+    /// Meters per second. The body may not be that fast.
+    pub speed: f32,
+    pub stance: StanceId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Go {
+    Stay,
+    /// Here and there, with no goal.
+    Wander,
+    /// Up to `near` meters from a point, then it faces the point.
+    To {
+        goal: Vec3,
+        near: f32,
+    },
+    AwayFrom(Vec3),
+}

@@ -17,6 +17,11 @@ message Entity {
   sint32 up_cm_s = 7;
   // From the east, counterclockwise, in 1/16384 of a turn.
   uint32 heading = 8;
+  // What it is and how it holds itself. The universe gives the numbers their meaning.
+  uint32 kind = 9;
+  uint32 stance = 10;
+  // In percent. What is missing rather than what is left, so that a healthy entity costs nothing.
+  uint32 lost_health = 11;
 }
 
 message FromClient {
@@ -43,6 +48,7 @@ message Input {
   // Thousandths of the top speed.
   sint32 east = 4;
   sint32 north = 5;
+  uint32 stance = 6;
 }
 
 message Bye {

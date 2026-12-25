@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromClient, MemoryNetwork, MemorySocket, Refusal,
     Sequence, Session, ToClient,
@@ -34,6 +34,9 @@ fn tick_at(now: Duration) -> Tick {
 fn entity(id: u64, tick: Tick) -> EntityState {
     EntityState {
         id: EntityId(id),
+        kind: KindId::default(),
+        stance: StanceId::default(),
+        health: Health::FULL,
         position: Vec3::new(tick.0 as f32 / 100.0, id as f32, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,

@@ -21,6 +21,7 @@ message ZoneInput {
   uint64 seen = 4;
   sint32 east = 5;
   sint32 north = 6;
+  uint32 stance = 7;
 }
 
 message FromZone {

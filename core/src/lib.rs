@@ -3,9 +3,11 @@
 pub mod ai;
 mod entity;
 mod space;
+mod universe;
 
-pub use entity::{EntityId, EntityState, Wish};
+pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
 pub use space::{Vec3, ZoneId};
+pub use universe::{Character, Go, Order, Sense, Signs, Universe};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 

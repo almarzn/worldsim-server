@@ -8,6 +8,14 @@ use worldsim_core::ai::{
     TreeBuilder, TreeError, Utility, Vocabulary,
 };
 
+/// The name of each [`KindId`](worldsim_core::KindId), in order.
+pub const KINDS: [&str; 3] = ["unknown", "player", "pedestrian"];
+
+/// The name of each [`StanceId`](worldsim_core::StanceId), in order.
+///
+/// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound.
+pub const STANCES: [&str; 5] = ["usual", "armed", "fleeing", "hurrying", "confronting"];
+
 /// Whoever a person may remember.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Someone(pub u32);
