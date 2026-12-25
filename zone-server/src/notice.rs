@@ -14,7 +14,7 @@ const WIDEST: f32 = -0.173_648_18;
 /// The most rays of one look, so that a crowd in which all are worth a look costs no more.
 const RAYS: usize = 4;
 /// The side of a cell, in meters.
-const CELL: f32 = 32.0;
+const CELL: f32 = 16.0;
 /// Entities noticed from farther than this are few, and every look goes through them all.
 const FAR: f32 = 64.0;
 
@@ -38,6 +38,8 @@ pub(crate) struct Noteworthy {
     /// In the order of the cells.
     near: Vec<(Cell, Shown)>,
     far: Vec<Shown>,
+    /// The farthest that any of the near ones is noticed from.
+    reach: f32,
 }
 
 fn along(value: f32) -> i32 {
@@ -53,27 +55,31 @@ impl Noteworthy {
     pub(crate) fn new(universe: &dyn Universe, states: &[EntityState]) -> Self {
         let mut near = Vec::new();
         let mut far = Vec::new();
+        let mut reach: f32 = 0.0;
         for &state in states {
             let signs = universe.signs(&state);
             if !(signs.seen > 0.0 || signs.heard > 0.0) {
                 continue;
             }
             let shown = Shown { state, signs };
-            if signs.seen.max(signs.heard) > FAR {
+            let range = signs.seen.max(signs.heard);
+            if range > FAR {
                 far.push(shown);
             } else {
+                reach = reach.max(range);
                 let cell = (along(state.position.y), along(state.position.x));
                 near.push((cell, shown));
             }
         }
         near.sort_by_key(|(cell, shown)| (*cell, shown.state.id));
-        Self { near, far }
+        Self { near, far, reach }
     }
 
     /// Everything close enough to be noticed from `at`, and some that is not.
     fn around(&self, at: Vec3) -> impl Iterator<Item = &Shown> {
-        let columns = (along(at.x - FAR), along(at.x + FAR));
-        let near = (along(at.y - FAR)..=along(at.y + FAR)).flat_map(move |row| {
+        let reach = self.reach;
+        let columns = (along(at.x - reach), along(at.x + reach));
+        let near = (along(at.y - reach)..=along(at.y + reach)).flat_map(move |row| {
             let first = self
                 .near
                 .partition_point(|(cell, _)| *cell < (row, columns.0));
@@ -121,12 +127,16 @@ impl Noteworthy {
                 notice(other, Sense::Hearing);
             }
         }
-        glimpses.sort_unstable_by(|a, b| {
+        // Only the ones that get a ray need to come first.
+        let first = |a: &Glimpse, b: &Glimpse| {
             a.heard
                 .cmp(&b.heard)
                 .then(a.distance.total_cmp(&b.distance))
                 .then(a.state.id.cmp(&b.state.id))
-        });
+        };
+        if glimpses.len() > RAYS {
+            glimpses.select_nth_unstable_by(RAYS - 1, first);
+        }
         let eyes = |feet: Vec3| Vec3::new(feet.x, feet.y, feet.z + body.height() * EYES);
         for (number, glimpse) in glimpses.into_iter().enumerate() {
             let seen = number < RAYS
