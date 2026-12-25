@@ -51,8 +51,8 @@ impl Level {
 const HUNTED_FOR: Duration = Duration::from_secs(60);
 /// No officer saw the suspect for this long: they had lost them.
 const LOST_AFTER: Duration = Duration::from_secs(10);
-/// A suspect lost and found again twice in this time is hunted. It is less than what a new instance reads again, so that
-/// it finds the same.
+/// A suspect lost and found again twice in this time is hunted, counted from the sighting before the first
+/// loss. It is less than what a new instance reads again, so that it finds the same.
 const SLIPPERY: Duration = Duration::from_mins(5);
 /// The level of an open case is noted in the stream again after this long. `proofs/case-level`: this and an outage must
 /// fit in what a new instance reads again.
@@ -90,8 +90,8 @@ pub struct Case {
     pub(crate) reporter: CharacterId,
     /// Since when officers have seen the suspect without losing them, and the last time.
     seen_by_officers: Option<(Timestamp, Timestamp)>,
-    /// The last time that officers found the suspect again.
-    found: Option<Timestamp>,
+    /// The last time that officers saw the suspect before they lost them, if they have found them again since.
+    lost: Option<Timestamp>,
     /// The highest level noted in the stream, and the time of the newest sighting then.
     noted: Option<(Level, Timestamp)>,
     caught: Option<Timestamp>,
@@ -146,12 +146,12 @@ impl Case {
         if since(at, last) >= LOST_AFTER {
             first = at;
             if self
-                .found
+                .lost
                 .is_some_and(|before| since(at, before) <= SLIPPERY)
             {
                 self.level = Level::Manhunt;
             }
-            self.found = Some(at);
+            self.lost = Some(last);
         }
         self.seen_by_officers = Some((first, at));
         if since(at, first) >= HUNTED_FOR {
@@ -250,7 +250,7 @@ pub(crate) fn group(clues: &BTreeMap<ClueKey, Clue>) -> Grouped {
                 newest: key,
                 reporter: clue.reporter,
                 seen_by_officers: None,
-                found: None,
+                lost: None,
                 noted: None,
                 caught: None,
             });

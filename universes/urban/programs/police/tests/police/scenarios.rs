@@ -197,6 +197,35 @@ fn a_long_case_is_as_bad_after_restarts() {
 }
 
 #[test]
+fn a_restart_does_not_forget_that_a_suspect_was_lost() {
+    for quiet in (0..=14).map(|half_minutes| 30 * half_minutes) {
+        let play = |restarts: bool| {
+            let mut town = Town::new();
+            let on = |town: &mut Town, seconds: u64| {
+                for _ in 0..seconds / 30 {
+                    town.call(1, at(0.0, 0.0));
+                    town.wait(30);
+                }
+            };
+            town.seen(1, 1, at(0.0, 0.0));
+            town.wait(1);
+            on(&mut town, 60 + quiet);
+            town.seen(1, 1, at(0.0, 0.0));
+            town.wait(1);
+            on(&mut town, 180);
+            if restarts {
+                town.restart();
+            }
+            town.wait(3);
+            town.seen(1, 1, at(0.0, 0.0));
+            town.wait(1);
+            levels(&town)
+        };
+        assert_eq!(play(true), play(false), "{quiet} s");
+    }
+}
+
+#[test]
 fn a_caught_suspect_closes_the_case_whatever_others_still_say() {
     let mut town = patrolled(6);
     town.call(1, at(0.0, 0.0));

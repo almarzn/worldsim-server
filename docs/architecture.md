@@ -539,7 +539,7 @@ An officer who stays within 3 m of a suspect without a weapon for 5 s has caught
 
 **The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed.
 
-**What made a case bad can be older than that.** So the module notes the level of an open case in the stream, as an event of its own such as `world.case_hunted.*`: when it goes up, then every 5 minutes. A new instance reads the note, and the case is as bad as before. It holds for an outage of up to 5 minutes, see `proofs/case-level`. A suspect counts as slippery when officers lose and find them again twice within 5 minutes, which the stream still holds too.
+**What made a case bad can be older than that.** So the module notes the level of an open case in the stream, as an event of its own such as `world.case_hunted.*`: when it goes up, then every 5 minutes. A new instance reads the note, and the case is as bad as before. It holds for an outage of up to 5 minutes, see `proofs/case-level`. A suspect counts as slippery when officers lose and find them again twice within 5 minutes, counted from the sighting before the first loss, which the stream still holds too.
 
 This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
 
