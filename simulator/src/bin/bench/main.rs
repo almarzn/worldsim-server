@@ -44,6 +44,9 @@ bench COMMAND [--OPTION VALUE]..., times in seconds
 LIMITS     [--visible 0.25] a jump of this many meters can be seen
            [--jump-p99 0.05] 99% of the pictures jump by less, in meters
            [--jumps-per-minute 1] visible jumps, for each entity on screen
+           [--freeze 0.3] nobody who moves stands still on screen for longer
+           [--silence 0.5] nobody goes without a newer state for longer
+           [--missing 1] out of 100 players within 50 m, those who are not on screen
            The command fails when a limit is passed.
 A scale of 0.5 plays half of the crowd. LINK is perfect, fiber, wifi, mobile, poor, narrow, or all of them in turn.";
 
@@ -51,6 +54,9 @@ type Outcome = Result<bool, Box<dyn Error>>;
 
 /// The body that the zone server gives a player.
 const TOP_SPEED: f32 = 4.0;
+
+/// On a quiet machine, the same work takes the same time within less than this factor.
+const UNSTEADY: f64 = 2.0;
 
 fn body(top_speed: f32) -> Result<Body, Box<dyn Error>> {
     Body::new(0.4, 1.8, top_speed)
@@ -78,10 +84,14 @@ fn save(recording: &Recording, path: &str) -> io::Result<()> {
 }
 
 fn limits(options: &mut Options) -> Result<Limits, Box<dyn Error>> {
+    let starting = Limits::default();
     Ok(Limits {
-        visible: options.or("visible", 0.25)?,
-        jump_p99: options.or("jump-p99", 0.05)?,
-        jumps_per_minute: options.or("jumps-per-minute", 1.0)?,
+        visible: options.or("visible", starting.visible)?,
+        jump_p99: options.or("jump-p99", starting.jump_p99)?,
+        jumps_per_minute: options.or("jumps-per-minute", starting.jumps_per_minute)?,
+        freeze: options.or("freeze", starting.freeze)?,
+        silence: options.or("silence", starting.silence)?,
+        missing: options.or("missing", starting.missing)?,
     })
 }
 
@@ -94,7 +104,7 @@ fn verdict(name: &str, report: &Report, limits: &Limits) -> io::Result<bool> {
 
 fn pattern(mut options: Options) -> Outcome {
     let out: String = options.needed("out")?;
-    let lasts = Duration::from_secs(options.or("seconds", 60)?);
+    let lasts = options.seconds("seconds", 60)?;
     let pattern = Pattern {
         players: options.or("players", 1000)?,
         lasts,
@@ -110,7 +120,7 @@ fn pattern(mut options: Options) -> Outcome {
 }
 
 fn netcode(mut options: Options) -> Outcome {
-    let seconds = options.or("seconds", 30)?;
+    let lasts = options.seconds("seconds", 30)?;
     let (recording, top_speed) = if options.has("recording") {
         (read(&mut options)?, TOP_SPEED)
     } else {
@@ -118,7 +128,6 @@ fn netcode(mut options: Options) -> Outcome {
         let top_speed = speeds.iter().copied().fold(TOP_SPEED, f32::max);
         // Five of each, so that no speed depends on one direction.
         let speeds = speeds.repeat(5);
-        let lasts = Duration::from_secs(seconds);
         (probes(&speeds, top_speed, 100.0, lasts)?, top_speed)
     };
     let link: String = options.or("link", "all".to_owned())?;
@@ -141,7 +150,7 @@ fn netcode(mut options: Options) -> Outcome {
             quality,
             watch,
             body: body(top_speed)?,
-            seconds,
+            seconds: lasts.as_secs(),
             seed,
         };
         all_pass &= verdict(name, &scene.run(open_ground()), &limits)?;
@@ -157,7 +166,9 @@ fn zone(mut options: Options) -> Outcome {
     options.done()?;
     let wall = Wall::start();
     let mut replays = Vec::new();
+    let mut unsteady = 1.0_f64;
     for run in 1..=runs.max(1) {
+        unsteady = unsteady.max(wall.unsteadiness());
         let world = load_world(&world, body(TOP_SPEED)?)?;
         let simulation = Simulation::new(world, body(TOP_SPEED)?, Tick(0)).on_threads(threads)?;
         let replayed =
@@ -185,6 +196,12 @@ fn zone(mut options: Options) -> Outcome {
         low.times.high,
         high.times.high,
     )?;
+    if unsteady > UNSTEADY {
+        writeln!(
+            io::stdout(),
+            "warning: this machine is too busy: the same work took {unsteady:.1} times as long at times"
+        )?;
+    }
     if !same {
         writeln!(
             io::stdout(),

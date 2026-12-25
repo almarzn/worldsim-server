@@ -75,8 +75,15 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 impl Recording {
-    /// Puts `events` in order of time. Those of the same instant stay in the order given.
+    /// Puts `events` in order of time. Those of the same instant stay in the order given. Times are rounded down to
+    /// 1 ms and wishes to 1/1000, as in a file, so that a recording is the same before and after.
     pub fn new(mut events: Vec<Event>) -> Result<Self, ReadError> {
+        for event in &mut events {
+            event.at = Duration::from_millis(whole_milliseconds(event.at));
+            if let Act::Wishes(wish) = &mut event.act {
+                *wish = rounded(*wish);
+            }
+        }
         events.sort_by_key(|event| event.at);
         let mut present = BTreeSet::new();
         for event in &events {
@@ -178,7 +185,7 @@ impl Recording {
                 Act::Wishes(wish) => Line::Wishes(wish.east(), wish.north()),
                 Act::Leaves => Line::Leaves,
             };
-            let at = u64::try_from(event.at.as_millis()).unwrap_or(u64::MAX);
+            let at = whole_milliseconds(event.at);
             serde_json::to_writer(&mut *out, &(at, event.player, line))?;
             writeln!(out)?;
         }
@@ -211,6 +218,22 @@ impl Recording {
         }
         Self::new(events)
     }
+}
+
+fn whole_milliseconds(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn rounded(wish: Wish) -> Wish {
+    let (east, north) = (wish.east() * 1000.0, wish.north() * 1000.0);
+    let near = (east.round() / 1000.0, north.round() / 1000.0);
+    // Longer than 1, it would be changed again when it is read.
+    let (east, north) = if near.0.hypot(near.1) <= 1.0 {
+        near
+    } else {
+        (east.trunc() / 1000.0, north.trunc() / 1000.0)
+    };
+    Wish::new(east, north).unwrap_or(wish)
 }
 
 /// Plays the events of a recording: who is there, and what each one wishes.

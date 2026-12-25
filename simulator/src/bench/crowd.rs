@@ -33,6 +33,14 @@ pub struct Crowd<'a, D> {
     judge: Judge,
     /// Sessions that were lost.
     lost: u64,
+    attendance: Attendance,
+}
+
+/// Added up over every update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attendance {
+    pub present: u64,
+    pub connected: u64,
 }
 
 struct Player<D> {
@@ -64,6 +72,7 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
             judge: Judge::new(watch.visible),
             watch,
             lost: 0,
+            attendance: Attendance::default(),
         }
     }
 
@@ -76,6 +85,10 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
 
     pub fn present(&self) -> usize {
         self.players.len()
+    }
+
+    pub fn attendance(&self) -> Attendance {
+        self.attendance
     }
 
     /// Sessions lost so far, by a player who had not left.
@@ -100,7 +113,7 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
                         player.client.wish(wish);
                     }
                 }
-                Act::Leaves => self.leave(event.player),
+                Act::Leaves => self.leave(now, event.player),
             }
         }
         for (&number, player) in &mut self.players {
@@ -110,6 +123,8 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
             let connected = view.connection() == Connection::Connected;
             self.lost += u64::from(player.connected && !connected);
             player.connected = connected;
+            self.attendance.present += 1;
+            self.attendance.connected += u64::from(connected);
             if let Some(screen) = &mut player.screen {
                 screen.hear(now, view);
                 if view.tick() > player.seen {
@@ -159,12 +174,12 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
         truth.forget(Tick(tick));
     }
 
-    /// Everyone leaves.
-    pub fn report(mut self) -> Report {
+    /// Everyone leaves, and the last pictures are judged.
+    pub fn report(mut self, now: Duration, truth: &Truth) -> Report {
         while let Some((&number, _)) = self.players.first_key_value() {
-            self.leave(number);
+            self.leave(now, number);
         }
-        self.judge.report()
+        self.judge.report(truth)
     }
 
     fn arrive(&mut self, number: u32, socket: D) {
@@ -182,12 +197,12 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
         self.players.insert(number, player);
     }
 
-    fn leave(&mut self, number: u32) {
+    fn leave(&mut self, now: Duration, number: u32) {
         if let Some(mut player) = self.players.remove(&number) {
             player.client.leave(&mut player.net);
             player.net.flush();
             self.judge
-                .leave(EntityId(self.first_entity + u64::from(number)));
+                .leave(now, EntityId(self.first_entity + u64::from(number)));
         }
     }
 }

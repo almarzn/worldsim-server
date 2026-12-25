@@ -19,7 +19,7 @@ mod traffic;
 mod truth;
 mod zone;
 
-pub use crowd::{Crowd, Watch};
+pub use crowd::{Attendance, Crowd, Watch};
 pub use judge::{Judge, Limits, Movement, Pace, Report};
 pub use link::{Link, Quality};
 pub use pattern::{Pattern, probes};

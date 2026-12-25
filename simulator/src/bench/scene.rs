@@ -89,7 +89,8 @@ impl Scene<'_> {
                 crowd.draw(now);
             }
         }
-        crowd.report()
+        let end = EPOCH + Duration::from_secs(self.seconds + AFTERWARDS);
+        crowd.report(end, &truth)
     }
 }
 

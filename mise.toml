@@ -88,5 +88,7 @@ nats-server --jetstream --addr 127.0.0.1 --port 4333 --store_dir "$store" --log 
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait; rm -rf "$store"' EXIT
 sleep 1
+# It stops at once when the port is taken: never load the server of someone else.
+kill -0 "$server"
 "${CARGO_TARGET_DIR:-target}/release/bench" bus --nats 127.0.0.1:4333 "$@"
 '''

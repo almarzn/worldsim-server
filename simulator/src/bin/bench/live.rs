@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     error::Error,
+    fs::File,
     io::{self, Write},
     net::SocketAddr,
     thread,
@@ -11,7 +12,7 @@ use std::{
 
 use worldsim_network::{Datagrams, ToZone, Udp};
 use worldsim_simulator::{
-    bench::{Crowd, Quality, Recorder, Recording, Report, Truth, Watch},
+    bench::{Attendance, Crowd, Quality, Recorder, Recording, Report, Truth, Watch},
     wall::Wall,
 };
 
@@ -25,6 +26,8 @@ const PICTURE: Duration = Duration::from_micros(16_667);
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 /// The players use entities from here on. Far from those of the page and of `bots`.
 const FIRST_ENTITY: u64 = 1_000_000;
+/// Out of 100. Below this, the server did not get the load that was asked for.
+const LEAST_CONNECTED: u64 = 95;
 /// The pictures of the end are judged once this has passed.
 const AFTERWARDS: Duration = Duration::from_millis(1500);
 
@@ -38,9 +41,11 @@ pub(crate) fn record(mut options: Options) -> Outcome {
     let out: String = options.needed("out")?;
     let listen: SocketAddr = options.or("listen", SocketAddr::from(([127, 0, 0, 1], 4200)))?;
     let zone: SocketAddr = options.or("zone", SocketAddr::from(([127, 0, 0, 1], 4100)))?;
-    let lasts = Duration::from_secs(options.or("seconds", 60)?);
+    let lasts = options.seconds("seconds", 60)?;
     options.done()?;
 
+    // Now, and not after an hour of recording.
+    File::create(&out).map_err(|error| format!("cannot write {out}: {error}"))?;
     let mut gateways = Udp::bind(listen)?;
     // The zone knows a gateway by its address, so each one gets a socket of its own.
     let mut toward_zone: BTreeMap<SocketAddr, Udp> = BTreeMap::new();
@@ -82,14 +87,19 @@ pub(crate) fn record(mut options: Options) -> Outcome {
             Wall::pause(Duration::from_micros(200));
         }
     }
-    save(&recorder.finish()?, &out)?;
-    Ok(true)
+    let recording = recorder.finish()?;
+    save(&recording, &out)?;
+    if recording.events().is_empty() {
+        writeln!(io::stdout(), "FAIL: no player came through {listen}")?;
+    }
+    Ok(!recording.events().is_empty())
 }
 
 struct Part {
     report: Report,
     most_connected: usize,
     lost: u64,
+    attendance: Attendance,
     /// The longest time between two looks at the sockets.
     slowest_round: Duration,
 }
@@ -99,7 +109,7 @@ pub(crate) fn play(mut options: Options) -> Outcome {
     let gateways: Vec<SocketAddr> = options.list("gateway", "127.0.0.1:7400")?;
     let link: String = options.or("link", "perfect".to_owned())?;
     let quality = Quality::named(&link).ok_or_else(|| format!("no link is called {link}"))?;
-    let lasts = Duration::from_secs(options.or("seconds", 60)?);
+    let lasts = options.seconds("seconds", 60)?;
     let threads: u32 = options.or("threads", 2)?.max(1);
     let watchers: u32 = options.or("watchers", 20)?;
     let limits = limits(&mut options)?;
@@ -140,11 +150,14 @@ pub(crate) fn play(mut options: Options) -> Outcome {
 
     let mut report = Report::default();
     let (mut most_connected, mut lost, mut slowest_round) = (0, 0, Duration::ZERO);
+    let (mut present, mut connected) = (0, 0);
     for part in results {
         let part = part?;
         report.merge(&part.report);
         most_connected += part.most_connected;
         lost += part.lost;
+        present += part.attendance.present;
+        connected += part.attendance.connected;
         slowest_round = slowest_round.max(part.slowest_round);
     }
     writeln!(
@@ -158,7 +171,16 @@ pub(crate) fn play(mut options: Options) -> Outcome {
             "warning: this machine is too busy for this crowd, so what follows says more about it than about the server"
         )?;
     }
-    verdict(&link, &report, &limits).map_err(Into::into)
+    let served = connected * 100 >= present * LEAST_CONNECTED;
+    if !served {
+        writeln!(
+            io::stdout(),
+            "FAIL: players were connected for {}% of the time that they were there, under {LEAST_CONNECTED}%",
+            connected * 100 / present.max(1),
+        )?;
+    }
+    let passes = verdict(&link, &report, &limits)?;
+    Ok(served && passes)
 }
 
 fn follow(
@@ -201,7 +223,8 @@ fn follow(
     }
     Ok(Part {
         lost: crowd.lost(),
-        report: crowd.report(),
+        attendance: crowd.attendance(),
+        report: crowd.report(epoch + wall.now(), &truth),
         most_connected,
         slowest_round,
     })

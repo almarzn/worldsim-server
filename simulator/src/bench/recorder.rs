@@ -4,7 +4,7 @@ use worldsim_core::{EntityId, Wish};
 
 use crate::bench::{Act, Event, ReadError, Recording};
 
-/// A player who says nothing for this long has left. A client that changes gateway is back sooner.
+/// A player who says nothing for this long has left. One who comes back sooner has another connection.
 const LEFT_AFTER: Duration = Duration::from_secs(3);
 
 /// Makes a [`Recording`] of the inputs that reach a zone. It keeps no entity ID: players get numbers.
@@ -39,8 +39,10 @@ impl Recorder {
         if newest <= player.newest {
             return;
         }
+        let other_visit =
+            newest.0 != player.newest.0 || now.saturating_sub(player.heard) >= LEFT_AFTER;
         player.newest = newest;
-        if player.present && now.saturating_sub(player.heard) >= LEFT_AFTER {
+        if player.present && other_visit {
             self.events.push(Event {
                 at: player.heard,
                 player: player.number,

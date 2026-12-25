@@ -53,6 +53,25 @@ pub struct Limits {
     pub jump_p99: f64,
     /// Visible jumps for each entity on screen and each minute.
     pub jumps_per_minute: f64,
+    /// No entity stands still on screen for longer while it moves in the world, in seconds.
+    pub freeze: f64,
+    /// No watcher goes without a newer state for longer, in seconds.
+    pub silence: f64,
+    /// Out of 100 who are near a watcher, how many may be missing from its screen.
+    pub missing: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            visible: 0.25,
+            jump_p99: 0.05,
+            jumps_per_minute: 1.0,
+            freeze: 0.3,
+            silence: 0.5,
+            missing: 1.0,
+        }
+    }
 }
 
 /// One entity in one picture.
@@ -72,6 +91,22 @@ struct Picture {
     entities: Vec<(EntityId, [f64; 2])>,
 }
 
+/// In the order in which it happened.
+#[derive(Debug)]
+enum Waiting {
+    Picture(Picture),
+    Left { watcher: EntityId, now: Duration },
+}
+
+impl Waiting {
+    fn since(&self) -> Duration {
+        match self {
+            Self::Picture(picture) => picture.now,
+            Self::Left { now, .. } => *now,
+        }
+    }
+}
+
 /// What the entities of one pace looked like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Movement {
@@ -84,7 +119,7 @@ pub struct Movement {
     pub jumps: u64,
     /// From where the server had the entity at the time of the picture, in meters.
     pub error: Spread,
-    /// How far the speed on screen is from the real one, in meters per second. Without the visible jumps and the
+    /// How far the velocity on screen is from the real one, in meters per second. Without the visible jumps and the
     /// pictures where the entity does not move: this is the jitter that the eye sees.
     pub jitter: Spread,
     /// How long an entity that moves stood still on screen, in seconds.
@@ -124,8 +159,15 @@ pub struct Report {
     pub delay: Spread,
     /// How far the time between two states is from the time between their ticks, in milliseconds.
     pub arrival_jitter: Spread,
+    /// How long a watcher went without a newer state, in milliseconds. A world that stops shows here, and only here:
+    /// nothing is known about where anyone should have been.
+    pub silence: Spread,
     /// Someone near who left the screen, but not the world.
     pub vanished: u64,
+    /// Those who were near a watcher, counted once per second.
+    pub near: u64,
+    /// Out of [`near`](Self::near), those who were not on its screen.
+    pub missing: u64,
     /// Entities in a picture that were not judged: nothing is known about them at that time, or the server itself put
     /// them elsewhere.
     pub unjudged: u64,
@@ -138,16 +180,29 @@ impl Report {
         }
         self.delay.merge(&other.delay);
         self.arrival_jitter.merge(&other.arrival_jitter);
+        self.silence.merge(&other.silence);
         self.vanished += other.vanished;
+        self.near += other.near;
+        self.missing += other.missing;
         self.unjudged += other.unjudged;
     }
 
-    /// Whether every pace stays within `limits`. A report where nothing moved proves nothing, so it does not pass.
+    /// Out of 100 who are near a watcher, how many are missing from its screen.
+    pub fn missing(&self) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "a figure to read")]
+        let (missing, near) = (self.missing as f64, self.near.max(1) as f64);
+        missing * 100.0 / near
+    }
+
+    /// Whether everything stays within `limits`. A report where nothing moved proves nothing, so it does not pass.
     pub fn passes(&self, limits: &Limits) -> bool {
         let moved = self.movements.keys().any(|pace| *pace != Pace::Standing);
         moved
+            && self.silence.most() <= limits.silence * 1000.0
+            && self.missing() <= limits.missing
             && self.movements.values().all(|movement| {
                 movement.jump.percentile(99) <= limits.jump_p99
+                    && movement.freezes.most() <= limits.freeze
                     && movement.jumps_per_minute() <= limits.jumps_per_minute
             })
     }
@@ -171,8 +226,11 @@ impl fmt::Display for Report {
         )?;
         writeln!(
             f,
-            "  {} vanished nearby, {} not judged",
-            self.vanished, self.unjudged
+            "  longest time without a state {:.0} ms, {:.2}% of those nearby missing, {} vanished, {} not judged",
+            self.silence.most(),
+            self.missing(),
+            self.vanished,
+            self.unjudged
         )?;
         writeln!(
             f,
@@ -220,11 +278,13 @@ struct Track {
 #[derive(Debug)]
 pub struct Judge {
     visible: f64,
-    waiting: VecDeque<Picture>,
+    waiting: VecDeque<Waiting>,
     /// By watcher.
     tracks: BTreeMap<EntityId, BTreeMap<EntityId, Track>>,
     /// The newest state of each watcher: its tick, in milliseconds, and when it came.
     states: BTreeMap<EntityId, (f64, Duration)>,
+    /// The second in which each watcher last looked for who is missing.
+    looked: BTreeMap<EntityId, u64>,
     report: Report,
 }
 
@@ -236,6 +296,7 @@ impl Judge {
             waiting: VecDeque::new(),
             tracks: BTreeMap::new(),
             states: BTreeMap::new(),
+            looked: BTreeMap::new(),
             report: Report::default(),
         }
     }
@@ -243,7 +304,9 @@ impl Judge {
     /// The watcher has a state of a newer tick, whose time is `at`.
     pub fn state(&mut self, now: Duration, watcher: EntityId, at: f64) {
         if let Some((before, came)) = self.states.insert(watcher, (at, now)) {
-            let off = milliseconds(now.saturating_sub(came)) - (at - before);
+            let silence = milliseconds(now.saturating_sub(came));
+            self.report.silence.add(silence);
+            let off = silence - (at - before);
             self.report.arrival_jitter.add(off.abs());
         }
     }
@@ -256,44 +319,60 @@ impl Judge {
         at: f64,
         entities: Vec<(EntityId, [f64; 2])>,
     ) {
-        self.waiting.push_back(Picture {
+        self.waiting.push_back(Waiting::Picture(Picture {
             watcher,
             now,
             at,
             entities,
-        });
+        }));
     }
 
-    /// The watcher left. The next picture of it is not compared with the last one.
-    pub fn leave(&mut self, watcher: EntityId) {
-        self.states.remove(&watcher);
-        self.waiting.retain(|picture| picture.watcher != watcher);
-        for track in self.tracks.remove(&watcher).unwrap_or_default().values() {
-            end_freeze(&mut self.report, track);
+    /// The watcher left. Its next picture is not compared with the last one.
+    pub fn leave(&mut self, now: Duration, watcher: EntityId) {
+        if let Some((_, came)) = self.states.remove(&watcher) {
+            self.report
+                .silence
+                .add(milliseconds(now.saturating_sub(came)));
         }
+        self.waiting.push_back(Waiting::Left { watcher, now });
     }
 
     /// Judges the pictures that are old enough. Call it before the truth forgets them.
     pub fn settle(&mut self, now: Duration, truth: &Truth) {
-        while self
-            .waiting
-            .front()
-            .is_some_and(|picture| picture.now + JUDGED_AFTER <= now)
-        {
-            if let Some(picture) = self.waiting.pop_front() {
-                self.judge(picture, truth);
+        while let Some(first) = self.waiting.pop_front() {
+            if first.since() + JUDGED_AFTER > now {
+                self.waiting.push_front(first);
+                break;
             }
+            self.take(first, truth);
         }
     }
 
-    pub fn report(mut self) -> Report {
+    /// Judges what is left. `truth` has to go as far as the last picture.
+    pub fn report(mut self, truth: &Truth) -> Report {
+        while let Some(first) = self.waiting.pop_front() {
+            self.take(first, truth);
+        }
         for track in self.tracks.values().flat_map(BTreeMap::values) {
             end_freeze(&mut self.report, track);
         }
         self.report
     }
 
+    fn take(&mut self, waiting: Waiting, truth: &Truth) {
+        match waiting {
+            Waiting::Picture(picture) => self.judge(picture, truth),
+            Waiting::Left { watcher, .. } => {
+                self.looked.remove(&watcher);
+                for track in self.tracks.remove(&watcher).unwrap_or_default().values() {
+                    end_freeze(&mut self.report, track);
+                }
+            }
+        }
+    }
+
     fn judge(&mut self, picture: Picture, truth: &Truth) {
+        self.look_around(&picture, truth);
         let Picture {
             watcher,
             now,
@@ -306,15 +385,18 @@ impl Judge {
         for (entity, position) in entities {
             let last = before.remove(&entity);
             let shown = Shown { now, at, position };
-            let Some(place) = truth.place(entity, at) else {
+            // Where it is now, and where it was in the last picture.
+            let place = truth.place(entity, at);
+            let before = last.and_then(|track| Some((track, truth.place(entity, track.last.at)?)));
+            let Some(place) = place else {
                 self.report.unjudged += 1;
                 if let Some(track) = last {
                     end_freeze(&mut self.report, &track);
                 }
                 continue;
             };
-            let track = match last {
-                Some(track) => self.step(track, shown, place, truth.place(entity, track.last.at)),
+            let track = match before {
+                Some((track, before)) => self.step(track, shown, place, before),
                 None => Track {
                     last: shown,
                     frozen: Duration::ZERO,
@@ -335,20 +417,55 @@ impl Judge {
         self.tracks.insert(watcher, tracks);
     }
 
-    /// From one picture of an entity to the next.
-    fn step(&mut self, track: Track, shown: Shown, real: Place, before: Option<Place>) -> Track {
+    /// How many of those who are near the watcher are missing from its picture. Once per second.
+    fn look_around(&mut self, picture: &Picture, truth: &Truth) {
+        let second = picture.now.as_secs();
+        // The first time, the watcher has only just arrived.
+        let Some(looked) = self.looked.insert(picture.watcher, second) else {
+            return;
+        };
+        let Some(own) = truth.place(picture.watcher, picture.at) else {
+            return;
+        };
+        if looked == second {
+            return;
+        }
+        for entity in truth.entities().filter(|&other| other != picture.watcher) {
+            let here = truth.place(entity, picture.at);
+            // Someone who has just appeared is still on the way.
+            let stays = truth.place(entity, picture.at - 1000.0).is_some();
+            if stays && here.is_some_and(|here| distance(here.position, own.position) < NEAR) {
+                self.report.near += 1;
+                let drawn = picture.entities.iter().any(|&(other, _)| other == entity);
+                self.report.missing += u64::from(!drawn);
+            }
+        }
+    }
+
+    /// From one picture of an entity to the next. `before` is where it really was in the last one.
+    fn step(&mut self, track: Track, shown: Shown, real: Place, before: Place) -> Track {
         let lasts = shown.now.saturating_sub(track.last.now);
         let seconds = lasts.as_secs_f64();
-        let way = distance(shown.position, track.last.position);
+        let way = from_to(track.last.position, shown.position);
+        // Where it really went, at the speed that the time between the pictures asks for: the clock of the screen can
+        // run a little faster or slower.
+        let passed = (shown.at - track.last.at) / 1000.0;
+        let right = from_to(before.position, real.position).map(|axis| {
+            if passed == 0.0 {
+                0.0
+            } else {
+                axis / passed * seconds
+            }
+        });
+        let off = distance(way, right);
+        let (way, along) = (length(way), way[0] * right[0] + way[1] * right[1]);
         // Between two pictures the real speed can change. The higher one is allowed.
-        let speed = before.map_or(real.speed, |before| before.speed.max(real.speed));
+        let speed = before.speed.max(real.speed);
         let pace = Pace::of(speed);
         let step = speed * seconds;
-        let jump = if way > step * (1.0 + UNEVEN) {
-            way - step
-        } else {
-            0.0
-        };
+        let too_far = way > step * (1.0 + UNEVEN);
+        let backward = along < 0.0 && way > step * UNEVEN;
+        let jump = if too_far || backward { off } else { 0.0 };
         let visible = jump >= self.visible;
         let moves = pace != Pace::Standing && real.speed >= STANDS;
         let frozen = moves && way < FROZEN_BELOW * real.speed * seconds;
@@ -359,7 +476,7 @@ impl Judge {
         movement.jumps += u64::from(visible);
         movement.error.add(distance(shown.position, real.position));
         if !visible && !frozen && seconds > 0.0 {
-            movement.jitter.add((way / seconds - real.speed).abs());
+            movement.jitter.add(off / seconds);
         }
         if !frozen {
             end_freeze(&mut self.report, &track);
@@ -383,6 +500,14 @@ fn end_freeze(report: &mut Report, track: &Track) {
     }
 }
 
+fn from_to(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [b[0] - a[0], b[1] - a[1]]
+}
+
+fn length(way: [f64; 2]) -> f64 {
+    way[0].hypot(way[1])
+}
+
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    length(from_to(a, b))
 }

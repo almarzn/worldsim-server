@@ -38,6 +38,10 @@ impl Truth {
             .insert(tick.0, place);
     }
 
+    pub(crate) fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.entities.keys().copied()
+    }
+
     /// Forgets what is too old to be asked for.
     pub fn forget(&mut self, now: Tick) {
         let oldest = now.0.saturating_sub(KEPT);

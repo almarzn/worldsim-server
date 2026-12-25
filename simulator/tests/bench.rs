@@ -6,7 +6,7 @@
     reason = "test helpers, with small and exact numbers"
 )]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_bus::{Faults, MemoryNetwork, Place};
 use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish, ZoneId};
@@ -19,11 +19,6 @@ use worldsim_world_messages::Timestamp;
 use worldsim_zone_server::{Body, Simulation};
 
 const VISIBLE: f64 = 0.25;
-const LIMITS: Limits = Limits {
-    visible: VISIBLE,
-    jump_p99: 0.05,
-    jumps_per_minute: 1.0,
-};
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -51,11 +46,7 @@ fn a_recording_is_the_same_after_a_file() {
     let mut file = Vec::new();
     recording.write(&mut file).unwrap();
     let read = Recording::read(file.as_slice()).unwrap();
-    assert_eq!(read.events().len(), recording.events().len());
-    for (read, event) in read.events().iter().zip(recording.events()) {
-        assert_eq!((read.player, read.act), (event.player, event.act));
-        assert_eq!(read.at.as_millis(), event.at.as_millis());
-    }
+    assert_eq!(read, recording);
 }
 
 #[test]
@@ -106,22 +97,36 @@ fn what_a_zone_hears_gives_the_crowd_back() {
     let recording = pattern(10, 30);
     // As clients do: the wish of the moment, 20 times per second.
     let mut recorder = Recorder::default();
-    let mut there: std::collections::BTreeMap<u32, Wish> = std::collections::BTreeMap::new();
+    let mut there: BTreeMap<u32, Wish> = BTreeMap::new();
+    let mut visits = BTreeMap::new();
     let mut events = recording.events().iter().peekable();
     for step in 0..=700_u32 {
         let now = ms(50) * step;
         while let Some(event) = events.next_if(|event| event.at <= now) {
             match event.act {
-                Act::Arrives => there.insert(event.player, Wish::STAY),
-                Act::Wishes(wish) => there.insert(event.player, wish),
-                Act::Leaves => there.remove(&event.player),
-            };
+                Act::Arrives => {
+                    // Each visit is another connection.
+                    *visits.entry(event.player).or_insert(0_u64) += 1;
+                    there.insert(event.player, Wish::STAY);
+                }
+                Act::Wishes(wish) => {
+                    there.insert(event.player, wish);
+                }
+                Act::Leaves => {
+                    there.remove(&event.player);
+                }
+            }
         }
         for (&player, &wish) in &there {
             let entity = EntityId(5000 - u64::from(player));
-            recorder.hear(now, entity, (1, step + 1), wish);
+            recorder.hear(now, entity, (visits[&player], step + 1), wish);
             // A copy that comes late changes nothing.
-            recorder.hear(now, entity, (1, step), Wish::new(1.0, 1.0).unwrap());
+            recorder.hear(
+                now,
+                entity,
+                (visits[&player], step),
+                Wish::new(1.0, 1.0).unwrap(),
+            );
         }
     }
     let heard = recorder.finish().unwrap();
@@ -142,6 +147,11 @@ fn what_a_zone_hears_gives_the_crowd_back() {
     let (heard_wishes, sent) = (wishes(&heard), wishes(&recording));
     assert!(heard_wishes.len() * 100 >= sent.len() * 95);
     assert!(heard_wishes.iter().all(|wish| sent.contains(wish)));
+    let arrivals = |recording: &Recording| {
+        let events = recording.events().iter();
+        events.filter(|event| event.act == Act::Arrives).count()
+    };
+    assert_eq!(arrivals(&heard), arrivals(&recording));
     let most = recording.most_players();
     assert!((most - 1..=most + 1).contains(&heard.most_players()));
 }
@@ -241,7 +251,8 @@ fn watch(drawn: impl Fn(u64, f64) -> Option<f64>) -> Report {
         }
         judge.settle(now, &truth);
     }
-    judge.report()
+    judge.leave(ms(10_000), WATCHER);
+    judge.report(&truth)
 }
 
 #[test]
@@ -253,7 +264,7 @@ fn a_constant_speed_seen_as_such_passes() {
     assert!(runner.error.most() < 0.001, "{report}");
     assert!(runner.jitter.most() < 0.01, "{report}");
     assert_eq!((report.vanished, report.unjudged), (0, 0));
-    assert!(report.passes(&LIMITS));
+    assert!(report.passes(&Limits::default()));
 }
 
 #[test]
@@ -264,7 +275,7 @@ fn a_jump_is_found_with_its_size() {
     assert_eq!(runner.jumps, 1);
     assert!((runner.jump.most() - 2.0).abs() < 0.01, "{report}");
     assert!((runner.error.most() - 2.0).abs() < 0.01, "{report}");
-    assert!(!report.passes(&LIMITS));
+    assert!(!report.passes(&Limits::default()));
 }
 
 #[test]
@@ -287,6 +298,58 @@ fn a_freeze_is_found_with_its_length_and_the_jump_that_ends_it() {
     assert_eq!(runner.freezes.count(), 1, "{report}");
     assert!((0.45..=0.5).contains(&runner.freezes.most()), "{report}");
     assert_eq!(runner.jumps, 1);
+}
+
+#[test]
+fn an_entity_that_never_moves_again_fails() {
+    // It stops as it leaves the watcher's sight, without a jump to end it.
+    let report = watch(|time, real| Some(if time < 5000 { real } else { SPEED * 4.9 }));
+    assert_eq!(report.movements[&Pace::Slow].jumps, 0);
+    assert!(!report.passes(&Limits::default()), "{report}");
+}
+
+#[test]
+fn a_step_backward_is_a_jump_even_as_long_as_a_step_forward() {
+    let back = |time: u64| {
+        if time.is_multiple_of(2000) {
+            0.192
+        } else {
+            0.0
+        }
+    };
+    let report = watch(|time, real| Some(real - back(time)));
+    let runner = &report.movements[&Pace::Slow];
+    assert!((runner.jump.most() - 0.192).abs() < 0.01, "{report}");
+}
+
+#[test]
+fn what_happens_just_before_a_watcher_leaves_is_judged() {
+    let report = watch(|time, real| Some(if time < 9700 { real } else { real + 2.0 }));
+    assert_eq!(report.movements[&Pace::Slow].jumps, 1);
+}
+
+#[test]
+fn someone_near_who_is_never_drawn_is_missing() {
+    let report = watch(|_, _| None);
+    // Under 50 m for 8 s.
+    assert!((6..=8).contains(&report.missing), "{report}");
+    assert_eq!(report.missing, report.near);
+    assert_eq!(watch(|_, real| Some(real)).missing, 0);
+}
+
+#[test]
+fn a_world_that_stops_fails() {
+    let mut judge = Judge::new(VISIBLE);
+    for time in [0, 50, 100] {
+        judge.state(ms(time), WATCHER, time as f64);
+    }
+    judge.leave(ms(3100), WATCHER);
+    let report = judge.report(&Truth::default());
+    assert!(report.silence.most() > 2999.0);
+    let mut moving = watch(|_, real| Some(real));
+    assert!(moving.passes(&Limits::default()));
+    moving.merge(&report);
+    assert!(!moving.passes(&Limits::default()));
 }
 
 #[test]
@@ -340,7 +403,7 @@ fn nobody_is_blamed_for_what_the_server_does() {
         }
         judge.settle(now, &truth);
     }
-    let report = judge.report();
+    let report = judge.report(&truth);
     assert_eq!(
         report.movements.keys().collect::<Vec<_>>(),
         [&Pace::Standing]
@@ -348,7 +411,7 @@ fn nobody_is_blamed_for_what_the_server_does() {
     assert_eq!(report.movements[&Pace::Standing].jump.most(), 0.0);
     assert!((1..=10).contains(&report.unjudged), "{report}");
     // Nothing moved, so nothing is proven.
-    assert!(!report.passes(&LIMITS));
+    assert!(!report.passes(&Limits::default()));
 }
 
 #[test]
@@ -389,7 +452,7 @@ fn scene(quality: Quality, seconds: u64) -> Report {
 #[test]
 fn on_a_perfect_connection_a_constant_speed_stays_one() {
     let report = scene(Quality::PERFECT, 8);
-    assert!(report.passes(&LIMITS), "{report}");
+    assert!(report.passes(&Limits::default()), "{report}");
     for pace in [Pace::Standing, Pace::Slow, Pace::Fast] {
         let movement = &report.movements[&pace];
         // Two others in sight of each.
@@ -404,7 +467,7 @@ fn on_a_perfect_connection_a_constant_speed_stays_one() {
 #[test]
 fn a_poor_connection_is_found_out() {
     let report = scene(Quality::named("poor").unwrap(), 20);
-    assert!(!report.passes(&LIMITS), "{report}");
+    assert!(!report.passes(&Limits::default()), "{report}");
     assert!(report.movements[&Pace::Fast].jumps > 0);
     assert!(report.arrival_jitter.percentile(99) > 40.0);
 }

@@ -27,6 +27,8 @@ const ROUND: Duration = Duration::from_micros(500);
 const SETTLE: Duration = Duration::from_secs(1);
 /// After the last tick, for what is still on its way.
 const DRAIN: Duration = Duration::from_secs(5);
+/// Out of 100 ghosts. A few may be lost, but not a neighbor who goes away for seconds.
+const MOST_LOST: u64 = 1;
 /// A zone this late for its tick measures the machine, not the bus, in milliseconds.
 const TOO_LATE: f64 = 10.0;
 
@@ -35,7 +37,7 @@ pub(crate) fn load(mut options: Options) -> Outcome {
     let players: u32 = options.or("players", 10_000)?;
     let zones: u32 = options.or("zones", 16)?;
     let scales: Vec<f64> = options.list("scales", "0.5,1,2")?;
-    let lasts = Duration::from_secs(options.or("seconds", 10)?);
+    let lasts = options.seconds("seconds", 10)?;
     options.done()?;
 
     let mut out = io::stdout();
@@ -90,6 +92,10 @@ pub(crate) fn load(mut options: Options) -> Outcome {
             },
         )?;
         all_arrive &= missing == 0 && unanswered == 0;
+        if lost * 100 > heard.ghosts_sent * MOST_LOST {
+            writeln!(out, "FAIL: more than {MOST_LOST}% of the ghosts are lost")?;
+            all_arrive = false;
+        }
     }
     writeln!(
         out,

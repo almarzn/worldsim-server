@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, error::Error, fmt::Display, str::FromStr};
+use std::{collections::BTreeMap, error::Error, fmt::Display, str::FromStr, time::Duration};
 
 /// What the command line says, as `--name value`.
 pub(crate) struct Options(BTreeMap<String, String>);
@@ -32,6 +32,14 @@ impl Options {
         self.0
             .remove(name)
             .map_or(Ok(default), |value| parse(name, &value))
+    }
+
+    /// A time in seconds, and never zero: a run without time measures nothing.
+    pub(crate) fn seconds(&mut self, name: &str, default: u64) -> Result<Duration, Box<dyn Error>> {
+        match self.or(name, default)? {
+            0 => Err(format!("--{name} cannot be 0").into()),
+            seconds => Ok(Duration::from_secs(seconds)),
+        }
     }
 
     pub(crate) fn needed<T: FromStr<Err: Display>>(

@@ -593,11 +593,12 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 
 | Measurement | How | Starting limit |
 | --- | --- | --- |
-| Jump | An entity goes more than half as far again as its real speed allows between two pictures | 99% of pictures under 5 cm, and at most 1 of 25 cm per minute for each entity |
-| Freeze | It moves in the world, and stands still on screen for 100 ms or more | Tracked |
-| Jitter | The speed on screen less the real one, and the states that arrive off beat | Tracked |
+| Jump | Between two pictures, an entity goes more than half as far again as its real speed allows, or goes backward | 99% of pictures under 5 cm, and at most 1 of 25 cm per minute for each entity |
+| Freeze | It moves in the world, and stands still on screen for 100 ms or more | 0.3 s at most |
+| Jitter | The velocity on screen less the real one, and the states that arrive off beat | Tracked |
 | Error | From where the zone had it to where it is drawn | Tracked |
-| Vanished | It leaves the screen and not the world, less than 50 m away | Tracked |
+| Missing | Those less than 50 m away who are not on screen, counted once per second | Under 1% |
+| Silence | The time without a newer state. It shows a world that stops | 0.5 s at most |
 
 The first test is players at a constant speed: they must be seen at that same speed. Shots have no path in the world yet, so fast players stand in for them, up to 100 m/s.
 
