@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 
 use common::{Block, Random, geometry, walker, world};
 use worldsim_core::{EntityId, Tick, Wish};
@@ -260,6 +260,57 @@ fn the_same_inputs_give_the_same_states_bit_for_bit() {
     assert!(first.len() > 40_000);
     assert!(first == run(5), "two runs differ");
     assert!(first != run(6), "the seed changes nothing");
+}
+
+/// 1,000 players who walk and turn among blocks. Returns every state of every tick.
+fn run_on(threads: usize) -> Vec<[u32; 9]> {
+    let mut random = Random(9);
+    let blocks: Vec<Block> = (0..60)
+        .map(|_| {
+            Block::new(
+                (random.between(-40.0, 40.0), random.between(-40.0, 40.0)),
+                (random.between(0.2, 3.0), random.between(0.2, 3.0)),
+                random.between(0.0, 3.0),
+            )
+        })
+        .collect();
+    let threads = NonZeroUsize::new(threads).expect("at least one");
+    let mut simulation = plain(50.0, &blocks).on_threads(threads).expect("threads");
+    let mut states = Vec::new();
+    for tick in 0..60 {
+        let inputs: Vec<Input> = (0..1000)
+            .filter_map(|entity| {
+                let (east, north) = random.direction();
+                let turns = tick < 6 || random.below(8) == 0;
+                turns.then(|| input(entity, 1, tick, wish(east, north)))
+            })
+            .collect();
+        step(&mut simulation, &inputs);
+        states.extend(simulation.walkers().map(|walker| {
+            let s = walker.state;
+            [
+                u32::try_from(s.id.0).expect("small"),
+                walker.sequence,
+                s.position.x.to_bits(),
+                s.position.y.to_bits(),
+                s.position.z.to_bits(),
+                s.velocity.x.to_bits(),
+                s.velocity.y.to_bits(),
+                s.velocity.z.to_bits(),
+                s.heading.to_bits(),
+            ]
+        }));
+    }
+    states
+}
+
+#[test]
+fn any_number_of_threads_gives_the_same_states_bit_for_bit() {
+    let one = run_on(1);
+    assert!(one.len() > 50_000, "{} states", one.len());
+    for threads in [2, 3, 8] {
+        assert!(one == run_on(threads), "{threads} threads differ from one");
+    }
 }
 
 #[test]

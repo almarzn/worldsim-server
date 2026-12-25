@@ -49,21 +49,10 @@ impl Body {
         self.top_speed
     }
 
-    /// The center of a ball around the whole body, and its radius.
-    fn around(self, feet: Vec3, reach: f32) -> Ball {
-        let half = self.height / 2.0;
-        Ball {
-            center: raise(feet, half),
-            radius: half.hypot(self.radius) + reach,
-        }
-    }
-
     /// Whether the body stands there without overlapping an obstacle, over ground.
     pub(crate) fn fits(self, world: &dyn Collisions, feet: Vec3) -> Option<Vec3> {
         let feet = on_ground(world, feet)?;
-        let clear = world.contacts(self.around(feet, 0.0)).is_empty()
-            || self.overlap(world, feet).is_none();
-        clear.then_some(feet)
+        self.overlap(world, feet).is_none().then_some(feet)
     }
 
     /// An overlap that is more than a touch, the worst of its ball.
@@ -123,13 +112,16 @@ pub fn walk(world: &dyn Collisions, body: Body, from: Vec3, east: f32, north: f3
     }
     let share = (stride / length).min(1.0 / f32::from(moves));
     let (east, north) = (east * share, north * share);
-    // Most walkers have nothing near them: one question then covers the whole way.
-    let open = world
-        .contacts(body.around(from, length.min(f32::from(moves) * stride) + GAP))
-        .is_empty();
     let mut at = from;
     for _ in 0..moves {
-        let next = advance(world, body, at, (east, north), open);
+        // One look at the world around answers every question of the move. Whoever is pushed out
+        // of this box went too far, and is not moved.
+        let side = body.radius + stride + GAP;
+        let near = world.part(
+            Vec3::new(at.x - side, at.y - side, at.z - STEP),
+            Vec3::new(at.x + side, at.y + side, at.z + body.height + STEP),
+        );
+        let next = advance(near.as_ref(), body, at, (east, north));
         if next == at {
             break;
         }
@@ -139,14 +131,8 @@ pub fn walk(world: &dyn Collisions, body: Body, from: Vec3, east: f32, north: f3
 }
 
 /// One short move, or as much of it as there is room for.
-fn advance(
-    world: &dyn Collisions,
-    body: Body,
-    at: Vec3,
-    (east, north): (f32, f32),
-    open: bool,
-) -> Vec3 {
-    if let Some(reached) = settle(world, body, at, (east, north), open) {
+fn advance(world: &dyn Collisions, body: Body, at: Vec3, (east, north): (f32, f32)) -> Vec3 {
+    if let Some(reached) = settle(world, body, at, (east, north)) {
         return reached;
     }
     // The ground stops it, or two walls at once. Try along each axis of what is left, then less far.
@@ -159,7 +145,7 @@ fn advance(
     slides.sort_by(|a, b| b.0.hypot(b.1).total_cmp(&a.0.hypot(a.1)));
     slides
         .into_iter()
-        .find_map(|slide| settle(world, body, at, slide, open))
+        .find_map(|slide| settle(world, body, at, slide))
         .unwrap_or(at)
 }
 
@@ -169,28 +155,25 @@ fn settle(
     body: Body,
     from: Vec3,
     (east, north): (f32, f32),
-    open: bool,
 ) -> Option<Vec3> {
     let mut to = Vec3::new(from.x + east, from.y + north, from.z);
-    if !open {
-        let mut pushes = 0;
-        while let Some(contact) = body.overlap(world, to) {
-            let flat = contact.normal.x.hypot(contact.normal.y);
-            if pushes == 4 || flat < 0.1 {
-                return None;
-            }
-            pushes += 1;
-            let push = (contact.depth + GAP) / flat / flat;
-            to.x += contact.normal.x * push;
-            to.y += contact.normal.y * push;
-        }
-        // Never thrown further than it walks, nor backwards.
-        let (moved_east, moved_north) = (to.x - from.x, to.y - from.y);
-        let asked = east.hypot(north);
-        let forward = (moved_east * east + moved_north * north) / asked;
-        if moved_east.hypot(moved_north) > asked + GAP || forward < -GAP {
+    let mut pushes = 0;
+    while let Some(contact) = body.overlap(world, to) {
+        let flat = contact.normal.x.hypot(contact.normal.y);
+        if pushes == 4 || flat < 0.1 {
             return None;
         }
+        pushes += 1;
+        let push = (contact.depth + GAP) / flat / flat;
+        to.x += contact.normal.x * push;
+        to.y += contact.normal.y * push;
+    }
+    // Never thrown further than it walks, nor backwards.
+    let (moved_east, moved_north) = (to.x - from.x, to.y - from.y);
+    let asked = east.hypot(north);
+    let forward = (moved_east * east + moved_north * north) / asked;
+    if moved_east.hypot(moved_north) > asked + GAP || forward < -GAP {
+        return None;
     }
     on_ground(world, to)
 }

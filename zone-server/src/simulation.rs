@@ -1,13 +1,13 @@
 //! The players of one zone, one tick at a time.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, Wish};
 
 use crate::{
     Body, World,
+    crew::{Crew, Move},
     places::{Places, Taken},
-    walk,
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -68,8 +68,9 @@ fn neighborhood(position: Vec3) -> (i32, i32) {
 }
 
 pub struct Simulation {
-    world: World,
+    world: Arc<World>,
     body: Body,
+    crew: Crew,
     places: Places,
     /// The tick of the load: what was sent before it was aimed at another world.
     loaded: Tick,
@@ -83,8 +84,9 @@ pub struct Simulation {
 impl Simulation {
     pub fn new(world: World, body: Body, loaded: Tick) -> Self {
         Self {
-            world,
+            world: Arc::new(world),
             body,
+            crew: Crew::default(),
             places: Places::new(body),
             loaded,
             tick: loaded,
@@ -92,6 +94,12 @@ impl Simulation {
             left: BTreeMap::new(),
             turned_away: 0,
         }
+    }
+
+    /// Walks everyone on this many threads, instead of one. The states stay the same.
+    pub fn on_threads(self, threads: NonZeroUsize) -> io::Result<Self> {
+        let crew = Crew::new(threads)?;
+        Ok(Self { crew, ..self })
     }
 
     pub fn tick(&self) -> Tick {
@@ -175,26 +183,31 @@ impl Simulation {
         // Nobody is in anybody's way, so the order changes nothing else.
         let mut players: Vec<&mut Player> = self.players.values_mut().collect();
         players.sort_by_cached_key(|player| neighborhood(player.position));
-        for player in players {
-            if self.tick.0 - player.heard.0 >= STOPS_AFTER {
-                player.wish = Wish::STAY;
-            }
-            let (east, north) = (player.wish.east(), player.wish.north());
-            if east != 0.0 || north != 0.0 {
-                player.heading = north.atan2(east);
-            }
+        let moves = players
+            .iter_mut()
+            .map(|player| {
+                if self.tick.0 - player.heard.0 >= STOPS_AFTER {
+                    player.wish = Wish::STAY;
+                }
+                let (east, north) = (player.wish.east(), player.wish.north());
+                if east != 0.0 || north != 0.0 {
+                    player.heading = north.atan2(east);
+                }
+                Move {
+                    from: player.position,
+                    east: east * stride,
+                    north: north * stride,
+                }
+            })
+            .collect();
+        let ends = self.crew.walk(&self.world, self.body, moves);
+        for (player, end) in players.into_iter().zip(ends) {
             let from = player.position;
-            player.position = walk(
-                self.world.collisions.as_ref(),
-                self.body,
-                from,
-                east * stride,
-                north * stride,
-            );
+            player.position = end;
             player.velocity = Vec3::new(
-                (player.position.x - from.x) * per_second,
-                (player.position.y - from.y) * per_second,
-                (player.position.z - from.z) * per_second,
+                (end.x - from.x) * per_second,
+                (end.y - from.y) * per_second,
+                (end.z - from.z) * per_second,
             );
         }
     }
@@ -213,18 +226,23 @@ impl Simulation {
                 continue;
             };
             taken.add(position);
-            self.left.remove(&input.entity);
-            self.players.insert(
-                input.entity,
-                Player {
-                    position,
-                    velocity: Vec3::default(),
-                    heading: 0.0,
-                    wish: input.wish,
-                    number: input.number(),
-                    heard: self.tick,
-                },
-            );
+            self.enter(input, position);
         }
+    }
+
+    /// Puts an entity at a place where its body is known to fit.
+    pub fn enter(&mut self, input: &Input, position: Vec3) {
+        self.left.remove(&input.entity);
+        self.players.insert(
+            input.entity,
+            Player {
+                position,
+                velocity: Vec3::default(),
+                heading: 0.0,
+                wish: input.wish,
+                number: input.number(),
+                heard: self.tick,
+            },
+        );
     }
 }
