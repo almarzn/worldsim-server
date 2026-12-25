@@ -5,14 +5,19 @@
 //! server, so that a player can never pass for the zone.
 //!
 //! It holds nothing about the world that the zone cannot say again: who is connected, and the newest states heard.
+//!
+//! It numbers its connections from its own clock until the snapshot store does. That clock can be wrong: see
+//! `proofs/connection`.
 
 mod cookie;
 mod nearby;
 mod round;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    thread,
     time::Duration,
 };
 
@@ -22,8 +27,9 @@ use worldsim_network::{
 };
 
 use cookie::Cookies;
-use round::Heards;
+use nearby::Found;
 pub use round::SIGHT;
+use round::{Heards, Round};
 
 /// What a player may be sent in one second, in bytes, with the UDP and IP headers: 1 Mbit.
 pub const BYTES_PER_SECOND: u64 = 125_000;
@@ -42,10 +48,14 @@ const BETWEEN_ROUNDS: Duration = Duration::from_millis(40);
 const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How many datagrams of each side one [`Gateway::step`] reads before it goes on, so that a flood cannot hold it.
 const PER_STEP: usize = 4096;
-/// A round can take longer than a socket can hold what arrives. So it stops this often, in players, to empty both.
-const READ_EVERY: usize = 16;
-/// How many datagrams of each side it takes each time.
+/// The threads of a round take this many players at a time.
+const BATCH: usize = 16;
+/// A round can take longer than a socket can hold what arrives. So after each batch, it takes up to this many
+/// datagrams of each side.
 const PER_READ: usize = 256;
+/// A raised connection number gets a random part up to this much, so that two gateways that raise one at the same time
+/// hardly ever give the same. In milliseconds, as the numbers are, it stays close to the clock.
+const APART: u64 = 1000;
 /// The most that waits for the end of a round. What comes beyond is lost, as in a full socket.
 const MOST_WAITING: usize = 4 * PER_STEP;
 
@@ -60,6 +70,9 @@ pub struct Config {
     pub zone: SocketAddr,
     /// Nobody gets a session beyond this many.
     pub most_players: usize,
+    /// How many threads share the work of a round, if [`Datagrams::for_another_thread`] lets more than one send. What
+    /// each player gets does not depend on it.
+    pub threads: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,6 +91,8 @@ struct Player {
     nonce: u64,
     entity: EntityId,
     connection: ConnectionId,
+    /// The zone has said that this connection has the entity.
+    had: bool,
     standing: Standing,
     heard_at: Duration,
     sent_at: Duration,
@@ -96,7 +111,7 @@ impl Player {
         self.credited_at = now;
     }
 
-    fn send(&mut self, now: Duration, datagram: &[u8], to: &mut impl Datagrams) {
+    fn send(&mut self, now: Duration, datagram: &[u8], to: &mut (impl Datagrams + ?Sized)) {
         let cost = (datagram.len() + header(self.address)) as u64;
         self.credit = self.credit.saturating_sub(cost);
         self.sent_at = now;
@@ -248,23 +263,40 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 if !moved {
                     player.heard_at = now;
                 }
-                let (entity, connection) = (player.entity, player.connection);
+                let (entity, mut connection) = (player.entity, player.connection);
+                let controller = self.heard.controller(entity);
+                player.had |= controller.is_some_and(|(of, _)| of == connection);
+                let later = controller.filter(|&(of, _)| of > connection);
                 let standing = player.standing;
-                if standing == Standing::Replaced || self.heard.later_than(entity, connection) {
+                if standing == Standing::Replaced || (later.is_some() && player.had) {
                     self.replace(session);
                     answer(ToClient::Replaced { session }, players);
-                } else if moved {
-                    answer(ToClient::Gone { session }, players);
-                } else if standing == Standing::Plays || self.take_over(session, players) {
-                    let input = ToZone::Input {
-                        entity,
-                        connection,
-                        sequence,
-                        seen,
-                        wish,
-                    };
-                    zone.send(self.config.zone, &input.encode());
+                    return;
                 }
+                if moved {
+                    answer(ToClient::Gone { session }, players);
+                    return;
+                }
+                if standing != Standing::Plays && !self.take_over(session, players) {
+                    return;
+                }
+                if let Some((of, since)) = later {
+                    // The zone never had this connection, so the other one was there first, and a clock is wrong. An
+                    // input from before the player saw the other in control may be a late one, of a client that has
+                    // left through another gateway. The next ones will do.
+                    if seen < since {
+                        return;
+                    }
+                    connection = self.raise(session, of);
+                }
+                let input = ToZone::Input {
+                    entity,
+                    connection,
+                    sequence,
+                    seen,
+                    wish,
+                };
+                zone.send(self.config.zone, &input.encode());
             }
             FromClient::Bye { session } => {
                 if self
@@ -329,6 +361,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 nonce,
                 entity,
                 connection: ConnectionId(self.last_connection),
+                had: false,
                 standing: Standing::Waits,
                 heard_at: now,
                 sent_at: now,
@@ -367,6 +400,17 @@ impl<R: FnMut() -> u64> Gateway<R> {
             }
         }
         wins
+    }
+
+    /// Gives `session` a connection number above `other`, as if it had just connected.
+    fn raise(&mut self, session: Session, other: ConnectionId) -> ConnectionId {
+        let above = 1 + (self.random)() % APART;
+        self.last_connection = self.last_connection.max(other.0).saturating_add(above);
+        let connection = ConnectionId(self.last_connection);
+        if let Some(player) = self.players.get_mut(&session) {
+            player.connection = connection;
+        }
+        connection
     }
 
     fn replace(&mut self, session: Session) {
@@ -435,7 +479,11 @@ impl<R: FnMut() -> u64> Gateway<R> {
 
     fn round(&mut self, now: Duration, players: &mut impl Datagrams, zone: &mut impl Datagrams) {
         let round = self.heard.round();
-        let playing: BTreeSet<Session> = self.playing.values().copied().collect();
+        let mut playing: Vec<&mut Player> = self
+            .players
+            .values_mut()
+            .filter(|player| player.standing == Standing::Plays)
+            .collect();
         if playing.is_empty() {
             return;
         }
@@ -443,33 +491,58 @@ impl<R: FnMut() -> u64> Gateway<R> {
         // the same players who miss the rest.
         self.rounds += 1;
         let mixed = self.rounds.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
-        let start = playing
-            .iter()
-            .nth(usize::try_from(mixed).unwrap_or(0) % playing.len())
-            .copied()
-            .unwrap_or(Session(0));
-        let mut found = Vec::new();
-        let order = playing.range(start..).chain(playing.range(..start));
-        for (served, session) in order.enumerate() {
-            if served % READ_EVERY == READ_EVERY - 1 {
+        let start = usize::try_from(mixed).unwrap_or(0) % playing.len();
+        playing.rotate_left(start);
+
+        let threads = self.config.threads.min(playing.len().div_ceil(BATCH));
+        let batches = Mutex::new(playing.chunks_mut(BATCH));
+        let next = || {
+            batches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next()
+        };
+        let (round, heard) = (&round, &self.heard);
+        thread::scope(|scope| {
+            for _ in 1..threads {
+                let Some(mut sender) = players.for_another_thread() else {
+                    break;
+                };
+                scope.spawn(move || {
+                    let mut space = Vec::new();
+                    while let Some(batch) = next() {
+                        serve(now, batch, round, heard, &mut space, &mut *sender);
+                    }
+                });
+            }
+            let mut space = Vec::new();
+            while let Some(batch) = next() {
+                serve(now, batch, round, heard, &mut space, players);
                 read_ahead(&mut self.waiting, self.config.zone, players, zone);
             }
-            let Some(player) = self.players.get_mut(session) else {
-                continue;
-            };
-            player.refill(now);
-            let datagrams = round.datagrams(
-                &self.heard,
-                player.entity,
-                player.connection,
-                usize::try_from(player.credit).unwrap_or(0),
-                header(player.address),
-                &mut found,
-            );
-            for datagram in datagrams {
-                player.send(now, &datagram, players);
-            }
-        }
+        });
+    }
+}
+
+fn serve(
+    now: Duration,
+    batch: &mut [&mut Player],
+    round: &Round,
+    heard: &Heards,
+    space: &mut Vec<Found>,
+    to: &mut (impl Datagrams + ?Sized),
+) {
+    for player in batch {
+        player.refill(now);
+        round.datagrams(
+            heard,
+            player.entity,
+            player.connection,
+            usize::try_from(player.credit).unwrap_or(0),
+            header(player.address),
+            space,
+            |datagram| player.send(now, datagram, to),
+        );
     }
 }
 

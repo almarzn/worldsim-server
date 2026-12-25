@@ -1,6 +1,9 @@
 //! The real sockets, on the loopback.
 
-use worldsim_network::{Datagrams, MAX_DATAGRAM, Udp};
+use worldsim_core::{EntityId, EntityState, Tick, Vec3};
+use worldsim_network::{
+    ConnectionId, Datagrams, FromZone, MAX_DATAGRAM, Sequence, Udp, ZoneEntity,
+};
 
 #[test]
 fn datagrams_cross_the_loopback_and_long_ones_are_dropped() {
@@ -26,4 +29,56 @@ fn datagrams_cross_the_loopback_and_long_ones_are_dropped() {
     }
     assert_eq!(got, Some((from, vec![3; MAX_DATAGRAM])));
     assert_eq!(other.receive(), None);
+}
+
+#[test]
+fn another_thread_sends_from_the_same_address() {
+    let any = "127.0.0.1:0".parse().unwrap();
+    let one = Udp::bind(any).unwrap();
+    let mut other = Udp::bind(any).unwrap();
+    let to = other.address().unwrap();
+    let mut second = one.for_another_thread().unwrap();
+    std::thread::spawn(move || second.send(to, &[4]))
+        .join()
+        .unwrap();
+    assert_eq!(other.receive(), Some((one.address().unwrap(), vec![4])));
+}
+
+/// Two ticks of a full zone, while a gateway is busy with something else.
+#[test]
+fn a_burst_of_states_waits_for_a_gateway_that_does_not_read() {
+    let any = "127.0.0.1:0".parse().unwrap();
+    let mut gateway = Udp::bind(any).unwrap();
+    let to = gateway.address().unwrap();
+    let mut zone = Udp::bind(any).unwrap();
+    let states = (0..10_000_u16)
+        .map(|n| ZoneEntity {
+            state: EntityState {
+                id: EntityId(u64::from(n)),
+                position: Vec3::new(f32::from(n), 2000.0, 30.0),
+                velocity: Vec3::new(1.2, -0.7, 0.0),
+                heading: 2.0,
+            },
+            controlled: Some((ConnectionId(1_700_000_000_000), Sequence(1000))),
+        })
+        .collect();
+    let burst = FromZone::States {
+        tick: Tick(34_000_000_000),
+        states,
+    }
+    .encode();
+    assert!(burst.len() > 200, "{}", burst.len());
+    for datagram in burst.iter().chain(&burst) {
+        zone.send(to, datagram);
+    }
+    let mut got = Vec::new();
+    while let Some((_, datagram)) = gateway.receive() {
+        got.push(datagram);
+    }
+    if gateway.small_buffers().is_none() {
+        assert!(got.iter().eq(burst.iter().chain(&burst)), "{}", got.len());
+    } else {
+        // Linux holds 92 unasked, and 184 when it is asked under its usual limit of 208 KiB.
+        assert!(got.len() >= 180, "{}", got.len());
+    }
 }

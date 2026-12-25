@@ -5,9 +5,9 @@ use std::f32::consts::TAU;
 use prost::Message;
 use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
 use worldsim_network::{
-    ConnectionId, DecodeError, FromClient, FromZone, HELLO_SIZE, MAX_COORDINATE, MAX_DATAGRAM,
-    MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence, Session, ToClient, ToZone,
-    ZoneEntity,
+    ConnectionId, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE, MAX_COORDINATE,
+    MAX_DATAGRAM, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence, Session, ToClient,
+    ToZone, ZoneEntity, encode_state,
 };
 
 struct Random(u64);
@@ -251,6 +251,42 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                 assert_close(sent, got);
             }
         }
+    }
+}
+
+/// The gateway encodes each entity once and copies its bytes. What a client gets must not show it.
+#[test]
+fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
+    let mut random = Random(4);
+    for round in 0..2000 {
+        let entities: Vec<EntityState> = (0..random.below(130))
+            .map(|_| match random.below(4) {
+                0 => largest(),
+                // Every field at 0 is left out.
+                1 => EntityState {
+                    id: EntityId(0),
+                    position: Vec3::default(),
+                    velocity: Vec3::default(),
+                    heading: 0.0,
+                },
+                _ => random.entity(),
+            })
+            .collect();
+        let tick = [Tick(0), Tick(1), Tick(34_000_000_000), Tick(u64::MAX)][random.below(4)];
+        let applied = [None, Some(Sequence(0)), Some(Sequence(u32::MAX))][random.below(3)];
+
+        let encoded: Vec<EncodedEntity> = entities.iter().map(EncodedEntity::new).collect();
+        let mut copied = Vec::new();
+        encode_state(tick, applied, &encoded, |datagram| {
+            copied.push(datagram.to_vec());
+        });
+        let whole = ToClient::State {
+            tick,
+            applied,
+            entities,
+        }
+        .encode();
+        assert!(copied == whole, "round {round}, {} entities", encoded.len());
     }
 }
 

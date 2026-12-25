@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 prost = "0.14.6"
+socket2 = "0.6.7"
 worldsim-core = { path = "../core" }
 
 [build-dependencies]

@@ -3,31 +3,35 @@
 //! A k-d tree laid out in one vector, built once per round. It splits where the entities are, so it stays fast when
 //! they all stand in one place.
 
-use std::cmp::Ordering;
-
 /// Below this many points, a part of the tree is read through.
-const LEAF: usize = 16;
+const LEAF: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Point {
     pub(crate) at: [f32; 2],
-    /// Breaks ties, so that the same entities give the same answer (rule 23).
-    pub(crate) id: u64,
-    /// Where the caller keeps the rest.
+    /// Where the caller keeps the rest. Of two points as far from the player, the lower slot comes first, so that the
+    /// same entities give the same answer (rule 23).
     pub(crate) slot: u32,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Found {
-    distance_squared: f32,
-    id: u64,
-    pub(crate) slot: u32,
-}
+/// The square of a distance, then a slot, in one number: it sorts much faster than the two apart. The bits of numbers
+/// above zero are in the order of the numbers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Found(u64);
 
-fn closer(a: &Found, b: &Found) -> Ordering {
-    a.distance_squared
-        .total_cmp(&b.distance_squared)
-        .then(a.id.cmp(&b.id))
+impl Found {
+    fn new(distance_squared: f32, slot: u32) -> Self {
+        Self(u64::from(distance_squared.to_bits()) << 32 | u64::from(slot))
+    }
+
+    fn distance_squared(self) -> f32 {
+        f32::from_bits((self.0 >> 32) as u32)
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "the lower half")]
+    pub(crate) fn slot(self) -> usize {
+        self.0 as u32 as usize
+    }
 }
 
 #[derive(Default)]
@@ -39,21 +43,31 @@ impl Nearby {
         Self(points)
     }
 
-    /// Fills `found` with the `most` points nearest to `at` within `radius`, nearest first.
-    pub(crate) fn nearest(&self, at: [f32; 2], radius: f32, most: usize, found: &mut Vec<Found>) {
-        found.clear();
-        if most == 0 {
-            return;
+    /// The `most` points nearest to `at` within `radius`, nearest first. `space` is for the work, and can be used again.
+    pub(crate) fn nearest<'a>(
+        &self,
+        at: [f32; 2],
+        radius: f32,
+        most: usize,
+        space: &'a mut Vec<Found>,
+    ) -> &'a [Found] {
+        // Room for one more part of the tree after the last cut.
+        let room = most * 2 + LEAF;
+        if space.len() < room {
+            space.resize(room, Found(0));
         }
         let mut search = Search {
             at,
-            most,
+            most: most.max(1),
             bound: radius * radius,
-            found,
+            found: space,
+            count: 0,
         };
         search.visit(&self.0, 0);
-        found.sort_unstable_by(closer);
-        found.truncate(most);
+        let count = search.count;
+        let found = &mut space[..count];
+        found.sort_unstable();
+        &found[..count.min(most)]
     }
 }
 
@@ -63,7 +77,7 @@ fn split(points: &mut [Point], axis: usize) {
     }
     let middle = points.len() / 2;
     points.select_nth_unstable_by(middle, |a, b| {
-        a.at[axis].total_cmp(&b.at[axis]).then(a.id.cmp(&b.id))
+        a.at[axis].total_cmp(&b.at[axis]).then(a.slot.cmp(&b.slot))
     });
     let (before, after) = points.split_at_mut(middle);
     split(before, 1 - axis);
@@ -75,15 +89,15 @@ struct Search<'a> {
     most: usize,
     /// No point farther than the square root of this can be in the answer.
     bound: f32,
-    found: &'a mut Vec<Found>,
+    found: &'a mut [Found],
+    /// How many of `found` are in use.
+    count: usize,
 }
 
 impl Search<'_> {
     fn visit(&mut self, points: &[Point], axis: usize) {
         if points.len() <= LEAF {
-            for point in points {
-                self.look(point);
-            }
+            self.look(points);
             return;
         }
         let middle = points.len() / 2;
@@ -94,29 +108,27 @@ impl Search<'_> {
         } else {
             (after, before)
         };
-        self.look(&points[middle]);
+        self.look(&points[middle..=middle]);
         self.visit(near, 1 - axis);
         if gap * gap <= self.bound {
             self.visit(far, 1 - axis);
         }
     }
 
-    fn look(&mut self, point: &Point) {
-        let (east, north) = (point.at[0] - self.at[0], point.at[1] - self.at[1]);
-        let distance_squared = east * east + north * north;
-        if distance_squared > self.bound {
-            return;
+    /// Reads a part of the tree, at most [`LEAF`] points.
+    fn look(&mut self, points: &[Point]) {
+        for point in points {
+            let (east, north) = (point.at[0] - self.at[0], point.at[1] - self.at[1]);
+            let distance_squared = east * east + north * north;
+            // Written in any case, and counted only if it is near: with no branch to guess, this is twice as fast.
+            self.found[self.count] = Found::new(distance_squared, point.slot);
+            self.count += usize::from(distance_squared <= self.bound);
         }
-        self.found.push(Found {
-            distance_squared,
-            id: point.id,
-            slot: point.slot,
-        });
         // Cut back now and then rather than at each point.
-        if self.found.len() >= self.most * 2 {
-            self.found.select_nth_unstable_by(self.most - 1, closer);
-            self.found.truncate(self.most);
-            self.bound = self.found[self.most - 1].distance_squared;
+        if self.count >= self.most * 2 {
+            let (_, last, _) = self.found[..self.count].select_nth_unstable(self.most - 1);
+            self.bound = last.distance_squared();
+            self.count = self.most;
         }
     }
 }
@@ -140,33 +152,31 @@ mod tests {
             .map(|slot| {
                 let side = if slot % 3 == 0 { 2000 } else { 50 };
                 let at = [(random() % side) as f32, (random() % side) as f32];
-                Point {
-                    at,
-                    id: u64::from(slot),
-                    slot,
-                }
+                Point { at, slot }
             })
             .collect();
         let tree = Nearby::build(points.clone());
-        let mut found = Vec::new();
-        for (center, most) in [([25.0, 25.0], 1), ([0.0, 0.0], 150), ([900.0, 900.0], 40)] {
-            tree.nearest(center, 300.0, most, &mut found);
-            let mut expected: Vec<Found> = points
+        let mut space = Vec::new();
+        for (center, most) in [
+            ([25.0, 25.0], 1),
+            ([25.0, 25.0], 0),
+            ([0.0, 0.0], 150),
+            ([900.0, 900.0], 40),
+        ] {
+            let found = tree.nearest(center, 300.0, most, &mut space);
+            let mut expected: Vec<(f32, u32)> = points
                 .iter()
                 .map(|point| {
                     let (east, north) = (point.at[0] - center[0], point.at[1] - center[1]);
-                    Found {
-                        distance_squared: east * east + north * north,
-                        id: point.id,
-                        slot: point.slot,
-                    }
+                    (east * east + north * north, point.slot)
                 })
-                .filter(|one| one.distance_squared <= 300.0 * 300.0)
+                .filter(|one| one.0 <= 300.0 * 300.0)
                 .collect();
-            expected.sort_unstable_by(closer);
+            expected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             expected.truncate(most);
-            let ids = |list: &[Found]| list.iter().map(|one| one.id).collect::<Vec<_>>();
-            assert_eq!(ids(&found), ids(&expected), "{center:?} {most}");
+            let found: Vec<usize> = found.iter().map(|one| one.slot()).collect();
+            let expected: Vec<usize> = expected.iter().map(|one| one.1 as usize).collect();
+            assert_eq!(found, expected, "{center:?} {most}");
         }
     }
 }

@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -25,7 +26,7 @@ const MS: Duration = Duration::from_millis(1);
 /// Keeps what is sent, and hands out what was put in.
 #[derive(Default)]
 struct Wire {
-    sent: Vec<(SocketAddr, Vec<u8>)>,
+    sent: Sent,
     arriving: VecDeque<(SocketAddr, Vec<u8>)>,
     /// Given again and again, as a flood would.
     flood: Option<(SocketAddr, Vec<u8>)>,
@@ -97,13 +98,14 @@ struct Run<R> {
 }
 
 fn run() -> Run<impl FnMut() -> u64> {
-    run_with(100)
+    run_with(100, 1)
 }
 
-fn run_with(most_players: usize) -> Run<impl FnMut() -> u64> {
+fn run_with(most_players: usize, threads: usize) -> Run<impl FnMut() -> u64> {
     let config = Config {
         zone: zone_address(),
         most_players,
+        threads,
     };
     Run {
         gateway: Gateway::new(config, numbers(7)),
@@ -179,10 +181,15 @@ impl<R: FnMut() -> u64> Run<R> {
     }
 
     fn input(&mut self, from: SocketAddr, session: Session, sequence: u32) {
+        self.input_after(from, session, sequence, 1);
+    }
+
+    /// Sent when the newest tick on screen was `seen`.
+    fn input_after(&mut self, from: SocketAddr, session: Session, sequence: u32, seen: u64) {
         let input = FromClient::Input {
             session,
             sequence: Sequence(sequence),
-            seen: Tick(1),
+            seen: Tick(seen),
             wish: Wish::STAY,
         };
         self.send(from, &input.encode());
@@ -309,6 +316,7 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
         Config {
             zone: zone_address(),
             most_players: 10,
+            threads: 1,
         },
         numbers(8),
     );
@@ -467,6 +475,50 @@ fn a_takeover_through_another_gateway_is_learned_from_the_zone() {
     run.input(address(1), session, 3);
     assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
     assert!(run.inputs().is_empty());
+}
+
+/// The other connection was there first, through a gateway whose clock is an hour ahead.
+#[test]
+fn a_connection_that_the_zone_never_had_takes_a_higher_number_than_the_one_it_hears_of() {
+    let mut run = run();
+    let ahead = run.now + Duration::from_secs(3600);
+    let other = ConnectionId(u64::try_from(ahead.as_millis()).unwrap());
+    let controlled = |connection| {
+        vec![ZoneEntity {
+            controlled: Some((connection, Sequence(1))),
+            ..entity(1, 0.0, 0.0)
+        }]
+    };
+    run.tick(100, controlled(other));
+    run.tick(101, controlled(other));
+    let session = run.welcome(address(1), 1, 1);
+
+    // It may have left long ago, by the time this one arrives.
+    run.input_after(address(1), session, 1, 99);
+    assert_eq!(run.inputs(), []);
+    assert_eq!(run.heard_by(address(1)), []);
+    let round = run.tick(102, controlled(other));
+    assert_eq!(seen(&round, address(1)), [(1, 102)]);
+
+    run.input_after(address(1), session, 2, 100);
+    let inputs = run.inputs();
+    let [(_, ours, Sequence(2))] = inputs[..] else {
+        panic!("{inputs:?}")
+    };
+    assert!(ours > other, "{ours:?}");
+    // It keeps this number, also while the zone has not heard of it yet.
+    run.tick(103, controlled(other));
+    run.input_after(address(1), session, 3, 103);
+    assert_eq!(run.inputs(), [(EntityId(1), ours, Sequence(3))]);
+
+    // Once the zone has had it, a higher number is a later connection.
+    run.tick(104, controlled(ours));
+    run.input_after(address(1), session, 4, 104);
+    assert_eq!(run.inputs().len(), 1);
+    run.tick(105, controlled(ConnectionId(ours.0 + 1)));
+    run.input_after(address(1), session, 5, 105);
+    assert_eq!(run.inputs(), []);
+    assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
 }
 
 #[test]
@@ -656,7 +708,7 @@ fn a_datagram_that_is_a_round_late_keeps_its_tick() {
 
 #[test]
 fn what_is_forgotten_stays_so_and_nothing_grows_without_end() {
-    let mut run = run_with(3);
+    let mut run = run_with(3, 1);
     let session = run.join(1, 1);
     run.join(2, 2);
     run.join(3, 3);
@@ -725,7 +777,7 @@ fn a_flood_of_hellos_does_not_stop_the_states() {
 /// A round for many players takes longer than a socket can hold what keeps coming in.
 #[test]
 fn what_arrives_while_a_round_is_sent_is_not_lost() {
-    let mut run = run_with(200);
+    let mut run = run_with(200, 1);
     for n in 1..=200 {
         run.join(n, u64::from(n));
     }
@@ -779,4 +831,50 @@ fn the_same_calls_give_the_same_bytes() {
         run.players.sent
     };
     assert_eq!(once(), once());
+}
+
+type Sent = Vec<(SocketAddr, Vec<u8>)>;
+
+/// A wire that several threads may send on. It keeps the order in which they did.
+struct Shared(Arc<Mutex<Sent>>);
+
+impl Datagrams for Shared {
+    fn send(&mut self, to: SocketAddr, payload: &[u8]) {
+        self.0.lock().unwrap().push((to, payload.to_vec()));
+    }
+
+    fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        None
+    }
+
+    fn for_another_thread(&self) -> Option<Box<dyn Datagrams + Send>> {
+        Some(Box::new(Self(Arc::clone(&self.0))))
+    }
+}
+
+/// Rule 23: which thread ends first changes nothing for a player.
+#[test]
+fn each_player_gets_the_same_datagrams_however_many_threads_send() {
+    let rounds = |threads| {
+        let mut run = run_with(200, threads);
+        for n in 1..=200 {
+            run.join(n, u64::from(n));
+        }
+        let mut wire = Shared(Arc::default());
+        for tick in 100..110 {
+            run.states(tick, crowd(600, 25));
+            run.now += 50 * MS;
+            run.gateway.update(run.now, &mut wire, &mut run.zone);
+        }
+        let mut sent: BTreeMap<SocketAddr, Vec<Vec<u8>>> = BTreeMap::new();
+        for (to, datagram) in wire.0.lock().unwrap().drain(..) {
+            sent.entry(to).or_default().push(datagram);
+        }
+        sent
+    };
+    let one = rounds(1);
+    assert_eq!(one.len(), 200);
+    for threads in [2, 7] {
+        assert!(rounds(threads) == one, "{threads} threads");
+    }
 }

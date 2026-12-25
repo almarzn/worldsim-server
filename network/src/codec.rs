@@ -229,6 +229,83 @@ impl ToClient {
     }
 }
 
+/// An entity as the bytes that it adds to a [`ToClient::State`] datagram. Made once, and copied for each player who
+/// sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct EncodedEntity {
+    /// Always copied whole: a copy of a fixed length is much faster. What comes after `length` is overwritten.
+    bytes: [u8; MAX_ENTITY_BYTES],
+    length: usize,
+}
+
+impl EncodedEntity {
+    pub fn new(state: &EntityState) -> Self {
+        // A state with nothing but this entity is the tag, the length and the bytes of the entity.
+        let alone = proto::State {
+            entities: vec![encode_entity(state)],
+            ..proto::State::default()
+        }
+        .encode_to_vec();
+        let mut bytes = [0; MAX_ENTITY_BYTES];
+        bytes[..alone.len()].copy_from_slice(&alone);
+        Self {
+            bytes,
+            length: alone.len(),
+        }
+    }
+
+    /// Bytes that it adds to a datagram.
+    pub fn size(&self) -> usize {
+        self.length
+    }
+}
+
+/// The datagrams that [`ToClient::encode`] gives for a [`ToClient::State`], byte for byte, handed to `send` one after
+/// the other.
+pub fn encode_state<'a>(
+    tick: Tick,
+    applied: Option<Sequence>,
+    entities: impl IntoIterator<Item = &'a EncodedEntity>,
+    mut send: impl FnMut(&[u8]),
+) {
+    let empty = proto::ToClient {
+        message: Some(proto::to_client::Message::State(proto::State {
+            tick: tick.0.min(MAX_TICK.0),
+            applied: applied.map(|sequence| sequence.0),
+            entities: Vec::new(),
+        })),
+    }
+    .encode_to_vec();
+    // Its length takes one byte as long as it is empty, and two with a few entities.
+    let (tag, fields) = (empty[0], &empty[2..]);
+    let start = AROUND_STATE + fields.len();
+    let mut buffer = [0; MAX_DATAGRAM + MAX_ENTITY_BYTES];
+    buffer[AROUND_STATE..start].copy_from_slice(fields);
+
+    let mut finish = |buffer: &mut [u8], end: usize| {
+        let length = end - AROUND_STATE;
+        #[expect(clippy::cast_possible_truncation, reason = "seven bits each")]
+        let (low, high) = ((length & 0x7f) as u8, (length >> 7) as u8);
+        if high == 0 {
+            buffer[1..AROUND_STATE].copy_from_slice(&[tag, low]);
+            send(&buffer[1..end]);
+        } else {
+            buffer[..AROUND_STATE].copy_from_slice(&[tag, low | 0x80, high]);
+            send(&buffer[..end]);
+        }
+    };
+    let mut end = start;
+    for entity in entities {
+        if end + entity.length > MAX_DATAGRAM {
+            finish(&mut buffer, end);
+            end = start;
+        }
+        buffer[end..end + MAX_ENTITY_BYTES].copy_from_slice(&entity.bytes);
+        end += entity.length;
+    }
+    finish(&mut buffer, end);
+}
+
 impl ToZone {
     pub fn encode(&self) -> Vec<u8> {
         use proto::to_zone::Message as M;
@@ -339,18 +416,19 @@ fn read<M: Message + Default>(bytes: &[u8]) -> Result<M, DecodeError> {
     M::decode(bytes).map_err(|_| DecodeError::Malformed)
 }
 
+/// The most that the tag and the length of the message around the states take.
+const AROUND_STATE: usize = 3;
+
 /// Shares `entities` out so that each datagram fits. `empty` is the length of the message without entities.
 fn split<E: Message>(empty: usize, entities: impl Iterator<Item = E>) -> Vec<Vec<E>> {
-    // The tag and the length of the message around it all.
-    const AROUND: usize = 3;
     let mut parts = vec![Vec::new()];
-    let mut length = empty + AROUND;
+    let mut length = empty + AROUND_STATE;
     for entity in entities {
         let own = entity.encoded_len();
         let cost = 1 + prost::length_delimiter_len(own) + own;
         if length + cost > MAX_DATAGRAM {
             parts.push(Vec::new());
-            length = empty + AROUND;
+            length = empty + AROUND_STATE;
         }
         length += cost;
         if let Some(part) = parts.last_mut() {

@@ -21,6 +21,8 @@ struct Server {
     players: MemorySocket,
     zone_side: MemorySocket,
     address: SocketAddr,
+    /// How far its clock is behind the right time.
+    behind: Duration,
 }
 
 /// A zone that only knows who sent input, and stands each entity one meter from the one before. It does two things
@@ -49,7 +51,11 @@ struct World {
 
 impl World {
     fn new(faults: Faults, gateways: u8) -> Self {
-        let net = MemoryNetwork::new(3, faults);
+        Self::with_seed(3, faults, gateways)
+    }
+
+    fn with_seed(seed: u64, faults: Faults, gateways: u8) -> Self {
+        let net = MemoryNetwork::new(seed, faults);
         let now = Duration::from_secs(1_700_000_000);
         net.advance(now);
         let zone_address = address(100);
@@ -63,12 +69,14 @@ impl World {
                 let config = Config {
                     zone: zone_address,
                     most_players: 10,
+                    threads: 1,
                 };
                 Server {
                     gateway: Gateway::new(config, random),
                     players: net.socket(address(200 + n)),
                     zone_side: net.socket(address(150 + n)),
                     address: address(200 + n),
+                    behind: Duration::ZERO,
                 }
             })
             .collect();
@@ -98,9 +106,11 @@ impl World {
             self.net.advance(self.now);
             self.zone.step(self.now);
             for server in &mut self.servers {
-                server
-                    .gateway
-                    .step(self.now, &mut server.players, &mut server.zone_side);
+                server.gateway.step(
+                    self.now.saturating_sub(server.behind),
+                    &mut server.players,
+                    &mut server.zone_side,
+                );
             }
             for (client, socket) in &mut self.clients {
                 client.update(self.now, socket);
@@ -260,6 +270,81 @@ fn a_second_device_takes_over_and_the_first_stays_out() {
     }
 }
 
+/// Until the snapshot store numbers the connections, each gateway does so from its own clock.
+#[test]
+fn with_one_gateway_an_hour_behind_a_player_still_changes_gateway() {
+    for seed in 0..50 {
+        for late_gateway in [0, 1] {
+            let mut world = World::with_seed(seed, bad_network(), 2);
+            world.servers[late_gateway].behind = 3600 * SECOND;
+            let n = world.connect(1, 0);
+            world.run(2 * SECOND);
+            let before = world.clients[n].0.view().applied();
+            assert!(before.is_some(), "seed {seed}");
+            world.servers.remove(0);
+            let end = world.now + 4 * SECOND;
+            while world.now < end {
+                world.run(STEP);
+                assert_ne!(world.connection(n), Connection::Replaced, "seed {seed}");
+            }
+            let view = world.clients[n].0.view();
+            assert_eq!(view.connection(), Connection::Connected, "seed {seed}");
+            assert!(view.applied() > before, "seed {seed}");
+            // The zone applies what it sends now.
+            let applied = view.applied();
+            world.run(SECOND);
+            assert!(world.clients[n].0.view().applied() > applied, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn with_one_gateway_an_hour_behind_a_second_device_still_takes_over() {
+    for seed in 0..50 {
+        for late_gateway in [0, 1] {
+            let mut world = World::with_seed(seed, bad_network(), 2);
+            world.servers[late_gateway].behind = 3600 * SECOND;
+            let phone = world.connect(1, 0);
+            world.run(2 * SECOND);
+            let computer = world.connect(1, 1);
+            world.run(2 * SECOND);
+            for _ in 0..100 {
+                world.run(5 * STEP);
+                assert_eq!(world.connection(phone), Connection::Replaced, "seed {seed}");
+                assert_eq!(
+                    world.connection(computer),
+                    Connection::Connected,
+                    "seed {seed}"
+                );
+            }
+            let before = world.clients[computer].0.view().applied();
+            assert!(before.is_some(), "seed {seed}");
+            world.run(SECOND);
+            assert!(
+                world.clients[computer].0.view().applied() > before,
+                "seed {seed}"
+            );
+        }
+    }
+}
+
+/// A gateway that restarts with an earlier clock knows nothing yet when its players come back.
+#[test]
+fn a_gateway_that_restarts_with_an_earlier_clock_keeps_its_players() {
+    for seed in 0..50 {
+        let mut world = World::with_seed(seed, bad_network(), 1);
+        let n = world.connect(1, 0);
+        world.run(2 * SECOND);
+        let mut fresh = World::new(bad_network(), 2).servers.remove(1);
+        std::mem::swap(&mut world.servers[0].gateway, &mut fresh.gateway);
+        world.servers[0].behind = 3600 * SECOND;
+        let before = world.clients[n].0.view().applied();
+        world.run(2 * SECOND);
+        assert_eq!(world.connection(n), Connection::Connected, "seed {seed}");
+        assert!(world.clients[n].0.view().applied() > before, "seed {seed}");
+    }
+}
+
 #[test]
 fn a_silent_zone_disconnects_nobody() {
     let mut world = World::new(bad_network(), 1);
@@ -312,6 +397,32 @@ fn players_come_back_by_themselves_when_the_zone_restarts_empty() {
             assert!(world.sees_all(n), "client {n} after {down:?}");
         }
     }
+}
+
+#[test]
+fn the_world_stays_on_screen_while_the_zone_is_dead_and_when_a_new_one_starts() {
+    let mut world = World::new(Faults::NONE, 1);
+    for entity in 1..=3 {
+        world.connect(entity, 0);
+    }
+    world.run(2 * SECOND);
+    let nobody_blinks = |world: &mut World, time| {
+        let end = world.now + time;
+        while world.now < end {
+            world.run(STEP);
+            for (n, (client, _)) in world.clients.iter().enumerate() {
+                let view = client.view();
+                let seen = usize::from(view.own().is_some()) + view.others().count();
+                assert_eq!(seen, 3, "client {n}");
+            }
+        }
+    };
+    world.zone.silent = true;
+    nobody_blinks(&mut world, 6 * SECOND);
+    world.zone = Zone::start(world.net.socket(address(100)), world.now);
+    nobody_blinks(&mut world, 2 * SECOND);
+    assert_eq!(world.zone.entities.len(), 3);
+    assert!((0..3).all(|n| world.clients[n].0.view().tick() > world.zone.load));
 }
 
 /// Alone or not, a player whose phone sleeps long enough to be removed is back when it wakes.

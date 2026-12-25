@@ -1,6 +1,7 @@
 //! What one gateway costs.
 //!
-//! `cargo run --release -p worldsim-gateway --example load` times the rounds, with and without real sends.
+//! `cargo run --release -p worldsim-gateway --example load [players] [threads]` times the rounds, with and without real
+//! sends.
 //! `... --example load burst` says how much of a burst of states gets through a real socket.
 #![expect(
     clippy::disallowed_methods,
@@ -13,6 +14,10 @@
 use std::{
     env,
     net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -26,11 +31,19 @@ use worldsim_network::{
 const TICK: Duration = Duration::from_millis(50);
 const TICKS: u64 = 200;
 
-/// The time that this thread has run, which other programs on the machine do not add to.
+/// The time that all threads have run, which other programs on the machine do not add to. In steps of 10 ms, so it only
+/// says something over many rounds.
 fn processor() -> Duration {
-    let figures = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-    let ran = figures.split(' ').next().and_then(|ran| ran.parse().ok());
-    Duration::from_nanos(ran.unwrap_or(0))
+    let figures = std::fs::read_to_string("/proc/self/stat").unwrap();
+    // The name of the program, in parentheses, can hold spaces. In user mode and in the kernel: fields 14 and 15.
+    let after_name = figures.rsplit(')').next().unwrap();
+    let ticks: u64 = after_name
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|field| field.parse::<u64>().unwrap())
+        .sum();
+    Duration::from_millis(ticks * 10)
 }
 
 fn main() {
@@ -38,49 +51,77 @@ fn main() {
         burst();
         return;
     }
+    let mut arguments = env::args().skip(1).map(|one| one.parse().ok());
+    let only: Option<u32> = arguments.next().flatten();
+    let threads = arguments.next().flatten().unwrap_or(1);
+    println!("{threads} threads");
     println!(
-        "players, layout, send: round ms (median, 99%, median on the processor), zone ms, input ms; per player: \
+        "players, layout, send: round ms (median, 99%, mean on all processors), zone ms, input ms; per player: \
          B/s with headers, datagrams/round, entities/round"
     );
-    let only: Option<u32> = env::args().nth(1).and_then(|count| count.parse().ok());
     for players in [1000, 5000]
         .into_iter()
         .filter(|&n| only.is_none_or(|only| n == only))
     {
         for (layout, side) in [("spread over 5 km", 5000.0), ("within 100 m", 70.0)] {
             for real in [false, true] {
-                measure(players, layout, side, real);
+                measure(players, threads as usize, layout, side, real);
             }
         }
     }
 }
 
+/// What was sent, by all threads.
+#[derive(Default)]
+struct Sent {
+    bytes: AtomicU64,
+    datagrams: AtomicU64,
+    entities: AtomicU64,
+    /// Decoding costs time, so entities are only counted in some rounds, which are not timed.
+    count_entities: AtomicBool,
+}
+
 #[derive(Default)]
 struct Sink {
-    bytes: u64,
-    datagrams: u64,
-    entities: u64,
-    /// Decoding costs time, so entities are only counted in some rounds, which are not timed.
-    count_entities: bool,
-    /// Sends everything there through a real socket, to measure what the sends cost.
-    real: Option<(Udp, SocketAddr)>,
+    sent: Arc<Sent>,
+    /// Sends everything through it to `receivers`, to measure what the sends cost.
+    real: Option<Box<dyn Datagrams + Send>>,
+    receivers: Arc<[SocketAddr]>,
     last: Vec<u8>,
 }
 
 impl Datagrams for Sink {
-    fn send(&mut self, _: SocketAddr, payload: &[u8]) {
-        self.bytes += payload.len() as u64 + 28;
-        self.datagrams += 1;
-        if self.count_entities
+    fn send(&mut self, to: SocketAddr, payload: &[u8]) {
+        let sent = &self.sent;
+        sent.bytes.fetch_add(payload.len() as u64 + 28, Relaxed);
+        sent.datagrams.fetch_add(1, Relaxed);
+        if sent.count_entities.load(Relaxed)
             && let Ok(ToClient::State { entities, .. }) = ToClient::decode(payload)
         {
-            self.entities += entities.len() as u64;
+            sent.entities.fetch_add(entities.len() as u64, Relaxed);
         }
-        if let Some((socket, to)) = &mut self.real {
-            socket.send(*to, payload);
+        if let Some(socket) = &mut self.real {
+            let SocketAddr::V4(to) = to else {
+                unreachable!("{to}")
+            };
+            let receiver = to.ip().to_bits() as usize % self.receivers.len();
+            socket.send(self.receivers[receiver], payload);
         }
         self.last.clear();
         self.last.extend_from_slice(payload);
+    }
+
+    fn for_another_thread(&self) -> Option<Box<dyn Datagrams + Send>> {
+        let real = match &self.real {
+            Some(socket) => Some(socket.for_another_thread()?),
+            None => None,
+        };
+        Some(Box::new(Self {
+            sent: Arc::clone(&self.sent),
+            real,
+            receivers: Arc::clone(&self.receivers),
+            last: Vec::new(),
+        }))
     }
 
     fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
@@ -151,20 +192,25 @@ fn connect<R: FnMut() -> u64>(
     sessions
 }
 
-fn measure(count: u32, layout: &str, side: f32, real: bool) {
+fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
     let zone_address = address(0x00ff_0000);
     let mut gateway = Gateway::new(
         Config {
             zone: zone_address,
             most_players: count as usize,
+            threads,
         },
         numbers(2),
     );
-    let drain = Udp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    // Nobody reads them, so they are soon full. One for all would make the threads wait for each other.
+    let receivers: Vec<Udp> = (0..64)
+        .map(|_| Udp::bind("127.0.0.1:0".parse().unwrap()).unwrap())
+        .collect();
     let mut players = Sink::default();
     if real {
         let socket = Udp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        players.real = Some((socket, drain.address().unwrap()));
+        players.real = Some(Box::new(socket));
+        players.receivers = receivers.iter().map(|one| one.address().unwrap()).collect();
     }
     let mut zone = Sink::default();
     let mut now = Duration::from_secs(1_700_000_000);
@@ -173,9 +219,10 @@ fn measure(count: u32, layout: &str, side: f32, real: bool) {
 
     let mut entities = world(count, side);
     let (mut rounds, mut states_in, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ran = Vec::new();
-    players.bytes = 0;
-    players.datagrams = 0;
+    let mut ran = Duration::ZERO;
+    let sent = Arc::clone(&players.sent);
+    sent.bytes.store(0, Relaxed);
+    sent.datagrams.store(0, Relaxed);
     let mut counted_rounds = 0_u64;
     for tick in 0..TICKS {
         now += TICK;
@@ -210,14 +257,15 @@ fn measure(count: u32, layout: &str, side: f32, real: bool) {
         }
         states_in.push(before.elapsed());
 
-        players.count_entities = tick % 20 == 0;
+        let count_entities = tick % 20 == 0;
+        sent.count_entities.store(count_entities, Relaxed);
         let (before, ran_before) = (Instant::now(), processor());
         gateway.update(now + Duration::from_millis(6), &mut players, &mut zone);
-        if players.count_entities {
+        if count_entities {
             counted_rounds += 1;
         } else {
             rounds.push(before.elapsed());
-            ran.push(processor().saturating_sub(ran_before));
+            ran += processor().saturating_sub(ran_before);
         }
     }
 
@@ -234,12 +282,12 @@ fn measure(count: u32, layout: &str, side: f32, real: bool) {
         if real { "UDP" } else { "memory" },
         ms(round),
         ms(slow),
-        ms(median(&mut ran).0),
+        ms(ran) / rounds.len() as f64,
         ms(median(&mut states_in).0),
         ms(median(&mut inputs).0),
-        players.bytes as f64 / seconds / per_player,
-        players.datagrams as f64 / TICKS as f64 / per_player,
-        players.entities as f64 / counted_rounds as f64 / per_player,
+        sent.bytes.load(Relaxed) as f64 / seconds / per_player,
+        sent.datagrams.load(Relaxed) as f64 / TICKS as f64 / per_player,
+        sent.entities.load(Relaxed) as f64 / counted_rounds as f64 / per_player,
     );
 }
 

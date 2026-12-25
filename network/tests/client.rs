@@ -258,10 +258,36 @@ fn a_client_whose_gateway_has_nothing_to_show_stays() {
     let mut run = Run::new(3, BAD);
     run.gateways[0].world = |tick| (tick.0 < 20).then(|| vec![1, 2]);
     run.run_for(Duration::from_secs(60));
+    assert!(run.client.view().tick() < Tick(20));
     assert_eq!(run.client.gateway(), Some(address(A)));
     assert_eq!(run.client.view().connection(), Connection::Connected);
-    assert!(run.client.view().own().is_none());
+    // The world stopped, and stays on screen.
+    assert!(run.client.view().own().is_some());
+    assert_eq!(ids(&run.client), [2]);
     assert_eq!(run.gateways[1].hellos, 0);
+}
+
+/// A new zone starts at a much later tick. Its entities come back one after the other, and the last one never does.
+#[test]
+fn after_a_crash_nobody_blinks_and_who_does_not_come_back_leaves() {
+    let mut run = Run::new(1, Faults::NONE);
+    run.gateways[0].world = |tick| match tick.0 {
+        ..40 => Some((1..=7).collect()),
+        40..200 => None,
+        _ => Some((1..=6).filter(|id| tick.0 > 200 + id).collect()),
+    };
+    run.run_for(Duration::from_secs(1));
+    let all = [2, 3, 4, 5, 6, 7];
+    while tick_at(run.now) < Tick(205) {
+        run.step();
+        assert_eq!(ids(&run.client), all, "{:?}", run.now);
+    }
+    run.run_for(Duration::from_millis(400));
+    while tick_at(run.now) < Tick(300) {
+        run.step();
+        assert_eq!(ids(&run.client), all[..5], "{:?}", run.now);
+        assert!(run.client.view().own().is_some());
+    }
 }
 
 #[test]
@@ -545,14 +571,15 @@ fn a_refused_client_shows_why_and_tries_the_next_gateway() {
     assert!(run.b.hello().is_some());
 }
 
-/// 60 entities, more than one datagram holds. Each is away from time to time, for longer than the view keeps it.
-#[expect(clippy::unnecessary_wraps, reason = "the type of `Gateway::world`")]
+/// 60 entities, more than one datagram holds. Each is away from time to time, for longer than the view keeps it. The
+/// zone dies twice, for a short time and for longer than a state can be late.
 fn coming_and_going(tick: Tick) -> Option<Vec<u64>> {
-    Some(
+    let dead = (100..115).contains(&tick.0) || (220..260).contains(&tick.0);
+    (!dead).then(|| {
         (1..=60)
             .filter(|id| (tick.0 + id * 7) % (50 + id) < 30)
-            .collect(),
-    )
+            .collect()
+    })
 }
 
 #[test]
