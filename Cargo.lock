@@ -2592,10 +2592,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tungstenite",
+ "worldsim-bus",
  "worldsim-core",
+ "worldsim-gateway",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-world-messages",
  "worldsim-zone-server",
+ "worldsim-zones",
 ]
 
 [[package]]

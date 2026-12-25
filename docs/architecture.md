@@ -689,6 +689,28 @@ The importer keeps a square of 15.5 km, north of the coast. Its map is flat, bec
 
 The network will probably be the first limit. With 100 visible entities, 40 bytes each and 20 updates per second, a player receives 0.64 Mbit/s. For 10,000 players that is 6.4 Gbit/s, or 640 Mbit/s per gateway with ten gateways.
 
+**The harness.** The program `bench` of the simulator feeds both benches from one kind of file, a recording: when players come, where they want to go, when they leave. A recording never says where they are, because that is for the server to decide. It is made up, or taken from a running zone by a program that stands between the gateway and the zone server. A scale of 0.5 plays half of the crowd, for a small machine.
+
+| Command | What runs | What it measures |
+| --- | --- | --- |
+| `bench netcode` | The code of the zone and of the gateway, on a simulated clock and bad connections | What each player sees |
+| `bench zone` | One zone alone, as fast as it can | Tick time, and a fingerprint that shows that an optimization changed nothing |
+| `bench live` | Running programs, in real time | The same as `netcode`, with real sockets |
+| `bench bus` | A real NATS server, loaded as zones do | Time to arrive, and what is lost |
+
+**What a player sees.** A simulated player draws 60 pictures per second by the rule of the page, and each is compared with what the zone had at that instant of the world. It only looks at the other players: the page guesses its own player from the keys, and that rule is not in the harness.
+
+| Measurement | How | Starting limit |
+| --- | --- | --- |
+| Jump | Between two pictures, an entity goes more than half as far again as its real speed allows, or goes backward | 99% of pictures under 5 cm, and at most 1 of 25 cm per minute for each entity |
+| Freeze | It moves in the world, and stands still on screen for 100 ms or more | 0.3 s at most |
+| Jitter | The velocity on screen less the real one, and the states that arrive off beat | Tracked |
+| Error | From where the zone had it to where it is drawn | Tracked |
+| Missing | Those less than 50 m away who are not on screen, counted once per second | Under 1% |
+| Silence | The time without a newer state. It shows a world that stops | 0.5 s at most |
+
+The first test is players at a constant speed: they must be seen at that same speed. Shots have no path in the world yet, so fast players stand in for them, up to 100 m/s.
+
 **Improving continuously.** The load bench runs five times per scenario and keeps the median. A result more than 5% worse fails the test. To iterate, `/pstack:poteto-mode` has two playbooks made for this: `perf-issue` finds the cause of a slowdown, `hillclimb` improves one number step by step.
 
 ## Proofs
