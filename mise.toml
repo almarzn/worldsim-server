@@ -68,8 +68,16 @@ programs="${CARGO_TARGET_DIR:-target}/release"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait' EXIT
 trap 'exit 0' INT TERM
 
-"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" &
-"$programs/worldsim-gateway" 127.0.0.1:7400 127.0.0.1:4100 &
+# Keeps where the players of this world are, from one game to the next.
+store="${CARGO_TARGET_DIR:-target}/play/$(basename "${usage_world:-test}")"
+mkdir -p "$store"
+nats-server --jetstream --addr 127.0.0.1 --port 4223 --store_dir "$store" --log "$store/log" &
+nats=$!
+sleep 1
+# It stops at once when the port is taken: never use the server of someone else.
+kill -0 "$nats"
+"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" --nats 127.0.0.1:4223 &
+"$programs/worldsim-gateway" 127.0.0.1:7400 127.0.0.1:4100 5000 127.0.0.1:4223 &
 if [ "${usage_bots:-40}" -gt 0 ]; then
   "$programs/bots" --gateway 127.0.0.1:7400 --count "${usage_bots:-40}" --every 30 &
 fi

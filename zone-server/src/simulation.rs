@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, Wish};
+use worldsim_snapshots::Saved;
 
 use crate::{
     Body, World,
@@ -18,7 +19,7 @@ const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 
 /// The most entities that appear in one tick.
-const MOST_APPEARING: usize = 200;
+pub(crate) const MOST_APPEARING: usize = 200;
 
 /// What a gateway passes on from a player.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +55,18 @@ struct Player {
     heading: f32,
     wish: Wish,
     number: (u64, u32),
+    /// What its player sent before seeing this tick was aimed at the world before.
+    since: Tick,
     heard: Tick,
+}
+
+impl Player {
+    fn saved(&self) -> Saved {
+        Saved {
+            position: self.position,
+            heading: self.heading,
+        }
+    }
 }
 
 /// The square of 16 m around a position, by row.
@@ -79,6 +91,8 @@ pub struct Simulation {
     /// The first tick without each of those that left. As after a load, they come back for an input sent after the
     /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
     left: BTreeMap<EntityId, Tick>,
+    /// Those that left in the last tick, as they were.
+    departures: Vec<(EntityId, Saved)>,
     turned_away: u64,
 }
 
@@ -93,6 +107,7 @@ impl Simulation {
             tick: loaded,
             players: BTreeMap::new(),
             left: BTreeMap::new(),
+            departures: Vec::new(),
             turned_away: 0,
         }
     }
@@ -139,7 +154,7 @@ impl Simulation {
                 continue;
             }
             if let Some(player) = self.players.get_mut(&input.entity) {
-                if input.number() > player.number {
+                if input.number() > player.number && input.seen >= player.since {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
@@ -166,10 +181,13 @@ impl Simulation {
     fn remove_silent(&mut self) {
         let tick = self.tick;
         let left = &mut self.left;
+        let departures = &mut self.departures;
+        departures.clear();
         self.players.retain(|&id, player| {
             let silent = tick.0 - player.heard.0 >= LEAVES_AFTER;
             if silent {
                 left.insert(id, tick);
+                departures.push((id, player.saved()));
             }
             !silent
         });
@@ -233,17 +251,96 @@ impl Simulation {
 
     /// Puts an entity at a place where its body is known to fit.
     pub fn enter(&mut self, input: &Input, position: Vec3) {
-        self.left.remove(&input.entity);
+        let saved = Saved {
+            position,
+            heading: 0.0,
+        };
+        self.put(input.entity, saved, input.number(), input.wish);
+    }
+
+    fn put(&mut self, entity: EntityId, saved: Saved, number: (u64, u32), wish: Wish) {
+        let since = self.left.remove(&entity).unwrap_or(self.loaded);
         self.players.insert(
-            input.entity,
+            entity,
             Player {
-                position,
+                position: saved.position,
                 velocity: Vec3::default(),
-                heading: 0.0,
-                wish: input.wish,
-                number: input.number(),
+                heading: saved.heading,
+                wish,
+                number,
+                since,
                 heard: self.tick,
             },
         );
+    }
+
+    /// Whether this input is from a player who is not here and may come in.
+    pub(crate) fn lacks(&self, input: &Input) -> bool {
+        let since = self.left.get(&input.entity).unwrap_or(&self.loaded);
+        input.seen >= *since && !self.has(input.entity)
+    }
+
+    pub(crate) fn has(&self, entity: EntityId) -> bool {
+        self.players.contains_key(&entity)
+    }
+
+    pub(crate) fn saved(&self, entity: EntityId) -> Option<Saved> {
+        self.players.get(&entity).map(Player::saved)
+    }
+
+    pub(crate) fn take_departures(&mut self) -> Vec<(EntityId, Saved)> {
+        std::mem::take(&mut self.departures)
+    }
+
+    pub(crate) fn remove(&mut self, entity: EntityId) {
+        if self.players.remove(&entity).is_some() {
+            self.left.insert(entity, self.tick);
+        }
+    }
+
+    /// Empties the world. From now on, only what a player sends after seeing the next tick counts.
+    pub(crate) fn restart(&mut self, now: Tick) {
+        // The next tick is the first one of the new world.
+        self.tick = Tick(now.0.saturating_sub(1)).max(self.tick);
+        self.loaded = Tick(self.tick.0 + 1);
+        self.players.clear();
+        self.left.clear();
+        self.departures.clear();
+    }
+
+    /// Brings entities back where they were, or puts them near the start if they never were anywhere, or if the world
+    /// has changed there. Each comes with the number of its last connection. Returns those that found no place.
+    pub(crate) fn arrive(&mut self, arrivals: &[(EntityId, Option<Saved>, u64)]) -> Vec<EntityId> {
+        let mut turned_away = Vec::new();
+        let mut taken: Option<Taken> = None;
+        for &(entity, saved, connection) in arrivals {
+            let back = saved.and_then(|saved| {
+                let position = self
+                    .body
+                    .fits(self.world.collisions.as_ref(), saved.position)?;
+                Some(Saved { position, ..saved })
+            });
+            let place = back.or_else(|| {
+                let taken = taken.get_or_insert_with(|| {
+                    let standing = self.players.values().map(|player| player.position);
+                    Taken::new(self.body, standing)
+                });
+                let position = self.places.free(&self.world, self.body, taken)?;
+                Some(Saved {
+                    position,
+                    heading: 0.0,
+                })
+            });
+            let Some(place) = place else {
+                self.turned_away += 1;
+                turned_away.push(entity);
+                continue;
+            };
+            if let Some(taken) = &mut taken {
+                taken.add(place.position);
+            }
+            self.put(entity, place, (connection, 0), Wish::STAY);
+        }
+        turned_away
     }
 }

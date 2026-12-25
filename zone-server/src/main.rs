@@ -1,7 +1,8 @@
 //! Whatever reacts in milliseconds stays in the zone server: positions, sight, shots.
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read},
     net::{SocketAddr, UdpSocket},
     num::NonZeroUsize,
     process::ExitCode,
@@ -10,11 +11,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use worldsim_core::ZoneId;
 use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
-use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
+use worldsim_snapshots::NatsStore;
+use worldsim_zone_server::{Body, Figures, Keeper, Pace, Server, Simulation, load_world};
 
-const USAGE: &str =
-    "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N]";
+const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
+     [--nats ADDRESS] [--copies N]";
+/// The world is one zone for now.
+const THE_ZONE: ZoneId = ZoneId(0);
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -25,6 +30,10 @@ struct Options {
     world: String,
     /// That walk the players. The network has one more.
     threads: NonZeroUsize,
+    /// Of the snapshot store.
+    nats: String,
+    /// How many NATS servers keep each record.
+    copies: usize,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
@@ -33,6 +42,8 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         listen: SocketAddr::from(([127, 0, 0, 1], 4100)),
         world: "test".to_owned(),
         threads: thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+        nats: "127.0.0.1:4222".to_owned(),
+        copies: 1,
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -40,6 +51,8 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--listen" => options.listen = value.parse().ok()?,
             "--world" => options.world = value,
             "--threads" => options.threads = value.parse().ok()?,
+            "--nats" => options.nats = value,
+            "--copies" => options.copies = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -110,7 +123,10 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let mut pace = Pace::new(SystemTime::now().duration_since(UNIX_EPOCH)?);
     let simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
-    let mut server = Server::new(simulation.on_threads(options.threads)?);
+    let store = NatsStore::connect(&[&options.nats], options.copies)?;
+    let keeper = Keeper::new(THE_ZONE, name()?, Box::new(store));
+    let mut server = Server::kept(simulation.on_threads(options.threads)?, keeper);
+    let mut running = false;
     let mut figures = Figures::default();
     report(&format!("listening on {}", options.listen));
     loop {
@@ -132,6 +148,14 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         let began = start.elapsed();
         server.tick(began, pace.tick(began), &mut socket);
+        if server.runs() != running {
+            running = !running;
+            report(if running {
+                "runs the zone"
+            } else {
+                "stops: it could not reach the store in time, and waits for the zone"
+            });
+        }
         figures.add(start.elapsed().saturating_sub(began));
         if figures.count() >= REPORT_EVERY
             && let Some(times) = figures.take()
@@ -143,6 +167,13 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             ));
         }
     }
+}
+
+/// Tells this run of the program from any other.
+fn name() -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 #[expect(clippy::print_stderr, reason = "the figures of the program")]

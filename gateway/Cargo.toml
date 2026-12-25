@@ -11,3 +11,4 @@ workspace = true
 siphasher = "1.0.6"
 worldsim-core = { path = "../core" }
 worldsim-network = { path = "../network" }
+worldsim-snapshots = { path = "../snapshots" }

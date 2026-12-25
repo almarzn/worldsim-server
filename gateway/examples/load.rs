@@ -27,6 +27,7 @@ use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Datagrams, FromClient, FromZone, Sequence, Session, ToClient, Udp, VERSION, ZoneEntity,
 };
+use worldsim_snapshots::{Faults, MemoryStore};
 
 const TICK: Duration = Duration::from_millis(50);
 const TICKS: u64 = 200;
@@ -201,6 +202,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
             threads,
         },
         numbers(2),
+        Box::new(MemoryStore::new(1, Faults::NONE).client()),
     );
     // Nobody reads them, so they are soon full. One for all would make the threads wait for each other.
     let receivers: Vec<Udp> = (0..64)

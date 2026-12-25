@@ -18,8 +18,6 @@ const FORGOTTEN: u64 = 20;
 struct Heard {
     entity: ZoneEntity,
     tick: Tick,
-    /// The first tick heard with the same connection in control.
-    controlled_since: Tick,
     /// Came since the last round.
     fresh: bool,
 }
@@ -35,14 +33,8 @@ pub(crate) struct Heards {
 }
 
 impl Heards {
-    /// Takes the states that are newer than what it has. Calls `taken` for each connection that did not have its
-    /// entity in the state before.
-    pub(crate) fn hear(
-        &mut self,
-        tick: Tick,
-        states: Vec<ZoneEntity>,
-        mut taken: impl FnMut(EntityId, ConnectionId),
-    ) {
+    /// Takes the states that are newer than what it has.
+    pub(crate) fn hear(&mut self, tick: Tick, states: Vec<ZoneEntity>) {
         if tick.0 + LATE < self.newest.0 {
             return;
         }
@@ -56,21 +48,11 @@ impl Heards {
             if before.is_some_and(|heard| heard.tick >= tick) {
                 continue;
             }
-            let connection = |one: &ZoneEntity| one.controlled.map(|(of, _)| of);
-            let controlled_since = before
-                .filter(|heard| connection(&heard.entity) == connection(&entity))
-                .map_or(tick, |heard| heard.controlled_since);
-            if controlled_since == tick
-                && let Some(connection) = connection(&entity)
-            {
-                taken(id, connection);
-            }
             self.entities.insert(
                 id,
                 Heard {
                     entity,
                     tick,
-                    controlled_since,
                     fresh: true,
                 },
             );
@@ -113,12 +95,14 @@ impl Heards {
         }
     }
 
-    /// The connection that has the entity, as the zone says, and the first tick heard that says so. It may be through
-    /// another gateway.
-    pub(crate) fn controller(&self, id: EntityId) -> Option<(ConnectionId, Tick)> {
-        let heard = self.own(id)?;
-        let (connection, _) = heard.entity.controlled?;
-        Some((connection, heard.controlled_since))
+    /// The connection that has the entity, as the zone says. It may be through another gateway.
+    pub(crate) fn controller(&self, id: EntityId) -> Option<ConnectionId> {
+        Some(self.own(id)?.entity.controlled?.0)
+    }
+
+    /// The latest tick heard.
+    pub(crate) fn newest(&self) -> Tick {
+        self.newest
     }
 
     fn own(&self, id: EntityId) -> Option<&Heard> {
@@ -172,7 +156,7 @@ impl Round {
         &self,
         heard: &Heards,
         entity: EntityId,
-        connection: ConnectionId,
+        connection: Option<ConnectionId>,
         budget: usize,
         header: usize,
         space: &mut Vec<Found>,
@@ -186,7 +170,7 @@ impl Round {
         let applied = own
             .entity
             .controlled
-            .filter(|&(of, _)| of == connection)
+            .filter(|&(of, _)| Some(of) == connection)
             .map(|(_, sequence)| sequence);
         let position = own.entity.state.position;
         // One more than fits, and one for the player's own entity.

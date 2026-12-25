@@ -9,6 +9,7 @@ use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromZone, MemoryNetwork, MemorySocket, ToZone,
     ZoneEntity,
 };
+use worldsim_snapshots::{Faults as StoreFaults, MemoryStore};
 
 const STEP: Duration = Duration::from_millis(10);
 
@@ -43,6 +44,7 @@ struct Zone {
 
 struct World {
     net: MemoryNetwork,
+    store: MemoryStore,
     now: Duration,
     zone: Zone,
     servers: Vec<Server>,
@@ -59,6 +61,12 @@ impl World {
         let now = Duration::from_secs(1_700_000_000);
         net.advance(now);
         let zone_address = address(100);
+        let slow = StoreFaults {
+            lost: faults.lost / 5,
+            longest_delay: Duration::from_millis(10),
+        };
+        let store = MemoryStore::new(seed, slow);
+        store.advance(now);
         let servers = (0..gateways)
             .map(|n| {
                 let mut state = u64::from(n) + 11;
@@ -72,7 +80,7 @@ impl World {
                     threads: 1,
                 };
                 Server {
-                    gateway: Gateway::new(config, random),
+                    gateway: Gateway::new(config, random, Box::new(store.client())),
                     players: net.socket(address(200 + n)),
                     zone_side: net.socket(address(150 + n)),
                     address: address(200 + n),
@@ -83,10 +91,27 @@ impl World {
         Self {
             zone: Zone::start(net.socket(zone_address), now),
             net,
+            store,
             now,
             servers,
             clients: Vec::new(),
         }
+    }
+
+    /// Another program with the same address, that knows nothing.
+    fn restart_gateway(&mut self, n: usize) {
+        let mut state = 1234_u64;
+        let random = move || {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            state
+        };
+        let config = Config {
+            zone: address(100),
+            most_players: 10,
+            threads: 1,
+        };
+        let store = Box::new(self.store.client());
+        self.servers[n].gateway = Gateway::new(config, Box::new(random), store);
     }
 
     fn connect(&mut self, entity: u64, first_gateway: usize) -> usize {
@@ -104,6 +129,7 @@ impl World {
         while self.now < end {
             self.now += STEP;
             self.net.advance(self.now);
+            self.store.advance(self.now);
             self.zone.step(self.now);
             for server in &mut self.servers {
                 server.gateway.step(
@@ -270,7 +296,7 @@ fn a_second_device_takes_over_and_the_first_stays_out() {
     }
 }
 
-/// Until the snapshot store numbers the connections, each gateway does so from its own clock.
+/// The numbers of the connections come from the store, so the clocks do not matter.
 #[test]
 fn with_one_gateway_an_hour_behind_a_player_still_changes_gateway() {
     for seed in 0..50 {
@@ -335,8 +361,7 @@ fn a_gateway_that_restarts_with_an_earlier_clock_keeps_its_players() {
         let mut world = World::with_seed(seed, bad_network(), 1);
         let n = world.connect(1, 0);
         world.run(2 * SECOND);
-        let mut fresh = World::new(bad_network(), 2).servers.remove(1);
-        std::mem::swap(&mut world.servers[0].gateway, &mut fresh.gateway);
+        world.restart_gateway(0);
         world.servers[0].behind = 3600 * SECOND;
         let before = world.clients[n].0.view().applied();
         world.run(2 * SECOND);

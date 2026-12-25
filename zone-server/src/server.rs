@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 use worldsim_core::Tick;
 use worldsim_network::{ConnectionId, Datagrams, FromZone, Sequence, ToZone, ZoneEntity};
 
-use crate::{Input, Simulation};
+use crate::{Input, Keeper, Simulation};
 
 /// A gateway that has not asked for this long gets no more states.
 const FORGOTTEN_AFTER: Duration = Duration::from_secs(3);
@@ -19,15 +19,31 @@ pub struct Server {
     /// When each one last asked.
     gateways: BTreeMap<SocketAddr, Duration>,
     inputs: Vec<Input>,
+    keeper: Option<Keeper>,
 }
 
 impl Server {
+    /// Forgets everything when it stops, for a bench or a test.
     pub fn new(simulation: Simulation) -> Self {
         Self {
             simulation,
             gateways: BTreeMap::new(),
             inputs: Vec::new(),
+            keeper: None,
         }
+    }
+
+    /// Runs only while it has the zone, and keeps the entities in the snapshot store.
+    pub fn kept(simulation: Simulation, keeper: Keeper) -> Self {
+        Self {
+            keeper: Some(keeper),
+            ..Self::new(simulation)
+        }
+    }
+
+    /// Whether this server simulates the zone, instead of waiting for it.
+    pub fn runs(&self) -> bool {
+        self.keeper.as_ref().is_none_or(Keeper::runs)
     }
 
     pub fn simulation(&self) -> &Simulation {
@@ -64,12 +80,20 @@ impl Server {
         }
     }
 
-    /// Runs one tick with what has arrived, and sends the states to every gateway that listens.
+    /// Runs one tick with what has arrived, if this server has the zone, and sends the states to every gateway that listens.
     pub fn tick(&mut self, now: Duration, tick: Tick, network: &mut impl Datagrams) {
         self.gateways
             .retain(|_, asked| now.saturating_sub(*asked) < FORGOTTEN_AFTER);
+        if let Some(keeper) = &mut self.keeper
+            && !keeper.before(now, tick, &mut self.simulation, &mut self.inputs)
+        {
+            return;
+        }
         self.simulation.step(tick, &self.inputs);
         self.inputs.clear();
+        if let Some(keeper) = &mut self.keeper {
+            keeper.after(now, &mut self.simulation);
+        }
         if self.gateways.is_empty() {
             return;
         }

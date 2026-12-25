@@ -20,6 +20,7 @@ use worldsim_network::{
     ConnectionId, Datagrams, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
     VERSION, ZoneEntity,
 };
+use worldsim_snapshots::{Connection, Faults, Key, MemoryStore, Question, Record, SnapshotStore};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -95,6 +96,9 @@ struct Run<R> {
     zone: Wire,
     now: Duration,
     sessions: BTreeMap<u8, Session>,
+    store: MemoryStore,
+    /// The newest tick from the zone.
+    newest: u64,
 }
 
 fn run() -> Run<impl FnMut() -> u64> {
@@ -107,8 +111,11 @@ fn run_with(most_players: usize, threads: usize) -> Run<impl FnMut() -> u64> {
         most_players,
         threads,
     };
+    let store = MemoryStore::new(1, Faults::NONE);
     Run {
-        gateway: Gateway::new(config, numbers(7)),
+        gateway: Gateway::new(config, numbers(7), Box::new(store.client())),
+        store,
+        newest: 0,
         players: Wire::default(),
         zone: Wire::default(),
         now: Duration::from_secs(1_700_000_000),
@@ -198,12 +205,22 @@ impl<R: FnMut() -> u64> Run<R> {
     /// Connected and playing, as a client that has sent its first input.
     fn join(&mut self, n: u8, id: u64) -> Session {
         let session = self.welcome(address(n), 1, id);
-        self.input(address(n), session, 1);
+        self.play(address(n), session);
         self.sessions.insert(n, session);
         session
     }
 
+    /// Sends inputs until the gateway passes one on: the store has to give the connection its number.
+    fn play(&mut self, from: SocketAddr, session: Session) {
+        for _ in 0..3 {
+            self.input_after(from, session, 1, self.newest + 1);
+            self.gateway
+                .update(self.now, &mut self.players, &mut self.zone);
+        }
+    }
+
     fn states(&mut self, tick: u64, states: Vec<ZoneEntity>) {
+        self.newest = self.newest.max(tick);
         let message = FromZone::States {
             tick: Tick(tick),
             states,
@@ -319,6 +336,7 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
             threads: 1,
         },
         numbers(8),
+        Box::new(run.store.client()),
     );
     let hello = FromClient::Hello {
         version: VERSION,
@@ -387,7 +405,7 @@ fn a_later_connection_has_a_higher_number_and_the_first_is_told() {
     let first = run.join(1, 1);
     let second = run.welcome(address(2), 9, 1);
     assert!(run.heard_by(address(1)).is_empty(), "not before its input");
-    run.input(address(2), second, 1);
+    run.play(address(2), second);
     assert_eq!(
         run.heard_by(address(1)),
         [ToClient::Replaced { session: first }]
@@ -494,58 +512,70 @@ fn a_connection_that_had_the_entity_is_remembered_without_an_input() {
     assert!(run.inputs().is_empty());
 }
 
-/// The other connection was there first, through a gateway whose clock is an hour ahead.
+/// Another gateway gave the last number, and the zone still names the connection that has it.
 #[test]
-fn a_connection_that_the_zone_never_had_takes_a_higher_number_than_the_one_it_hears_of() {
+fn a_connection_takes_the_next_number_once_its_client_is_known_to_be_there() {
     let mut run = run();
-    let ahead = run.now + Duration::from_secs(3600);
-    let other = ConnectionId(u64::try_from(ahead.as_millis()).unwrap());
-    let controlled = |connection| {
-        vec![ZoneEntity {
-            controlled: Some((connection, Sequence(1))),
-            ..entity(1, 0.0, 0.0)
-        }]
+    let key = Key::Connection(EntityId(1));
+    run.store.client().ask(Question::Write {
+        key,
+        over: None,
+        value: Connection(41).encode(),
+    });
+    let last = |run: &Run<_>| {
+        Connection::read(run.store.record(key).as_ref())
+            .unwrap()
+            .1
+            .0
     };
-    run.tick(100, controlled(other));
-    run.tick(101, controlled(other));
+    let controlled = ZoneEntity {
+        controlled: Some((ConnectionId(41), Sequence(1))),
+        ..entity(1, 0.0, 0.0)
+    };
+    run.tick(100, vec![controlled]);
     let session = run.welcome(address(1), 1, 1);
 
-    // It may have left long ago, by the time this one arrives.
-    run.input_after(address(1), session, 1, 99);
+    // The first input makes the gateway read the number. The next ones may be late packets of a client that has left.
+    for sequence in 1..5 {
+        run.input_after(address(1), session, sequence, 100);
+        run.pass(10 * MS);
+    }
+    assert_eq!(last(&run), 41);
     assert_eq!(run.inputs(), []);
+
+    let round = run.tick(101, vec![controlled]);
+    assert_eq!(seen(&round, address(1)), [(1, 101)], "it sees the world");
+    run.input_after(address(1), session, 5, 101);
+    run.pass(10 * MS);
+    assert_eq!(last(&run), 42);
+    run.input_after(address(1), session, 6, 101);
+    let expected = (EntityId(1), ConnectionId(42), Sequence(6));
+    assert_eq!(run.inputs(), [expected]);
     assert_eq!(run.heard_by(address(1)), []);
-    let round = run.tick(102, controlled(other));
-    assert_eq!(seen(&round, address(1)), [(1, 102)]);
-
-    run.input_after(address(1), session, 2, 100);
-    let inputs = run.inputs();
-    let [(_, ours, Sequence(2))] = inputs[..] else {
-        panic!("{inputs:?}")
-    };
-    assert!(ours > other, "{ours:?}");
-    // It keeps this number, also while the zone has not heard of it yet.
-    run.tick(103, controlled(other));
-    run.input_after(address(1), session, 3, 103);
-    assert_eq!(run.inputs(), [(EntityId(1), ours, Sequence(3))]);
-
-    // Once the zone has had it, a higher number is a later connection.
-    run.tick(104, controlled(ours));
-    run.input_after(address(1), session, 4, 104);
-    assert_eq!(run.inputs().len(), 1);
-    run.tick(105, controlled(ConnectionId(ours.0 + 1)));
-    run.input_after(address(1), session, 5, 105);
-    assert_eq!(run.inputs(), []);
-    assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
 }
 
 #[test]
-fn the_number_of_a_connection_never_goes_back_with_the_clock() {
+fn a_store_that_says_nothing_only_delays_a_player() {
     let mut run = run();
-    run.join(1, 1);
-    run.now -= Duration::from_secs(1);
-    run.join(2, 1);
-    let inputs = run.inputs();
-    assert!(inputs[1].1 > inputs[0].1, "{inputs:?}");
+    run.store.set_up(false);
+    let session = run.join(1, 1);
+    let play = |run: &mut Run<_>| {
+        for _ in 0..10 {
+            run.pass(100 * MS);
+            run.store.advance(run.now);
+            run.play(address(1), session);
+        }
+    };
+    play(&mut run);
+    assert_eq!(run.inputs(), []);
+    run.store.set_up(true);
+    play(&mut run);
+    assert!(!run.inputs().is_empty());
+    assert!(
+        run.heard_by(address(1))
+            .iter()
+            .all(|message| *message == ToClient::Alive)
+    );
 }
 
 #[test]

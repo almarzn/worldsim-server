@@ -8,6 +8,7 @@ publish.workspace = true
 worldsim-core = { version = "0.1.0", path = "../core" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
 worldsim-network = { version = "0.1.0", path = "../network" }
+worldsim-snapshots = { path = "../snapshots" }
 
 [lints]
 workspace = true

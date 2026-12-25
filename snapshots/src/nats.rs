@@ -53,7 +53,7 @@ pub struct NatsStore {
 impl NatsStore {
     /// Waits for a server. Call it at start-up, never in the tick. After that, it reconnects on its own.
     ///
-    /// `copies` is how many servers keep each record. Three in production.
+    /// `copies` is how many servers keep each record, for the first program that ever connects. Three in production.
     pub fn connect(servers: &[&str], copies: usize) -> Result<Self, NatsError> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
@@ -67,14 +67,18 @@ impl NatsStore {
                 .connect(servers)
                 .await
                 .map_err(NatsError::Connect)?;
-            let bucket = jetstream::new(client.clone())
-                .create_key_value(kv::Config {
-                    bucket: BUCKET.to_owned(),
-                    num_replicas: copies,
-                    ..Default::default()
-                })
-                .await
-                .map_err(NatsError::Bucket)?;
+            let jetstream = jetstream::new(client.clone());
+            let bucket = match jetstream.get_key_value(BUCKET).await {
+                Ok(bucket) => bucket,
+                Err(_) => jetstream
+                    .create_key_value(kv::Config {
+                        bucket: BUCKET.to_owned(),
+                        num_replicas: copies,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(NatsError::Bucket)?,
+            };
             Ok((client, bucket))
         })?;
         let (answer_sender, answers) = mpsc::unbounded_channel();

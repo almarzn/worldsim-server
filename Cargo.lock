@@ -2538,6 +2538,7 @@ dependencies = [
  "siphasher",
  "worldsim-core",
  "worldsim-network",
+ "worldsim-snapshots",
 ]
 
 [[package]]
@@ -2597,6 +2598,7 @@ dependencies = [
  "worldsim-gateway",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-snapshots",
  "worldsim-world-messages",
  "worldsim-zone-server",
  "worldsim-zones",
@@ -2656,6 +2658,7 @@ dependencies = [
  "worldsim-core",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-snapshots",
 ]
 
 [[package]]

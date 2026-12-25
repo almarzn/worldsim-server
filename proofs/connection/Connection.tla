@@ -1,60 +1,49 @@
 ----------------------------- MODULE Connection -----------------------------
-(* Which connection controls an entity, while each gateway numbers its own  *)
-(* connections from its own clock. ../gateway takes for granted that a      *)
-(* later connection has a higher number. Here a clock can be wrong by any   *)
-(* amount, so a later connection can start with a lower one.                *)
+(* Which connection controls an entity. The snapshot store gives and keeps  *)
+(* the number of each connection. ../gateway takes for granted that a later *)
+(* connection has a higher number: this model shows how it gets one.        *)
 (*                                                                          *)
-(* Design: when a gateway hears from the zone that a higher number has the  *)
-(* entity, it asks whether the zone ever had this connection.               *)
-(*  - Yes: a later connection took over. The player is told so.             *)
-(*  - No: the other one was there first. This one takes a higher number,    *)
-(*    once an input shows that the player has seen the other in control.    *)
+(* Design: docs/architecture.md, "Gateways". With the first input of a new  *)
+(* session, its gateway reads the number of the last connection. Then it    *)
+(* writes one more, only if the number has not changed, and only once an    *)
+(* input shows that the client was still there after the read. So a session *)
+(* that its client has left never takes a number above the next one.        *)
+(* A gateway that hears of a higher number than its own tells the client    *)
+(* that another connection replaced it. A zone server that loads an entity  *)
+(* reads the number in the store.                                           *)
 (*                                                                          *)
 (* What must hold:                                                          *)
-(*  - OnlyForAnother: a client is only put out by another client that      *)
+(*  - OnlyForAnother: a client is only put out by another client that       *)
 (*    plays, never by a connection of its own.                              *)
-(*  - NeverBack: a connection that its gateway heard to have the entity     *)
-(*    never takes it back from another client.                              *)
+(*  - NeverBack: a connection that had the entity never takes it back from  *)
+(*    another client, even after a crash.                                   *)
 (*  - InControl: a client alone ends up in control.                         *)
 (*                                                                          *)
 (* The network never drops a message here. It delivers it late, several     *)
-(* times, out of order or never, which covers a loss.                       *)
-(*                                                                          *)
-(* A client leaves a gateway after a second of silence. With LatePackets,   *)
-(* what it had sent there can still arrive after that. The design holds for *)
-(* that with right clocks. With wrong ones it is a known gap: the zone      *)
-(* never had the first connection, the client is in control through the     *)
-(* second, and then a packet of the first arrives with its higher number.   *)
-(* It closes when the snapshot store gives the numbers.                     *)
+(* times, out of order or never, which covers a loss. That includes the     *)
+(* packets of a connection that the client has left.                        *)
 (*                                                                          *)
 (* Connections can share a gateway. It then replaces the earlier one by     *)
 (* itself, when the later one first sends input. A gateway also forgets a   *)
 (* session that says nothing for a while: the client then says hello again. *)
 (*                                                                          *)
-(* An entity leaves the zone when its player says nothing for a while.      *)
-(* Nobody has it any more. It comes back for an input sent after the player *)
-(* saw it gone, whatever the number, as after a crash.                      *)
-(*                                                                          *)
-(* Taken for granted: two gateways never give the same number. The code     *)
-(* adds a random part to a raised one, which makes that unlikely.           *)
+(* An entity leaves the zone when its player says nothing for a while. It   *)
+(* comes back for an input sent after the player saw it gone. The zone then *)
+(* reads the number in the store, as after a crash.                         *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     Clients,
     MaxConnections, \* over all clients
-    MaxClock,       \* a clock gives any number up to this
     MaxCrashes,
     MaxLeaves,      \* how many times the entity leaves the zone, whether its player is silent or not
     MaxForgotten,   \* how many sessions the gateways forget
+    MaxLostAnswers, \* how many times a gateway never hears that the store took its write
     GatewayOf,      \* the gateway of each connection, in the order they open
     MaxTicks,       \* with two clients, how long the run goes on. The zone ticks when its answer changes
-    RightClocks,    \* a later connection starts with a higher number
-    LatePackets,    \* packets of a connection that the client has left can still arrive
-    Raise,          \* a connection that the zone never had takes a higher number than the one it hears of
-    CheckHad,       \* a connection that the zone had does not
-    HearAtOnce,     \* a gateway notes who has the entity when the state comes, not at the next input
-    LeaveNumber,    \* the zone forgets the number of an entity that left, and asks for an input sent after that
-    CheckSeen       \* it only does so for an input sent after the player saw the other in control
+    CheckWrite,     \* the store refuses a number if another came since the read
+    WaitForClient,  \* the gateway writes once the client has seen a tick from after the read
+    ReadNumber      \* a zone that loads an entity reads the number in the store
 
 VARIABLES
     \* The clients
@@ -63,51 +52,47 @@ VARIABLES
     out,            \* clients told that another connection replaced theirs
     \* The gateways
     opened,         \* how many connections there have been
-    owner, number,
-    had,            \* the zone has said that this connection has the entity
-    heard,          \* of each gateway, the newest state from the zone: its tick, the number in control, the first tick
-                    \* with that number
-    last,           \* the highest number that each gateway gave
+    owner,
+    number,         \* 0 until the store has given one
+    read,           \* what the gateway read in the store, and the tick it had heard then
+    heard,          \* of each gateway, the newest state from the zone: its tick, and the number in control
     plays,          \* connections that the gateway takes input from
     replaced,
     forgotten,
+    \* The store
+    stored,         \* the number of the last connection
     \* The zone server
     tick,
     load,           \* input from a client that has not seen this tick is refused
-    control,        \* the number in control, and whose it is
-    floor,          \* without LeaveNumber, the number of the entity that left
+    control,        \* the number in control, and whose it is: 0 when it comes from the store
+    present,        \* the zone has the entity
     \* The network
     inputs, forwards, states, news,
+    writes,         \* to the store
     \* Only for the checks
-    used,           \* every number given so far
     asked,          \* connections that a gateway took input from
-    told,           \* those that their gateway heard to have the entity
-    held,           \* connections that had the entity
-    lost,           \* those of `told` that had it when another client took over
+    lost,           \* those that had the entity when another client took over
     back,           \* one of these has had it again
-    crashes, leaves
+    crashes, leaves, lostAnswers
 
 clients  == <<current, shown, out>>
-gateways == <<opened, owner, number, had, heard, last, plays, replaced, forgotten>>
-zone     == <<tick, load, control, floor>>
-network  == <<inputs, forwards, states, news>>
-checks   == <<used, asked, told, held, lost, back, crashes, leaves>>
-vars     == <<clients, gateways, zone, network, checks>>
+gateways == <<opened, owner, number, read, heard, plays, replaced, forgotten>>
+zone     == <<tick, load, control, present>>
+network  == <<inputs, forwards, states, news, writes>>
+checks   == <<asked, lost, back, crashes, leaves, lostAnswers>>
+vars     == <<clients, gateways, stored, zone, network, checks>>
 
 Connections == 1..MaxConnections
 Open        == 1..opened
-Nobody      == [number |-> 0, of |-> 0]
+NotRead     == [number |-> 0, tick |-> 0, done |-> FALSE]
 
 \* For the configurations
 Apart     == <<1, 2, 3>>
 Together  == <<1, 1, 1>>
 ThereBack == <<1, 2, 1>>
 
-Gateways   == {GatewayOf[s] : s \in Connections}
-At(s)      == heard[GatewayOf[s]]
-Least(set) == CHOOSE n \in set : \A m \in set : n <= m
-\* The first number from n on that nobody has.
-FreeFrom(n) == Least({m \in n .. n + 2 * MaxConnections : m \notin used})
+Gateways == {GatewayOf[s] : s \in Connections}
+At(s)    == heard[GatewayOf[s]]
 
 Init ==
     /\ current = [c \in Clients |-> 0]
@@ -116,13 +101,13 @@ Init ==
     /\ opened = 0
     /\ owner = [s \in Connections |-> CHOOSE c \in Clients : TRUE]
     /\ number = [s \in Connections |-> 0]
-    /\ had = {}
-    /\ heard = [g \in Gateways |-> [tick |-> 0, number |-> 0, since |-> 0]]
-    /\ last = [g \in Gateways |-> 0]
+    /\ read = [s \in Connections |-> NotRead]
+    /\ heard = [g \in Gateways |-> [tick |-> 0, number |-> 0]]
     /\ plays = {} /\ replaced = {} /\ forgotten = {}
-    /\ tick = 1 /\ load = 1 /\ control = Nobody /\ floor = 0
-    /\ inputs = {} /\ forwards = {} /\ states = {[tick |-> 1, number |-> 0]} /\ news = {}
-    /\ used = {} /\ asked = {} /\ told = {} /\ held = {} /\ lost = {} /\ back = FALSE /\ crashes = 0 /\ leaves = 0
+    /\ stored = 0
+    /\ tick = 1 /\ load = 1 /\ control = [number |-> 0, of |-> 0] /\ present = FALSE
+    /\ inputs = {} /\ forwards = {} /\ states = {[tick |-> 1, number |-> 0]} /\ news = {} /\ writes = {}
+    /\ asked = {} /\ lost = {} /\ back = FALSE /\ crashes = 0 /\ leaves = 0 /\ lostAnswers = 0
 
 -----------------------------------------------------------------------------
 \* The clients
@@ -132,87 +117,85 @@ Init ==
 \* holding packets.
 Connect(c) ==
     /\ opened < MaxConnections /\ c \notin out
-    /\ \E clock \in 1..MaxClock :
-       LET g == GatewayOf[opened + 1]
-           n == FreeFrom(IF clock > last[g] THEN clock ELSE last[g] + 1)
-       IN
-        /\ clock \notin used \/ clock <= last[g]
-        /\ RightClocks => \A m \in used : n > m
-        /\ last' = [last EXCEPT ![g] = n]
-        /\ opened' = opened + 1
-        /\ owner' = [owner EXCEPT ![opened + 1] = c]
-        /\ number' = [number EXCEPT ![opened + 1] = n]
-        /\ current' = [current EXCEPT ![c] = opened + 1]
-        /\ used' = used \cup {n}
-    /\ LET kept(packets) == {p \in packets : LatePackets \/ p.from # current[c]} IN
-        /\ inputs' = kept(inputs)
-        /\ forwards' = kept(forwards)
-    /\ UNCHANGED <<shown, out, had, heard, plays, replaced, forgotten, zone, states, news, asked, told, held, lost, back, crashes, leaves>>
+    /\ opened' = opened + 1
+    /\ owner' = [owner EXCEPT ![opened + 1] = c]
+    /\ current' = [current EXCEPT ![c] = opened + 1]
+    /\ UNCHANGED <<shown, out, number, read, heard, plays, replaced, forgotten, stored, zone, network, checks>>
 
 Send(c) ==
     /\ current[c] # 0 /\ c \notin out
     /\ inputs' = inputs \cup {[from |-> current[c], seen |-> shown[c]]}
-    /\ UNCHANGED <<clients, gateways, zone, forwards, states, news, checks>>
+    /\ UNCHANGED <<clients, gateways, stored, zone, forwards, states, news, writes, checks>>
 
-\* Through its gateway, so never later than what the gateway has heard.
-See(c, t) ==
-    /\ current[c] # 0 /\ t \in shown[c] + 1 .. At(current[c]).tick
-    /\ shown' = [shown EXCEPT ![c] = t]
-    /\ UNCHANGED <<current, out, gateways, zone, network, checks>>
+\* Through its gateway. To see a tick late is the same as to see it at once, and send nothing for a while.
+See(c) ==
+    /\ current[c] # 0 /\ At(current[c]).tick > shown[c]
+    /\ shown' = [shown EXCEPT ![c] = At(current[c]).tick]
+    /\ UNCHANGED <<current, out, gateways, stored, zone, network, checks>>
 
 HearReplaced(c) ==
     /\ c \notin out /\ current[c] \in news
     /\ out' = out \cup {c}
-    /\ UNCHANGED <<current, shown, gateways, zone, network, checks>>
+    /\ UNCHANGED <<current, shown, gateways, stored, zone, network, checks>>
 
 -----------------------------------------------------------------------------
 \* The gateways
 
 Hear(g, state) ==
     /\ g \in {GatewayOf[s] : s \in Open} /\ state \in states /\ state.tick > heard[g].tick
-    /\ heard' = [heard EXCEPT ![g] =
-            [tick |-> state.tick, number |-> state.number,
-             since |-> IF state.number = @.number THEN @.since ELSE state.tick]]
-    /\ told' = told \cup {s \in Open : GatewayOf[s] = g /\ number[s] = state.number}
-    /\ had' = IF HearAtOnce THEN had \cup told' ELSE had
-    /\ UNCHANGED <<clients, opened, owner, number, last, plays, replaced, forgotten, zone, network,
-                   used, asked, held, lost, back, crashes, leaves>>
+    /\ heard' = [heard EXCEPT ![g] = state]
+    /\ UNCHANGED <<clients, opened, owner, number, read, plays, replaced, forgotten, stored, zone, network, checks>>
 
-\* Whether another connection on the same gateway has the entity there.
+\* The other connections on the same gateway that have the entity there.
 Rivals(s) == {r \in plays : r # s /\ GatewayOf[r] = GatewayOf[s]}
 
 Take(input) ==
     LET s == input.from
-        g == GatewayOf[s]
-        has == s \in had \/ At(s).number = number[s]
-        later == At(s).number > number[s]
-        first == Raise /\ (~has \/ ~CheckHad)
-        loses == \E r \in Rivals(s) : number[r] > number[s]
+        later == number[s] # 0 /\ At(s).number > number[s]
+        loses == \E r \in Rivals(s) : r > s
         \* Those that hear that they are replaced.
         Replace(set) ==
             /\ replaced' = replaced \cup set
             /\ plays' = (plays \cup {s}) \ (replaced \cup set)
             /\ news' = news \cup set
-        Forward(n) == forwards' = forwards \cup {[number |-> n, from |-> s, seen |-> input.seen]}
-        Nothing == UNCHANGED <<number, last, forwards, used>>
     IN
     /\ input \in inputs /\ s \notin forgotten
-    /\ had' = IF has THEN had \cup {s} ELSE had
     /\ asked' = asked \cup {s}
-    /\ IF s \in replaced \/ (later /\ ~first) \/ loses
-       THEN Replace({s}) /\ Nothing
+    /\ IF s \in replaced \/ later \/ loses
+       THEN Replace({s}) /\ UNCHANGED <<forwards, writes>>
        ELSE
         /\ Replace(Rivals(s))
-        /\ IF ~later
-           THEN Forward(number[s]) /\ UNCHANGED <<number, last, used>>
-           ELSE IF input.seen < At(s).since /\ CheckSeen
-           THEN Nothing
-           ELSE LET n == FreeFrom(1 + IF last[g] > At(s).number THEN last[g] ELSE At(s).number) IN
-                /\ number' = [number EXCEPT ![s] = n]
-                /\ last' = [last EXCEPT ![g] = n]
-                /\ used' = used \cup {n}
-                /\ Forward(n)
-    /\ UNCHANGED <<clients, opened, owner, heard, forgotten, zone, inputs, states, told, held, lost, back, crashes, leaves>>
+        /\ IF number[s] # 0
+           THEN /\ forwards' = IF input.seen < load THEN forwards
+                                ELSE forwards \cup {[number |-> number[s], from |-> s, seen |-> input.seen]}
+                /\ UNCHANGED writes
+           ELSE /\ writes' = IF read[s].done /\ (input.seen > read[s].tick \/ ~WaitForClient)
+                             THEN writes \cup {[from |-> s, number |-> read[s].number + 1]} ELSE writes
+                /\ UNCHANGED forwards
+    /\ UNCHANGED <<clients, opened, owner, number, read, heard, forgotten, stored, zone, inputs, states,
+                   lost, back, crashes, leaves, lostAnswers>>
+
+Read(s) ==
+    /\ s \in plays /\ number[s] = 0 /\ ~read[s].done
+    /\ read' = [read EXCEPT ![s] = [number |-> stored, tick |-> At(s).tick, done |-> TRUE]]
+    /\ UNCHANGED <<clients, opened, owner, number, heard, plays, replaced, forgotten, stored, zone, network, checks>>
+
+\* A write can reach the store long after the client has left. If the answer is lost or says no, the gateway reads again.
+Store(w) ==
+    /\ w \in writes
+    /\ writes' = writes \ {w}
+    /\ LET takes == w.number = stored + 1 \/ ~CheckWrite IN
+        \/ /\ takes
+           /\ stored' = w.number
+           /\ number' = [number EXCEPT ![w.from] = w.number]
+           /\ UNCHANGED <<read, lostAnswers>>
+        \/ /\ ~takes \/ lostAnswers < MaxLostAnswers
+           /\ lostAnswers' = IF takes THEN lostAnswers + 1 ELSE lostAnswers
+           /\ stored' = IF takes THEN w.number ELSE stored
+           /\ read' = [read EXCEPT ![w.from] = NotRead]
+           /\ UNCHANGED number
+    /\ UNCHANGED <<clients, opened, owner, heard, plays, replaced, forgotten, zone, inputs, forwards, states, news,
+                   asked, lost, back, crashes, leaves>>
 
 \* A session that says nothing for a while. Its client may have left, or sleep.
 Forget(s) ==
@@ -221,57 +204,71 @@ Forget(s) ==
     /\ s = current[owner[s]] => opened < MaxConnections
     /\ forgotten' = forgotten \cup {s}
     /\ plays' = plays \ {s}
-    /\ UNCHANGED <<clients, opened, owner, number, had, heard, last, replaced, zone, network, checks>>
+    /\ UNCHANGED <<clients, opened, owner, number, read, heard, replaced, stored, zone, network, checks>>
 
 -----------------------------------------------------------------------------
 \* The zone server
 
-\* A packet of the connection in control changes nothing that counts here. The
-\* model forgets those that no server will ever take: after a crash, the zone
-\* refuses them for what the player had seen.
+FromStore == [number |-> IF ReadNumber THEN stored ELSE 0, of |-> 0]
+
+\* The entity comes in for an input, but the input itself does not count: the ones that follow do.
+Enter ==
+    /\ ~present /\ \E f \in forwards : f.seen >= load
+    /\ present' = TRUE /\ control' = FromStore
+    /\ tick' = tick + 1
+    /\ states' = states \cup {[tick |-> tick + 1, number |-> control'.number]}
+    /\ UNCHANGED <<clients, gateways, stored, load, inputs, forwards, news, writes, checks>>
+
+\* A packet of the connection in control changes nothing that counts here, unless the zone only had its number.
 Apply(f) ==
-    /\ f \in forwards /\ f.number > control.number /\ f.number > floor /\ f.seen >= load
+    /\ f \in forwards /\ present /\ f.seen >= load
+    /\ f.number > control.number \/ (f.number = control.number /\ control.of = 0)
     /\ control' = [number |-> f.number, of |-> f.from]
     /\ tick' = tick + 1
     /\ states' = states \cup {[tick |-> tick + 1, number |-> f.number]}
-    /\ held' = held \cup {f.from}
-    /\ lost' = IF control.of \in told /\ owner[control.of] # owner[f.from]
-               THEN lost \cup {control.of} ELSE lost
+    /\ lost' = lost \cup {s \in Open : s \in asked /\ number[s] # 0 /\ number[s] < f.number /\ owner[s] # owner[f.from]}
     /\ back' = (back \/ f.from \in lost)
-    /\ forwards' = {g \in forwards : g.number > f.number}
-    /\ floor' = 0
-    /\ UNCHANGED <<clients, gateways, load, inputs, news, used, asked, told, crashes, leaves>>
+    /\ UNCHANGED <<clients, gateways, stored, load, present, inputs, forwards, news, writes, asked, crashes, leaves,
+                   lostAnswers>>
 
-\* A new server starts at a later tick and knows no connection.
+\* The model forgets the packets that the zone will refuse from now on.
+OnlyFrom(newLoad) == forwards' = {f \in forwards : f.seen >= newLoad}
+
+\* A new server starts at a later tick, and loads the entity.
 Crash ==
-    /\ crashes < MaxCrashes
+    /\ crashes < MaxCrashes /\ present
     /\ crashes' = crashes + 1
-    /\ tick' = tick + 1 /\ load' = tick + 1 /\ control' = Nobody
-    /\ states' = states \cup {[tick |-> tick + 1, number |-> 0]}
-    /\ floor' = 0
-    /\ UNCHANGED <<clients, gateways, inputs, forwards, news, used, asked, told, held, lost, back, leaves>>
+    /\ tick' = tick + 1 /\ load' = tick + 1 /\ control' = FromStore
+    /\ states' = states \cup {[tick |-> tick + 1, number |-> control'.number]}
+    /\ OnlyFrom(tick + 1)
+    /\ UNCHANGED <<clients, gateways, stored, present, inputs, news, writes, asked, lost, back, leaves,
+                   lostAnswers>>
 
-\* The entity leaves. Whoever had it has lost nothing to anyone.
 Leave ==
-    /\ leaves < MaxLeaves /\ control # Nobody
+    /\ leaves < MaxLeaves /\ present
     /\ leaves' = leaves + 1
-    /\ tick' = tick + 1 /\ control' = Nobody
-    /\ load' = IF LeaveNumber THEN tick + 1 ELSE load
-    /\ floor' = IF LeaveNumber THEN 0 ELSE control.number
+    /\ tick' = tick + 1 /\ load' = tick + 1 /\ present' = FALSE /\ control' = [number |-> 0, of |-> 0]
     /\ states' = states \cup {[tick |-> tick + 1, number |-> 0]}
-    /\ lost' = {}
-    /\ UNCHANGED <<clients, gateways, inputs, forwards, news, used, asked, told, held, back, crashes>>
+    /\ OnlyFrom(tick + 1)
+    /\ UNCHANGED <<clients, gateways, stored, inputs, news, writes, asked, lost, back, crashes, lostAnswers>>
+
+\* Ticks never stop. The model only runs one that changes nothing while a gateway waits for it, to know that its client
+\* is still there.
+Pass ==
+    /\ \E s \in plays : number[s] = 0 /\ read[s].done /\ read[s].tick = tick
+    /\ tick' = tick + 1
+    /\ states' = states \cup {[tick |-> tick + 1, number |-> control.number]}
+    /\ UNCHANGED <<clients, gateways, stored, load, control, present, inputs, forwards, news, writes, checks>>
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ \E c \in Clients : Connect(c) \/ Send(c) \/ HearReplaced(c)
-    \/ \E c \in Clients, t \in 1..tick : See(c, t)
+    \/ \E c \in Clients : Connect(c) \/ Send(c) \/ See(c) \/ HearReplaced(c)
     \/ \E g \in Gateways, state \in states : Hear(g, state)
-    \/ \E s \in Connections : Forget(s)
+    \/ \E s \in Connections : Forget(s) \/ Read(s)
     \/ \E input \in inputs : Take(input)
+    \/ \E w \in writes : Store(w)
     \/ \E f \in forwards : Apply(f)
-    \/ Crash
-    \/ Leave
+    \/ Enter \/ Crash \/ Leave \/ Pass
 
 \* Fairness: messages sent all the time get through in the end. The newest one
 \* stands for all those that would follow it.
@@ -279,15 +276,18 @@ Newest(c) == [from |-> current[c], seen |-> shown[c]]
 
 Spec ==
     /\ Init /\ [][Next]_vars
+    /\ WF_vars(Enter)
+    /\ WF_vars(Pass)
     /\ \A c \in Clients :
         /\ WF_vars((current[c] = 0 \/ current[c] \in forgotten) /\ Connect(c))
         /\ WF_vars(Send(c))
         /\ WF_vars(HearReplaced(c))
-        /\ WF_vars(See(c, tick))
+        /\ WF_vars(See(c))
         /\ WF_vars(current[c] # 0 /\ \E state \in states : state.tick = tick /\ Hear(GatewayOf[current[c]], state))
         /\ WF_vars(Take(Newest(c)))
-        /\ WF_vars(\E f \in forwards : /\ f.from = current[c] /\ f.seen = shown[c]
-                                       /\ f.number = number[current[c]] /\ Apply(f))
+        /\ WF_vars(current[c] # 0 /\ Read(current[c]))
+        /\ WF_vars(\E w \in writes : w.from = current[c] /\ Store(w))
+        /\ WF_vars(\E f \in forwards : /\ f.from = current[c] /\ f.seen = shown[c] /\ Apply(f))
 
 Bounded == tick <= MaxTicks
 

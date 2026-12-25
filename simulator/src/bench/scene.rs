@@ -4,6 +4,7 @@ use worldsim_core::Vec3;
 use worldsim_gateway::{Config, Gateway};
 use worldsim_navigation::{Ball, Collisions, Contact, Hit, NoPath, Paths};
 use worldsim_network::{Datagrams, Faults, MemoryNetwork, MemorySocket};
+use worldsim_snapshots::{Faults as StoreFaults, MemoryStore};
 use worldsim_zone_server::{Body, Pace, Server, Simulation, World};
 
 use crate::bench::{Crowd, Quality, Recording, Report, Truth, Watch, random::Random};
@@ -12,7 +13,7 @@ use crate::bench::{Crowd, Quality, Recording, Report, Truth, Watch, random::Rand
 const STEPS_PER_SECOND: u64 = 240;
 const STEPS_PER_PICTURE: u64 = 4;
 const STEPS_PER_TICK: u64 = 12;
-/// The clock starts here, since the numbers of ticks and connections come from it.
+/// The clock starts here, since the numbers of the ticks come from it.
 const EPOCH: Duration = Duration::from_secs(1_000_000);
 /// The world goes on for this long after the last picture, so that every picture is judged.
 const AFTERWARDS: u64 = 2;
@@ -48,6 +49,7 @@ impl Scene<'_> {
                 threads: 1,
             },
             || random.next(),
+            Box::new(MemoryStore::new(self.seed, StoreFaults::NONE).client()),
         );
         let mut crowd = Crowd::new(
             self.recording,

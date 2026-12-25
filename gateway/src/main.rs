@@ -1,6 +1,6 @@
 //! A player connects to a gateway, never to a zone.
 //!
-//! `worldsim-gateway [players address] [zone address] [most players]`
+//! `worldsim-gateway [players address] [zone address] [most players] [NATS address] [copies of each record]`
 
 use std::{
     env,
@@ -9,11 +9,12 @@ use std::{
     io::Read,
     net::SocketAddr,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::Udp;
+use worldsim_snapshots::NatsStore;
 
 /// How long the program rests between two steps.
 const REST: Duration = Duration::from_millis(1);
@@ -30,6 +31,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let listen: SocketAddr = next("0.0.0.0:7400").parse()?;
     let zone: SocketAddr = next("127.0.0.1:4100").parse()?;
     let most_players = next("5000").parse()?;
+    let nats = next("127.0.0.1:4222");
+    let copies = next("1").parse()?;
+    let store = NatsStore::connect(&[&nats], copies)?;
 
     let mut players = Udp::bind(listen)?;
     // A socket of its own, so that players cannot fill the buffer that the states arrive in.
@@ -48,20 +52,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             threads: thread::available_parallelism()?.get(),
         },
         system_random()?,
+        Box::new(store),
     );
     if let Some(small) = players.small_buffers().or(zone_side.small_buffers()) {
         eprintln!("gateway: warning: {small}");
     }
     eprintln!("gateway: players on {listen}, zone at {zone}");
 
-    // Unix time when the program starts, then a steady clock: it never goes back.
-    let started = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let clock = Instant::now();
     let mut reported = Duration::ZERO;
     let mut worst = Duration::ZERO;
     loop {
         let before = clock.elapsed();
-        gateway.step(started + before, &mut players, &mut zone_side);
+        gateway.step(before, &mut players, &mut zone_side);
         let after = clock.elapsed();
         worst = worst.max(after.saturating_sub(before));
         if after.saturating_sub(reported) >= REPORT_EVERY {
