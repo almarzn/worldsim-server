@@ -17,7 +17,7 @@ use worldsim_world_messages::{Filter, Name, Timestamp};
 use worldsim_zone_server::{Body, Figures, Link, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
-                     [--characters N] [--nats ADDRESS] [--modules NAME,..]";
+                     [--characters N] [--patrol PERCENT] [--nats ADDRESS] [--modules NAME,..]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -37,6 +37,8 @@ struct Options {
     threads: NonZeroUsize,
     /// That live in the town. At 0, there is no universe either.
     characters: usize,
+    /// How many of them, out of 100, patrol the town.
+    patrol: u8,
     /// Without it, the characters and the slow modules never hear of each other.
     nats: Option<String>,
     /// The modules that may ask something of a character, highest rank first.
@@ -50,6 +52,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         world: "test".to_owned(),
         threads: thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
         characters: 0,
+        patrol: 0,
         nats: None,
         modules: vec![Name::new("police").ok()?],
     };
@@ -60,6 +63,9 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--world" => options.world = value,
             "--threads" => options.threads = value.parse().ok()?,
             "--characters" => options.characters = value.parse().ok()?,
+            "--patrol" => {
+                options.patrol = value.parse().ok().filter(|&percent| percent <= 100)?;
+            }
             "--nats" => options.nats = Some(value),
             "--modules" => {
                 options.modules = value
@@ -157,7 +163,8 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
     if options.characters > 0 {
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
-        simulation = simulation.inhabited(Box::new(town), options.characters); // PATROL
+        let town = Box::new(town.patrolled(options.patrol));
+        simulation = simulation.inhabited(town, options.characters);
     }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
     let mut link = match &options.nats {
