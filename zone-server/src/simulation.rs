@@ -158,7 +158,7 @@ impl Simulation {
     pub fn inhabited(mut self, universe: Box<dyn Universe>, characters: usize) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
-        let inhabitants = Inhabitants::new(universe, characters, &self.world, self.body, self.tick);
+        let inhabitants = Inhabitants::new(universe, characters, &self.world, self.body);
         self.inhabitants = Some(inhabitants);
         self
     }

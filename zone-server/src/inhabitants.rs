@@ -43,7 +43,7 @@ pub(crate) struct Inhabitants {
     /// Those that wait to search for a way, first come first served.
     queue: VecDeque<usize>,
     /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
-    /// cannot say whose turn it is to look.
+    /// cannot say whose turn it is to look, nor who has been stuck for a while.
     lived: u64,
 }
 
@@ -85,7 +85,6 @@ impl Inhabitants {
         count: usize,
         world: &World,
         body: Body,
-        now: Tick,
     ) -> Self {
         let mut residents = Vec::new();
         // Near the start, and from where one can walk to where entities appear.
@@ -107,7 +106,7 @@ impl Inhabitants {
                         stance: StanceId::default(),
                     },
                     pose: Pose::new(position, heading),
-                    steering: Steering::new(Random::new(WAY, index), position, now),
+                    steering: Steering::new(Random::new(WAY, index), position),
                 });
             }
         }
@@ -158,7 +157,7 @@ impl Inhabitants {
             resident.order = resident.mind.think(now, &own);
             let due = resident
                 .steering
-                .heed(now, own.position, &resident.order, body);
+                .heed(self.lived, own.position, &resident.order, body);
             if due && !resident.steering.waits {
                 resident.steering.waits = true;
                 self.queue.push_back(number);

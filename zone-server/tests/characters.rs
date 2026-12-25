@@ -346,6 +346,48 @@ fn characters_that_get_away_end_farther() {
     assert!(fled > 40, "{fled}");
 }
 
+/// The only way out of the alley leads past the player.
+#[test]
+fn whoever_is_in_a_dead_end_does_not_get_away_past_the_threat() {
+    let blocks = [
+        Block::new((18.0, 4.0), (13.0, 1.0), 0.0),
+        Block::new((18.0, -4.0), (13.0, 1.0), 0.0),
+        Block::new((32.0, 0.0), (1.0, 5.0), 0.0),
+    ];
+    let mut simulation = town(square(60.0, &blocks), Mind::Flees, 1500);
+    show(&mut simulation, USUAL, 2);
+    let at = player(&simulation).position;
+    let before = characters(&simulation);
+    let inside =
+        |from: &EntityState| (6.0..31.0).contains(&from.position.x) && from.position.y.abs() < 3.0;
+    let cornered = before.iter().filter(|from| inside(from)).count();
+    assert!(cornered > 5, "{cornered}");
+    for _ in 0..300 {
+        show(&mut simulation, LOUD, 1);
+        for (from, now) in before.iter().zip(characters(&simulation)) {
+            if inside(from) {
+                let (was, is) = (flat(from.position, at), flat(now.position, at));
+                assert!(is > 0.65 * was, "from {was} m to {is} m");
+            }
+        }
+    }
+}
+
+/// A character is stuck after some ticks without progress, whatever the server numbers them.
+#[test]
+fn characters_walk_the_same_way_when_tick_numbers_skip() {
+    let walk = |apart: u64| {
+        let blocks = [Block::new((12.0, 3.0), (4.0, 6.0), 0.3)];
+        let mut simulation = town(square(60.0, &blocks), Mind::Any, 200);
+        for sequence in 0..200 {
+            let tick = Tick(simulation.tick().0 + apart);
+            simulation.step(tick, &[input(1, sequence, standing(LOUD))]);
+        }
+        characters(&simulation)
+    };
+    assert_eq!(walk(1), walk(30));
+}
+
 fn go_to(goal: Vec3, half: f32, characters_asked: usize, ticks: u32) {
     let near = 3.0;
     let blocks = [

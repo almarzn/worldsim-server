@@ -1,6 +1,6 @@
 //! How an order becomes a move.
 
-use worldsim_core::{Go, Order, TICKS_PER_SECOND, Tick, Vec3};
+use worldsim_core::{Go, Order, TICKS_PER_SECOND, Vec3};
 
 use crate::{Body, World, random::Random, simulation::Pose};
 
@@ -11,7 +11,10 @@ const WANDER: (f32, f32) = (20.0, 80.0);
 /// How far a character that gets away wants to get, in meters.
 const FLEES: f32 = 40.0;
 /// The ways it tries, in radians from straight away.
-const ANGLES: [f32; 5] = [0.0, 0.8, -0.8, 1.6, -1.6];
+const ANGLES: [f32; 7] = [0.0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4];
+/// A way out may come this much closer to the threat than where it starts, as a share of the distance. Else a dead end
+/// would send whoever is in it past the threat.
+const CLOSER: f32 = 0.7;
 /// A goal that moved less than this from where the way leads needs no new way.
 const SAME_GOAL: f32 = 2.0;
 /// The same for what a character gets away from: it matters less where exactly it is.
@@ -46,8 +49,8 @@ pub(crate) struct Steering {
     pub(crate) waits: bool,
     /// The angles of getting away that have led nowhere.
     tried: usize,
-    /// Where it last made progress, and when.
-    mark: (Vec3, Tick),
+    /// Where it last made progress, and when, in ticks lived through.
+    mark: (Vec3, u64),
     random: Random,
 }
 
@@ -69,6 +72,26 @@ pub(crate) fn on_surface(world: &World, point: Vec3, reach: f32) -> Option<Vec3>
     Some(Vec3::new(point.x, point.y, hit.point.z))
 }
 
+/// How near the way from `from` through the points of `way` comes to `threat`.
+fn nearest(from: Vec3, way: &[Vec3], threat: Vec3) -> f32 {
+    let mut start = from;
+    let mut least = flat(from, threat);
+    for &end in way {
+        let (east, north) = (end.x - start.x, end.y - start.y);
+        let along = (threat.x - start.x) * east + (threat.y - start.y) * north;
+        let length = east * east + north * north;
+        let share = if length > 0.0 {
+            (along / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let point = Vec3::new(start.x + east * share, start.y + north * share, start.z);
+        least = least.min(flat(point, threat));
+        start = end;
+    }
+    least
+}
+
 /// Meters per second, within what the body can do.
 fn pace(order: &Order, body: Body) -> f32 {
     if order.speed > 0.0 {
@@ -79,20 +102,20 @@ fn pace(order: &Order, body: Body) -> f32 {
 }
 
 impl Steering {
-    pub(crate) fn new(random: Random, at: Vec3, now: Tick) -> Self {
+    pub(crate) fn new(random: Random, at: Vec3) -> Self {
         Self {
             aim: Aim::Nowhere,
             way: Vec::new(),
             goes_on: false,
             waits: false,
             tried: 0,
-            mark: (at, now),
+            mark: (at, 0),
             random,
         }
     }
 
     /// Takes the order of this tick. Whether a search is now due.
-    pub(crate) fn heed(&mut self, now: Tick, at: Vec3, order: &Order, body: Body) -> bool {
+    pub(crate) fn heed(&mut self, lived: u64, at: Vec3, order: &Order, body: Body) -> bool {
         let aim = match order.go {
             Go::Stay => Aim::Nowhere,
             Go::Wander => Aim::Wander,
@@ -110,7 +133,7 @@ impl Steering {
             // A way to where the goal was is better than none. Any other old way may lead anywhere.
             if !matches!((self.aim, aim), (Aim::To(_), Aim::To(_))) {
                 self.way.clear();
-                self.mark = (at, now);
+                self.mark = (at, lived);
             }
             self.aim = aim;
             self.goes_on = false;
@@ -122,9 +145,9 @@ impl Steering {
             || (matches!(self.aim, Aim::Wander) && self.way.is_empty())
             || pace <= 0.0;
         if stands || flat(self.mark.0, at) > PROGRESS.min(pace / 4.0) {
-            self.mark = (at, now);
-        } else if now.0 - self.mark.1.0 >= STUCK {
-            self.mark = (at, now);
+            self.mark = (at, lived);
+        } else if lived - self.mark.1 >= STUCK {
+            self.mark = (at, lived);
             self.way.clear();
             if matches!(self.aim, Aim::Away(_)) {
                 self.tried = (self.tried + 1) % ANGLES.len();
@@ -163,7 +186,12 @@ impl Steering {
                 (on_surface(world, toward(at, angle, FLEES), 20.0), true)
             }
         };
-        let way = target.and_then(|target| world.paths.path(at, target).ok());
+        let way = target
+            .and_then(|target| world.paths.path(at, target).ok())
+            .filter(|way| match self.aim {
+                Aim::Away(threat) => nearest(at, way, threat) >= CLOSER * flat(at, threat),
+                Aim::Nowhere | Aim::Wander | Aim::To(_) => true,
+            });
         let Some(way) = way else {
             return Some(match self.aim {
                 Aim::Wander => true,
