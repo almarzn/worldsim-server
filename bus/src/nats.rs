@@ -43,6 +43,9 @@ const QUEUE: usize = 1024;
 /// How often the server tells a reader without messages that it still knows it. The reader starts again after two
 /// silences, for example when the server came back without its disk.
 const READER_HEARTBEAT: Duration = Duration::from_secs(1);
+/// How long one request for messages lasts. When the machine of a reader loses power, the server goes on sending it
+/// messages until its last request ends, and the next reader misses them.
+const READER_REQUEST: Duration = Duration::from_secs(2);
 /// The server forgets where a zone server was in the stream this long after it is gone.
 const FORGET_READER_AFTER: Duration = Duration::from_mins(5);
 /// How often to ask the server whether a reader has caught up.
@@ -368,6 +371,7 @@ async fn read(
             if let Ok(mut messages) = consumer
                 .stream()
                 .heartbeat(READER_HEARTBEAT)
+                .expires(READER_REQUEST)
                 .messages()
                 .await
             {

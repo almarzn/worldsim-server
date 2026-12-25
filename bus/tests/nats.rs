@@ -10,12 +10,13 @@
 mod contract;
 
 use std::{
-    fs, io,
+    fs,
+    io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio, id},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -36,6 +37,12 @@ const OPTIONS: NatsOptions = NatsOptions {
     keep_for: Duration::from_hours(1),
     retry_after: Duration::from_millis(100),
     answer_within: Duration::from_millis(100),
+};
+
+/// The time to answer of production.
+const PATIENT: NatsOptions = NatsOptions {
+    answer_within: Duration::from_secs(5),
+    ..OPTIONS
 };
 
 #[expect(clippy::disallowed_methods, reason = "a real server needs real time")]
@@ -102,47 +109,86 @@ impl Drop for Server {
     }
 }
 
-/// Stands for a machine with a server on it, which can lose power: nothing closes the connections, and nothing answers.
-struct Machine {
+/// The way between a program and a server. A machine that loses power at one end closes nothing, and answers nothing.
+struct Wire {
     address: String,
-    to_server: Arc<Mutex<Vec<TcpStream>>>,
+    connections: Arc<Mutex<Vec<Connection>>>,
     ignore_next: Arc<AtomicBool>,
 }
 
-impl Machine {
-    fn with(server: &Server) -> Self {
+struct Connection {
+    /// Only there to stay open.
+    _client: TcpStream,
+    server: TcpStream,
+    cut: Arc<AtomicBool>,
+}
+
+impl Connection {
+    fn open(client: TcpStream, server: &str) -> Self {
+        let server = TcpStream::connect(server).unwrap();
+        let cut = Arc::new(AtomicBool::new(false));
+        for (from, to) in [(&client, &server), (&server, &client)] {
+            let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+            let cut = cut.clone();
+            thread::spawn(move || {
+                let mut bytes = [0; 4096];
+                while let Ok(length @ 1..) = from.read(&mut bytes)
+                    && !cut.load(Ordering::Relaxed)
+                    && to.write_all(&bytes[..length]).is_ok()
+                {}
+            });
+        }
+        Self {
+            _client: client,
+            server,
+            cut,
+        }
+    }
+}
+
+impl Wire {
+    fn to(server: &Server) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let machine = Self {
+        let wire = Self {
             address: listener.local_addr().unwrap().to_string(),
-            to_server: Arc::default(),
+            connections: Arc::default(),
             ignore_next: Arc::default(),
         };
-        let (to_server, ignore_next) = (machine.to_server.clone(), machine.ignore_next.clone());
+        let (connections, ignore_next) = (wire.connections.clone(), wire.ignore_next.clone());
         let server = server.address.clone();
         thread::spawn(move || {
-            let mut kept_open = Vec::new();
+            let mut ignored = Vec::new();
             for client in listener.incoming().map(Result::unwrap) {
-                if !ignore_next.swap(false, Ordering::Relaxed) {
-                    let server = TcpStream::connect(&server).unwrap();
-                    for (from, to) in [(&client, &server), (&server, &client)] {
-                        let (mut from, mut to) =
-                            (from.try_clone().unwrap(), to.try_clone().unwrap());
-                        thread::spawn(move || io::copy(&mut from, &mut to));
-                    }
-                    to_server.lock().unwrap().push(server);
+                if ignore_next.swap(false, Ordering::Relaxed) {
+                    ignored.push(client);
+                } else {
+                    let connection = Connection::open(client, &server);
+                    connections.lock().unwrap().push(connection);
                 }
-                kept_open.push(client);
             }
         });
-        machine
+        wire
     }
 
-    /// The next connection gets no answer either: a client that looks for another machine can try the dead one first.
+    fn cut(&self) -> MutexGuard<'_, Vec<Connection>> {
+        let connections = self.connections.lock().unwrap();
+        for connection in &*connections {
+            connection.cut.store(true, Ordering::Relaxed);
+        }
+        connections
+    }
+
+    /// The program is gone, and the server does not know.
+    fn program_loses_power(&self) {
+        drop(self.cut());
+    }
+
+    /// The next connection gets no answer either: a program that looks for another machine can try the dead one first.
     /// The ones after that reach the server, as if it ran on another machine.
-    fn lose_power(&self) {
+    fn server_loses_power(&self) {
         self.ignore_next.store(true, Ordering::Relaxed);
-        for server in self.to_server.lock().unwrap().drain(..) {
-            server.shutdown(Shutdown::Both).unwrap();
+        for connection in &*self.cut() {
+            connection.server.shutdown(Shutdown::Both).unwrap();
         }
     }
 }
@@ -232,10 +278,7 @@ fn outcome(id: u128) -> WorldMessage {
 
 #[test]
 fn a_module_that_comes_back_reads_each_message_once() {
-    let mut bench = NatsBench::with(NatsOptions {
-        answer_within: Duration::from_secs(5),
-        ..OPTIONS
-    });
+    let mut bench = NatsBench::with(PATIENT);
     let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
     for id in 0..150 {
         writer.publish(&outcome(id)).unwrap();
@@ -328,13 +371,59 @@ fn a_server_that_comes_back_without_its_disk_works_again() {
     }
 }
 
+#[test]
+fn a_module_that_loses_power_leaves_the_messages_to_the_next_one() {
+    let mut bench = NatsBench::with(PATIENT);
+    let start_module =
+        |nats: &Nats| nats.world(Reader::Resume(name("module")), &[Filter::outcomes()]);
+    let wire = Wire::to(&bench.server);
+    let dead = Nats::connect(&[&wire.address], PATIENT).unwrap();
+    let mut module = start_module(&dead);
+    let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
+    writer.publish(&outcome(0)).unwrap();
+    wait_until(&mut bench, "the module to read", || {
+        module.receive().is_some_and(|news| match news {
+            WorldNews::Message { delivery, .. } => {
+                module.acknowledge(delivery);
+                true
+            }
+            WorldNews::Stored(_) | WorldNews::CaughtUp(_) | WorldNews::Refused { .. } => false,
+        })
+    });
+    for _ in 0..bench.long() {
+        bench.pass();
+    }
+    wire.program_loses_power();
+    drop((module, dead));
+
+    let mut module = start_module(&bench.nats);
+    // NATS still sends messages to the dead module, until its last request ends.
+    for _ in 0..5 * bench.long() {
+        bench.pass();
+    }
+    for id in 1..=20 {
+        writer.publish(&outcome(id)).unwrap();
+    }
+    let mut read = 0;
+    let published_at = bench.now();
+    wait_until(&mut bench, "the outcomes", || {
+        read += std::iter::from_fn(|| module.receive())
+            .filter(|news| matches!(news, WorldNews::Message { .. }))
+            .count();
+        read == 20
+    });
+    let waited = bench.now().0 - published_at.0;
+    // A message sent to the dead module only comes back after `answer_within`.
+    assert!(waited < 4000, "{waited} ms");
+}
+
 /// A zone server stops after 3 s without the store. Losing power must not cut it off for longer, give or take a second
 /// for a busy machine.
 #[test]
 fn a_machine_that_loses_power_cuts_nobody_off_for_long() {
     let server = Server::start();
-    let machine = Machine::with(&server);
-    let nats = Nats::connect(&[&machine.address], OPTIONS).unwrap();
+    let wire = Wire::to(&server);
+    let nats = Nats::connect(&[&wire.address], OPTIONS).unwrap();
     let mut bench = NatsBench { nats, server };
     let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
     let mut reader = bench.world(Reader::Resume(name("reader")), &[Filter::outcomes()]);
@@ -354,7 +443,7 @@ fn a_machine_that_loses_power_cuts_nobody_off_for_long() {
     writer.publish(&outcome(1)).unwrap();
     wait_for(&mut bench, outcome(1));
 
-    machine.lose_power();
+    wire.server_loses_power();
     let lost_at = bench.now();
     writer.publish(&outcome(2)).unwrap();
     wait_for(&mut bench, outcome(2));
