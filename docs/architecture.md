@@ -336,7 +336,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 | What limits it | How to compute it | Today |
 | --- | --- | --- |
 | Balance between servers | A third of the average number of players per server | 208 with 16 servers, 104 with 32 |
-| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight at every tick, strangers included. About 800 when they [take turns](#gateways) |
+| What a player can receive | 1 Mbit/s, divided by about 30 bytes 20 times per second | About 200 entities in sight at every tick, strangers included. About 800 when they [take turns](#gateways) |
 | One handover is one message | 1 MB, the default limit of [NATS](https://docs.nats.io/running-a-nats-service/configuration), divided by the size of a saved entity | Unknown, the size is not set yet |
 | Tick time | The largest fight that a server carries on top of its usual load, with 99% of ticks under 35 ms | Unknown, the load bench measures it |
 
@@ -700,7 +700,7 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 | `bench live` | Running programs, in real time | The same as `netcode`, with real sockets |
 | `bench bus` | A real NATS server, loaded as zones do | Time to arrive, and what is lost |
 
-**A wrong guess fades.** When a new state puts an entity elsewhere than where it was drawn, the client keeps the gap between the two and lets it fade, with a time constant of 100 ms. So nobody jumps, but for a moment an entity is a little away from where it really is: 0.35 m at most around a corner of 8 m at 6 m/s, with a state lost. A gap that is too large for a wrong guess is shown at once: the world has put the entity elsewhere. This is the usual way: [state synchronization](https://gafferongames.com/post/state_synchronization/) keeps the same kind of gap, and [Unity](https://docs.unity3d.com/Packages/com.unity.netcode@6.5/manual/interpolation.html) goes on for a third of a second.
+**A wrong guess fades.** When a new state puts an entity elsewhere than where it was drawn, the client keeps the gap between the two and lets it fade, with a time constant of 100 ms. So jumps become rare, except for someone fast who stops dead while a state is lost. For a moment, an entity is a little away from where it really is: 0.35 m at most around a corner of 8 m at 6 m/s, with a state lost. A gap that is too large for a wrong guess is shown at once: the world has put the entity elsewhere. This is the usual way: [state synchronization](https://gafferongames.com/post/state_synchronization/) keeps the same kind of gap, and [Unity](https://docs.unity3d.com/Packages/com.unity.netcode@6.5/manual/interpolation.html) goes on for a third of a second.
 
 **What a player sees.** A simulated player draws 60 pictures per second by the rule of the page, and each is compared with what the zone had at that instant of the world. It only looks at the other players: the page guesses its own player from the keys, and that rule is not in the harness.
 
