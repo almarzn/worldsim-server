@@ -98,6 +98,10 @@ impl Collisions for Shared {
     fn contacts(&self, ball: Ball) -> Vec<Contact> {
         self.0.collisions.contacts(ball)
     }
+
+    fn around(&self, ball: Ball) -> Box<dyn Collisions + '_> {
+        self.0.collisions.around(ball)
+    }
 }
 
 impl Paths for Shared {

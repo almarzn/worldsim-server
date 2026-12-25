@@ -51,6 +51,7 @@ contract! {
     every_triangle_belongs_to_its_obstacle
     contacts_follow_the_order_of_the_geometry
     a_ball_that_makes_no_sense_touches_nothing
+    a_part_answers_as_the_whole_about_what_is_inside_it
     an_empty_world_has_nothing_to_hit
 }
 
@@ -372,6 +373,77 @@ fn an_empty_world_has_nothing_to_hit(build: Build) {
     let hit = world.first_hit(Vec3::new(0.0, 0.0, 1.0), Vec3::new(9.0, 0.0, -1.0));
     assert_eq!(hit, None);
     assert_eq!(world.contacts(ball(0.0, 0.0, 0.0)), []);
+}
+
+/// Towns with floors overhead, a tower and a courtyard, seen from inside and outside of them.
+fn a_part_answers_as_the_whole_about_what_is_inside_it(build: Build) {
+    let mut random = Random(31);
+    let (mut hits, mut contacts, mut held) = (0, 0, 0);
+    for _ in 0..2 {
+        let mut geometry = town(&mut random);
+        geometry.obstacles.extend([
+            cubes(|[x, _, z]| x == 0 || x == 5 || z == 5, metric),
+            cubes(|[x, y, _]| x == 0 || x == 5 || y == 0 || y == 5, tall),
+            cubes(|_| true, |[x, y, z]| Vec3::new(x - 9.0, y - 9.0, z * 7.0)),
+        ]);
+        let world = build(geometry);
+        for _ in 0..60 {
+            let whole = Ball {
+                center: Vec3::new(
+                    random.between(-17.0, 17.0),
+                    random.between(-17.0, 17.0),
+                    random.between(-0.5, 9.0),
+                ),
+                radius: random.between(0.5, 4.0),
+            };
+            let part = world.around(whole);
+            for _ in 0..12 {
+                // Half the radius along each axis stays inside, and leaves room for a ball.
+                let half = whole.radius / 2.0;
+                let mut point = || {
+                    Vec3::new(
+                        whole.center.x + random.between(-half, half),
+                        whole.center.y + random.between(-half, half),
+                        whole.center.z + random.between(-half, half),
+                    )
+                };
+                let (from, to) = (point(), point());
+                let hit = world.first_hit(from, to);
+                let part_hit = part.first_hit(from, to);
+                // Two walls at the same place: rounding decides which one comes first.
+                let same = match (part_hit, hit) {
+                    (Some(a), Some(b)) => near(a.point, b.point),
+                    (a, b) => a == b,
+                };
+                assert!(same, "{from:?} {to:?} in {whole:?}: {part_hit:?} {hit:?}");
+                hits += u32::from(hit.is_some());
+                let ball = Ball {
+                    center: from,
+                    radius: whole.radius * random.between(0.01, 0.13),
+                };
+                let touched = world.contacts(ball);
+                assert_eq!(part.contacts(ball), touched, "{ball:?} in {whole:?}");
+                contacts += touched.len();
+                held += touched.iter().filter(|c| c.depth > ball.radius).count();
+                assert_eq!(
+                    part.around(ball).contacts(ball),
+                    touched,
+                    "a part of a part"
+                );
+            }
+        }
+    }
+    assert!(
+        hits > 150 && contacts > 150 && held > 100,
+        "{hits} hits, {contacts} contacts, {held} held"
+    );
+    // Nothing to be a part of.
+    let world = build(wall());
+    for radius in [f32::NAN, -1.0, 0.0] {
+        let center = Vec3::new(10.5, 0.0, 1.0);
+        let part = world.around(Ball { center, radius });
+        assert_eq!(part.contacts(ball(f32::NAN, 0.0, 1.0)), []);
+    }
 }
 
 /// Whether a ray passes so close to an edge that moving it by 5 mm changes what it hits. Rounding

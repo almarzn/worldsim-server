@@ -58,59 +58,19 @@ impl RapierCollisions {
     fn triangles_of(&self, obstacle: usize) -> std::ops::Range<u32> {
         self.first_triangles[obstacle]..self.first_triangles[obstacle + 1]
     }
-}
 
-impl Collisions for RapierCollisions {
-    fn first_hit(&self, from: Vec3, to: Vec3) -> Option<Hit> {
-        let (origin, way) = (vector(from), vector(to) - vector(from));
-        let length = way.length();
-        if !(length > 0.0 && length.is_finite()) {
-            return None;
-        }
-        let hit = self.world.as_ref()?.cast_local_ray_and_get_normal(
-            &Ray::new(origin, way),
-            1.0,
-            false,
-        )?;
-        Some(Hit {
-            point: vec3(origin + way * hit.time_of_impact),
-            normal: vec3(hit.normal),
-            distance: length * hit.time_of_impact,
-        })
-    }
-
-    fn contacts(&self, ball: Ball) -> Vec<Contact> {
-        let Some(world) = &self.world else {
-            return Vec::new();
-        };
-        if !(is_finite(ball.center) && ball.radius > 0.0 && ball.radius.is_finite()) {
-            return Vec::new();
-        }
+    /// The contacts of a ball, from the triangles near it and those right above its center.
+    fn contacts_among(
+        &self,
+        triangles: impl Iterator<Item = (u32, Triangle)>,
+        world: &TriMesh,
+        ball: Ball,
+    ) -> Vec<Contact> {
         let center = vector(ball.center);
-        let radius = Vector::splat(ball.radius);
-        let (low, high) = (center - radius, center + radius);
-
-        // One walk down the tree finds the triangles near the ball and those right above its
-        // center. A solid that holds the center has some of the latter.
-        let is_near = |low_corner: Vector, high_corner: Vector| {
-            low_corner.cmple(high).all() && low.cmple(high_corner).all()
-        };
-        let is_above = |low_corner: Vector, high_corner: Vector| {
-            low_corner.x <= center.x
-                && center.x <= high_corner.x
-                && low_corner.y <= center.y
-                && center.y <= high_corner.y
-                && center.z <= high_corner.z
-        };
-        let wanted = |node: &BvhNode| {
-            let (low_corner, high_corner) = (node.mins(), node.maxs());
-            is_near(low_corner, high_corner) || is_above(low_corner, high_corner)
-        };
         // In the order of the geometry. Most balls have nothing around them.
         let mut around: Vec<Around> = Vec::new();
-        for triangle in world.bvh().leaves(wanted) {
-            let shape = world.triangle(triangle);
-            let nearest = Nearest::on(&shape, center);
+        for (triangle, shape) in triangles {
+            let nearest = Nearest::on(shape, center);
             let nearest = (nearest.distance < ball.radius).then_some(nearest);
             let crossing = Crossing::above(&shape, center);
             if nearest.is_none() && crossing == Crossing::None {
@@ -140,7 +100,7 @@ impl Collisions for RapierCollisions {
                     .unwrap_or_else(|| holds(triangles().map(|t| corners(&t)), center));
                 let nearest = if inside {
                     triangles()
-                        .map(|triangle| Nearest::on(&triangle, center))
+                        .map(|triangle| Nearest::on(triangle, center))
                         .fold(around.nearest, |best, next| {
                             Some(Nearest::closest(best, next))
                         })
@@ -150,6 +110,155 @@ impl Collisions for RapierCollisions {
                 Some(nearest?.contact(around.obstacle, ball, inside))
             })
             .collect()
+    }
+}
+
+impl Collisions for RapierCollisions {
+    fn first_hit(&self, from: Vec3, to: Vec3) -> Option<Hit> {
+        let (origin, way) = (vector(from), vector(to) - vector(from));
+        let length = way.length();
+        if !(length > 0.0 && length.is_finite()) {
+            return None;
+        }
+        let hit = self.world.as_ref()?.cast_local_ray_and_get_normal(
+            &Ray::new(origin, way),
+            1.0,
+            false,
+        )?;
+        Some(Hit {
+            point: vec3(origin + way * hit.time_of_impact),
+            normal: vec3(hit.normal),
+            distance: length * hit.time_of_impact,
+        })
+    }
+
+    fn contacts(&self, ball: Ball) -> Vec<Contact> {
+        let (Some(world), Some(reach)) = (&self.world, Reach::new(ball)) else {
+            return Vec::new();
+        };
+        let triangles = world
+            .bvh()
+            .leaves(|node: &BvhNode| reach.meets(node.mins(), node.maxs()))
+            .map(|triangle| (triangle, world.triangle(triangle)));
+        self.contacts_among(triangles, world, ball)
+    }
+
+    fn around(&self, ball: Ball) -> Box<dyn Collisions + '_> {
+        let (Some(world), Some(reach)) = (&self.world, Reach::new(ball)) else {
+            return Box::new(self);
+        };
+        let triangles = world
+            .bvh()
+            .leaves(|node: &BvhNode| reach.is_under(node.mins(), node.maxs()))
+            .map(|triangle| {
+                let shape = world.triangle(triangle);
+                Near {
+                    triangle,
+                    low: shape.a.min(shape.b).min(shape.c),
+                    high: shape.a.max(shape.b).max(shape.c),
+                    shape,
+                }
+            })
+            .collect();
+        Box::new(Part {
+            whole: self,
+            world,
+            triangles,
+        })
+    }
+}
+
+/// The triangles around a place, and those above it.
+struct Part<'a> {
+    whole: &'a RapierCollisions,
+    world: &'a TriMesh,
+    triangles: Vec<Near>,
+}
+
+struct Near {
+    triangle: u32,
+    shape: Triangle,
+    low: Vector,
+    high: Vector,
+}
+
+impl Collisions for Part<'_> {
+    fn first_hit(&self, from: Vec3, to: Vec3) -> Option<Hit> {
+        let (origin, way) = (vector(from), vector(to) - vector(from));
+        let length = way.length();
+        if !(length > 0.0 && length.is_finite()) {
+            return None;
+        }
+        let ray = Ray::new(origin, way);
+        let (low, high) = (origin.min(origin + way), origin.max(origin + way));
+        self.triangles
+            .iter()
+            .filter(|near| near.low.cmple(high).all() && low.cmple(near.high).all())
+            .filter_map(|near| near.shape.cast_local_ray_and_get_normal(&ray, 1.0, false))
+            .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact))
+            .map(|hit| Hit {
+                point: vec3(origin + way * hit.time_of_impact),
+                normal: vec3(hit.normal),
+                distance: length * hit.time_of_impact,
+            })
+    }
+
+    fn contacts(&self, ball: Ball) -> Vec<Contact> {
+        let Some(reach) = Reach::new(ball) else {
+            return Vec::new();
+        };
+        let triangles = self
+            .triangles
+            .iter()
+            .filter(|near| reach.meets(near.low, near.high))
+            .map(|near| (near.triangle, near.shape));
+        self.whole.contacts_among(triangles, self.world, ball)
+    }
+
+    fn around(&self, _: Ball) -> Box<dyn Collisions + '_> {
+        Box::new(self)
+    }
+}
+
+/// Which boxes matter to a ball.
+struct Reach {
+    center: Vector,
+    low: Vector,
+    high: Vector,
+}
+
+impl Reach {
+    /// `None` for a ball that makes no sense.
+    fn new(ball: Ball) -> Option<Self> {
+        let sound = is_finite(ball.center) && ball.radius > 0.0 && ball.radius.is_finite();
+        let center = vector(ball.center);
+        let radius = Vector::splat(ball.radius);
+        sound.then(|| Self {
+            center,
+            low: center - radius,
+            high: center + radius,
+        })
+    }
+
+    /// Whether the box is near the ball or right above its center. A solid that holds the center
+    /// has a triangle there.
+    fn meets(&self, low: Vector, high: Vector) -> bool {
+        let is_near = low.cmple(self.high).all() && self.low.cmple(high).all();
+        let is_above = low.x <= self.center.x
+            && self.center.x <= high.x
+            && low.y <= self.center.y
+            && self.center.y <= high.y
+            && self.center.z <= high.z;
+        is_near || is_above
+    }
+
+    /// Whether the box is near the ball or above any part of it.
+    fn is_under(&self, low: Vector, high: Vector) -> bool {
+        low.x <= self.high.x
+            && self.low.x <= high.x
+            && low.y <= self.high.y
+            && self.low.y <= high.y
+            && self.low.z <= high.z
     }
 }
 
@@ -254,19 +363,16 @@ impl Crossing {
 struct Nearest {
     point: Vector,
     distance: f32,
-    /// The normal of the surface there.
-    outward: Vector,
+    surface: Triangle,
 }
 
 impl Nearest {
-    fn on(triangle: &Triangle, center: Vector) -> Self {
-        let point = triangle.project_local_point(center, false).point;
+    fn on(surface: Triangle, center: Vector) -> Self {
+        let point = surface.project_local_point(center, false).point;
         Self {
             point,
             distance: point.distance(center),
-            outward: (triangle.b - triangle.a)
-                .cross(triangle.c - triangle.a)
-                .normalize_or_zero(),
+            surface,
         }
     }
 
@@ -287,7 +393,12 @@ impl Nearest {
         Contact {
             obstacle,
             point: vec3(self.point),
-            normal: vec3(way_out.normalize_or(self.outward)),
+            // From a center on the surface, no way is shorter than the one the surface faces.
+            normal: vec3(
+                way_out
+                    .try_normalize()
+                    .unwrap_or_else(|| super::normal(corners(&self.surface))),
+            ),
             depth,
         }
     }

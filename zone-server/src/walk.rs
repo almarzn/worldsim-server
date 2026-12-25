@@ -123,13 +123,12 @@ pub fn walk(world: &dyn Collisions, body: Body, from: Vec3, east: f32, north: f3
     }
     let share = (stride / length).min(1.0 / f32::from(moves));
     let (east, north) = (east * share, north * share);
-    // Most walkers have nothing near them: one question then covers the whole way.
-    let open = world
-        .contacts(body.around(from, length.min(f32::from(moves) * stride) + GAP))
-        .is_empty();
     let mut at = from;
     for _ in 0..moves {
-        let next = advance(world, body, at, (east, north), open);
+        // One look at the world around answers every question of the move.
+        let near = world.around(body.around(at, stride + STEP + GAP));
+        let open = near.contacts(body.around(at, stride + GAP)).is_empty();
+        let next = advance(near.as_ref(), body, at, (east, north), open);
         if next == at {
             break;
         }
