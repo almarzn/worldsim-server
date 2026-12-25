@@ -11,6 +11,7 @@ mod determinism;
 mod exhaustive;
 mod memory;
 mod oracle;
+mod progress;
 mod random_trees;
 mod reaction;
 mod restore;

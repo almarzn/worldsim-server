@@ -1,8 +1,8 @@
 use crate::common::{Character, names, scored_by};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Ai, Pick, Place, RestoreError, Saved, SavedState, Score, StateDef, Status, Tree, TreeBuilder,
-    Vocabulary,
+    Ai, Pick, Place, RestoreError, Saved, SavedErrand, SavedState, Score, StateDef, Status, Tree,
+    TreeBuilder, Vocabulary,
 };
 
 fn setup() -> (Vocabulary, Tree) {
@@ -103,7 +103,7 @@ fn an_unknown_path_is_refused() {
         place: self::states(states),
         since: Tick::default(),
         finished: finished.to_vec(),
-        held: Vec::new(),
+        errands: Vec::new(),
         conditions: Vec::new(),
         aside: Vec::new(),
     };
@@ -126,11 +126,28 @@ fn an_unknown_path_is_refused() {
             "{bad:?}"
         );
     }
-    let mut held_too_deep = saved(&["root", "c"], &[]);
-    held_too_deep.held = vec![2];
-    assert!(tree.restore(&held_too_deep).is_err());
-    held_too_deep.held = vec![1, 0];
-    assert!(tree.restore(&held_too_deep).is_err(), "out of order");
+    let busy = |why, owner, entered, stage| Saved {
+        errands: vec![SavedErrand {
+            why,
+            owner,
+            entered,
+            stage,
+            been: vec!["gone".to_owned()],
+        }],
+        ..saved(&["root", "c"], &[])
+    };
+    assert!(tree.restore(&busy(None, 0, 1, 1)).is_ok());
+    assert!(tree.restore(&busy(None, 0, 2, 1)).is_ok());
+    for (why, owner, entered, stage) in [
+        (None, 0, 1, 2),
+        (None, 1, 2, 1),
+        (None, 0, 0, 1),
+        (None, 0, 3, 1),
+        (Some(0), 0, 1, 1),
+    ] {
+        let bad = busy(why, owner, entered, stage);
+        assert!(tree.restore(&bad).is_err(), "{bad:?}");
+    }
     assert!(tree.restore(&saved(&["root"], &[])).is_ok());
     assert!(tree.restore(&saved(&[], &[])).is_ok());
 }
@@ -174,7 +191,7 @@ fn a_state_whose_tasks_changed_is_refused() {
             place: states(&["root", "c"]),
             since: Tick::default(),
             finished: Vec::new(),
-            held: Vec::new(),
+            errands: Vec::new(),
             conditions: Vec::new(),
             aside: Vec::new(),
         };

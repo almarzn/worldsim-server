@@ -1,6 +1,6 @@
 //! Trees that are valid, but where a character would stop choosing. They are refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::tree::{Kind, Trigger};
 use super::{Condition, Pick, Score, StateId, Status, Tree, TreeError};
@@ -23,91 +23,97 @@ pub(super) fn conditions_lead_inside(tree: &Tree) -> Result<(), TreeError> {
     Ok(())
 }
 
-/// A state that a transition chose is not compared with the ones beside it. If its end leads to
-/// another one, and so on back to the first, the states beside the ring are never compared.
+/// A reaction to a condition goes to its end, and the states beside it wait. If its states lead to
+/// each other, it only ends with the condition, however good the states beside it are.
 pub(super) fn no_ring_beside_others(tree: &Tree) -> Result<(), TreeError> {
     for (group, state) in tree.all() {
-        let Kind::Group { pick, children } = &state.kind else {
+        let Kind::Group { children, .. } = &state.kind else {
             continue;
         };
-        for &beside in children {
-            let around = Around {
-                tree,
-                depth: tree.way(group).len(),
-                group,
-                compares: matches!(pick, Pick::Best { .. }),
-                beside,
-            };
-            if let Some(ring) = around.ring() {
-                let name = |state: StateId| tree.get(state).name.clone();
-                return Err(TreeError::RingBesideOthers {
-                    ring: ring.into_iter().map(name).collect(),
-                    forgotten: name(beside),
-                });
+        let way = tree.way(group);
+        for &on in &way {
+            let transitions = tree.get(on).transitions.iter();
+            for leads in transitions.filter(|t| matches!(t.on, Trigger::When(_))) {
+                for &beside in children {
+                    let around = Around {
+                        tree,
+                        on,
+                        depth: way.len(),
+                        group,
+                        beside,
+                    };
+                    if let Some(ring) = around.ring(leads.to) {
+                        let name = |state: StateId| tree.get(state).name.clone();
+                        return Err(TreeError::RingBesideOthers {
+                            ring: ring.into_iter().map(name).collect(),
+                            forgotten: name(beside),
+                        });
+                    }
+                }
             }
         }
     }
     Ok(())
 }
 
-/// How transitions alone can lead a character in and around one group, without its child `beside`.
+/// How a reaction can lead a character in and around one group, without its child `beside`.
 struct Around<'a> {
     tree: &'a Tree,
+    /// The state that the condition is written on. The reaction is over once it leaves that state.
+    on: StateId,
     group: StateId,
     /// Where the children of the group are on the way from the root.
     depth: usize,
-    /// Whether the group compares scores, or only takes the first open child.
-    compares: bool,
     beside: StateId,
 }
 
 impl Around<'_> {
     /// The targets of transitions that lead to each other, each one to the next and the last one to
-    /// the first.
-    fn ring(&self) -> Option<Vec<StateId>> {
-        let mut after = BTreeMap::new();
-        for (_, state) in self.tree.all() {
-            for transition in &state.transitions {
-                let target = transition.to;
-                let ends = matches!(transition.on, Trigger::Done | Trigger::Failed);
-                if ends && self.may_hold(target) {
-                    after.entry(target).or_insert_with(|| self.after(target));
+    /// the first, once a reaction that starts at `first` can reach them.
+    fn ring(&self, first: StateId) -> Option<Vec<StateId>> {
+        let mut found = BTreeSet::from([first]);
+        let mut reached = vec![first];
+        while let Some(target) = reached.pop() {
+            for (_, next) in self.after(target) {
+                if found.insert(next) {
+                    reached.push(next);
                 }
             }
         }
+        let forgets = |target: &StateId| self.may_hold(*target);
+        let after = found.into_iter().filter(forgets).map(|target| {
+            let next = self.after(target).into_iter();
+            let next = next.filter(|(ends, next)| self.fits(ends) && self.may_hold(*next));
+            (target, next.map(|(_, next)| next).collect())
+        });
+        let after: BTreeMap<_, Vec<_>> = after.collect();
         after.iter().find_map(|(&last, next)| {
-            let mut entered = next.iter().filter(|(_, enters)| *enters);
-            entered.find_map(|&(first, _)| way_between(&after, first, last))
+            // Somewhere on the ring, the character is in the group.
+            let mut inside = next
+                .iter()
+                .filter(|&&s| self.tree.way(s).contains(&self.group));
+            inside.find_map(|&first| way_between(&after, first, last))
         })
     }
 
-    /// Where the character can go once a transition led to `target`, without `beside` being
-    /// compared on the way. Also says whether this enters a child of the group anew.
-    fn after(&self, target: StateId) -> Vec<(StateId, bool)> {
+    /// Where a reaction that is at `target` can go next, with the way to the state that ends.
+    fn after(&self, target: StateId) -> Vec<(Vec<StateId>, StateId)> {
         let mut after = Vec::new();
         for (ends, state) in self.tree.all() {
             let way = self.tree.way(ends);
+            // The end of a state around the target waits for the reaction.
             let below = way.iter().position(|&s| s == target);
-            let active = match below {
-                Some(at) => can_descend(self.tree, &way[at..]),
-                None => self.tree.way(target).contains(&ends),
-            };
-            if state.tasks.is_empty() || !active || !self.fits(&way) {
-                continue;
-            }
-            // The child of the group that goes on, if a state inside it is the one that ends.
-            let goes_on = self.child(&way).filter(|&child| child != ends);
-            // Without a task, the groups around a state that ends are compared again.
-            let mut around = way[..way.len() - 1].iter().skip(self.depth);
-            let compared = goes_on.is_some() && around.all(|&s| self.tree.get(s).tasks.is_empty());
-            if compared && self.compares {
+            let active = below.is_some_and(|at| can_descend(self.tree, &way[at..]));
+            if state.tasks.is_empty() || !active || ends == self.on {
                 continue;
             }
             for status in [Status::Done, Status::Failed] {
                 for next in self.leads(&way, status) {
-                    if self.may_hold(next) {
-                        let child = self.child(&self.tree.way(next));
-                        after.push((next, child.is_some() && child != goes_on));
+                    // What happens inside the target leaves the reaction where it is.
+                    let to = self.tree.way(next);
+                    let moves = ends == target || next == target || !to.contains(&target);
+                    if moves && next != self.on && to.contains(&self.on) {
+                        after.push((way.clone(), next));
                     }
                 }
             }
@@ -164,7 +170,7 @@ impl Around<'_> {
 
 /// The shortest way from `first` to `last`, both included.
 fn way_between(
-    after: &BTreeMap<StateId, Vec<(StateId, bool)>>,
+    after: &BTreeMap<StateId, Vec<StateId>>,
     first: StateId,
     last: StateId,
 ) -> Option<Vec<StateId>> {
@@ -179,7 +185,7 @@ fn way_between(
             way.reverse();
             return Some(way);
         }
-        for &(target, _) in &after[&state] {
+        for &target in &after[&state] {
             if found.iter().all(|&(known, _)| known != target) {
                 found.push((target, Some(at)));
             }

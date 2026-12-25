@@ -290,25 +290,26 @@ impl StateDef {
         self.on(Trigger::Failed, to)
     }
 
-    /// The deepest active state that handles an event decides. If `to` is already active, the event
-    /// only protects it from scores.
+    /// The deepest active state that handles an event decides. If `to` is already active, nothing
+    /// starts over, but the character is busy there until `to`, and where its end leads, are over.
     pub fn on_event(self, event: impl Into<String>, to: impl Into<String>) -> Self {
         self.on(Trigger::Event(event.into()), to)
     }
 
-    /// Leads to `to` when all the conditions hold. The one nearest to the root wins, then the first
-    /// one written. While it holds and `to` is active, scores leave `to` alone, and the others can
-    /// only lead inside it.
+    /// Leads to `to` when all the conditions hold, then to where its end leads, and so on. The
+    /// character is busy until that sequence is over: scores beside the states that it goes through
+    /// wait.
     ///
-    /// Conditions that start to hold lead at once. After an event or the end of a state led
-    /// somewhere, those that held already wait until that state finishes.
+    /// Conditions that start to hold lead at once, unless the character is busy because of others
+    /// nearer to the root, or written before. Those that held already wait until it is free.
     ///
-    /// They lead there once. When `to` and all that its end leads to are done, they have to stop
-    /// before they count again. If something else cuts that sequence, they lead to `to` again after
-    /// it. If a state of the sequence fails, they do so after its [`retry_after`](Self::retry_after).
+    /// They lead there once. When the whole sequence is done, or leaves the state that they are
+    /// written on, they have to stop before they count again. If something cuts the sequence, they
+    /// lead to `to` again after it. If a state of the sequence fails, they do so after its
+    /// [`retry_after`](Self::retry_after).
     ///
-    /// They stop once they have not held for [`Tree::LINGER`] ticks. If the character is still in
-    /// `to`, the AI chooses again. To stay in `to` for as long as they hold, use a task that does not
+    /// They stop once they have not held for [`Tree::LINGER`] ticks. The sequence is over then, and
+    /// the AI chooses again. To stay in `to` for as long as they hold, use a task that does not
     /// finish, or a group without a task.
     ///
     /// `to` must be inside this state, since the conditions only count while this state is active.
@@ -383,8 +384,9 @@ pub enum TreeError {
         state: String,
         target: String,
     },
-    /// The end of each state of `ring` leads to the next one, so `forgotten`, beside them, is never
-    /// compared with them. Put the ring in a group of its own, under one that takes the best score.
+    /// A condition leads to `ring`, where the end of each state leads to the next one. As long as
+    /// the condition holds, `forgotten`, beside them, waits, however good its score. Let one of
+    /// them end without a transition, or write the condition on a group that only holds the ring.
     RingBesideOthers {
         ring: Vec<String>,
         forgotten: String,
@@ -419,8 +421,8 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
-    /// Accepts a ring beside other states, for a tree that only leaves it through events or
-    /// conditions.
+    /// Accepts a condition that leads to a ring beside other states, for a tree where only events,
+    /// other conditions or the end of that condition should stop the ring.
     #[must_use]
     pub fn allow_rings(self) -> Self {
         Self {

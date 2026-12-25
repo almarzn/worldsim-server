@@ -84,7 +84,7 @@ impl Ai for Script {
             place: Place::Position(position),
             since: run.since,
             finished: run.finished.clone(),
-            held: Vec::new(),
+            errands: Vec::new(),
             conditions: Vec::new(),
             aside: Vec::new(),
         }
@@ -97,7 +97,7 @@ impl Ai for Script {
         let Place::Position(position) = &saved.place else {
             return Err(refused());
         };
-        let transitions = saved.held.len() + saved.conditions.len();
+        let transitions = saved.errands.len() + saved.conditions.len();
         if transitions + saved.aside.len() > 0 {
             return Err(refused());
         }

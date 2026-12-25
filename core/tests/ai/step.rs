@@ -627,7 +627,7 @@ fn beside_a_group_without_a_task(event_to: &str) -> (Tree, Character) {
 }
 
 #[test]
-fn a_group_without_a_task_is_kept_only_until_the_state_inside_it_finishes() {
+fn a_group_without_a_task_is_kept_until_the_sequence_inside_it_is_over() {
     for target in ["b", "b1"] {
         let (tree, mut c) = beside_a_group_without_a_task(target);
         assert_eq!(c.step(&tree), "+a");
@@ -635,7 +635,10 @@ fn a_group_without_a_task_is_kept_only_until_the_state_inside_it_finishes() {
         assert_eq!(c.step(&tree), "", "{target}");
         c.result("b1", Status::Done);
         assert_eq!(c.step(&tree), "", "{target}");
-        assert_eq!(c.step(&tree), "-b1 +a", "{target}");
+        assert_eq!(c.step(&tree), "-b1 +b2", "{target}");
+        c.result("b2", Status::Done);
+        assert_eq!(c.step(&tree), "", "{target}");
+        assert_eq!(c.step(&tree), "-b2 +a", "{target}");
     }
 }
 

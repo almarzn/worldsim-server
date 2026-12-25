@@ -2,7 +2,9 @@
 
 use crate::common::{Character, high, names, scored_by};
 use worldsim_core::TICKS_PER_SECOND;
-use worldsim_core::ai::{Ai, Pick, Score, StateDef, Status, Tree, TreeBuilder, Turn, Vocabulary};
+use worldsim_core::ai::{
+    Ai, Pick, SavedCondition, Score, StateDef, Status, Tree, TreeBuilder, Vocabulary,
+};
 
 const TASKS: [&str; 8] = [
     "aim", "shoot", "stagger", "calm", "police", "flee", "attack", "eat",
@@ -335,13 +337,17 @@ fn a_record_that_names_unknown_conditions_or_failures_is_still_loaded() {
     c.step(&tree);
     let mut saved = tree.save(&c.run);
     assert_eq!(saved.conditions.len(), 1);
-    saved.conditions[0].nth = 7;
     saved.aside = vec![("gone".to_owned(), c.run.since())];
+    saved.conditions.push(SavedCondition {
+        nth: 7,
+        ..saved.conditions[0].clone()
+    });
     c.run = tree.restore(&saved).unwrap();
     assert_eq!(c.step(&tree), "~police");
 
-    saved.conditions[0].turn = Turn::Serving(2);
-    assert!(tree.restore(&saved).is_err(), "deeper than the path");
+    // Nothing would tell this server when that errand is over.
+    saved.errands[0].why = Some(1);
+    assert!(tree.restore(&saved).is_err());
 }
 
 #[test]
@@ -433,6 +439,26 @@ fn a_thief_who_hides_comes_out_once_the_guard_is_gone() {
             assert_eq!(c.step(&tree), "-flee +calm", "{pick:?}, {name}");
         }
     }
+}
+
+/// The second reason takes over from the first one without any move. The way in is still forgotten
+/// only once both are gone.
+#[test]
+fn a_thief_with_two_reasons_to_hide_comes_out_once_both_are_gone() {
+    let (names, tree) = build(
+        StateDef::group("root", Pick::First, [leaf("calm"), leaf("flee")])
+            .on_when([high("x")], "flee")
+            .on_when([high("y")], "flee"),
+    );
+    let mut c = Character::new(&names);
+    c.set("x", 1.0);
+    c.set("y", 1.0);
+    assert_eq!(c.step(&tree), "+flee");
+    c.set("x", 0.0);
+    quiet(&tree, &mut c, 100);
+    c.set("y", 0.0);
+    quiet(&tree, &mut c, Tree::LINGER);
+    assert_eq!(c.step(&tree), "-flee +calm");
 }
 
 #[test]

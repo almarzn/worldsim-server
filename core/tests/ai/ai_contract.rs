@@ -3,8 +3,8 @@
 use crate::common::{Character, names};
 use worldsim_core::Tick;
 use worldsim_core::ai::{
-    Ai, Pick, Place, Position, RestoreError, Run, Saved, Script, StateDef, Status, TreeBuilder,
-    Vocabulary,
+    Ai, Pick, Place, Position, RestoreError, Run, Saved, SavedErrand, Script, StateDef, Status,
+    TreeBuilder, Vocabulary,
 };
 
 fn script(names: &Vocabulary, tasks: &[&str]) -> Script {
@@ -176,7 +176,13 @@ fn a_record_that_does_not_fit_is_refused() {
             finished(&[(2, Status::Done)]),
             finished(&[(0, Status::Running)]),
             Saved {
-                held: vec![2],
+                errands: vec![SavedErrand {
+                    why: None,
+                    owner: 0,
+                    entered: 1,
+                    stage: 2,
+                    been: Vec::new(),
+                }],
                 ..good.clone()
             },
         ] {
@@ -198,11 +204,18 @@ fn a_script_refuses_what_it_can_never_save() {
         let task = task.to_owned();
         Some(Position { index, task })
     };
-    let saved = |position, since, finished: &[(usize, Status)], held: &[usize]| Saved {
+    let busy = SavedErrand {
+        why: None,
+        owner: 0,
+        entered: 1,
+        stage: 1,
+        been: Vec::new(),
+    };
+    let saved = |position, since, finished: &[(usize, Status)], errands: &[SavedErrand]| Saved {
         place: Place::Position(position),
         since: Tick(since),
         finished: finished.to_vec(),
-        held: held.to_vec(),
+        errands: errands.to_vec(),
         conditions: Vec::new(),
         aside: Vec::new(),
     };
@@ -218,7 +231,7 @@ fn a_script_refuses_what_it_can_never_save() {
         saved(at(u16::MAX, "a"), 0, &[], &[]),
         saved(at(0, "a"), 0, &[(1, Status::Done)], &[]),
         saved(at(0, "a"), 0, &[(0, Status::Done), (0, Status::Done)], &[]),
-        saved(at(0, "a"), 0, &[], &[0]),
+        saved(at(0, "a"), 0, &[], &[busy]),
         saved(None, 0, &[(0, Status::Done)], &[]),
         saved(None, 7, &[], &[]),
     ] {

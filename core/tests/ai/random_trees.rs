@@ -193,7 +193,7 @@ impl Record {
 struct Count {
     resumed: u32,
     started_over: u32,
-    held: u32,
+    busy: u32,
 }
 
 fn play(seed: u64, count: &mut Count) {
@@ -243,9 +243,15 @@ fn play(seed: u64, count: &mut Count) {
                 let mut expected = stored.saved.clone();
                 if std::ptr::eq(tree, &raw const versions[0]) {
                     // Only the condition that this version does not have can be dropped.
-                    expected.conditions.retain(|condition| {
-                        condition.state != "0" || kept.conditions.contains(condition)
+                    let dropped = expected.conditions.iter().position(|condition| {
+                        condition.state == "0" && !kept.conditions.contains(condition)
                     });
+                    if let Some(dropped) = dropped {
+                        expected.conditions.remove(dropped);
+                        for errand in &mut expected.errands {
+                            errand.why = errand.why.map(|why| why - usize::from(why > dropped));
+                        }
+                    }
                 }
                 assert_eq!(kept, expected, "tree {seed}, tick {tick}");
                 // The twin never leaves its server, so a new version of the tree is not for it.
@@ -287,7 +293,7 @@ fn play(seed: u64, count: &mut Count) {
             tree.save(&twin.run),
             "tree {seed}, tick {tick}"
         );
-        count.held += u32::from(!tree.save(&life.run).held.is_empty());
+        count.busy += u32::from(!tree.save(&life.run).errands.is_empty());
     }
 }
 
@@ -304,5 +310,5 @@ fn a_moved_character_lives_like_its_twin_on_random_trees() {
         "{} started over",
         count.started_over
     );
-    assert!(count.held > 5_000, "{} ticks on a held state", count.held);
+    assert!(count.busy > 5_000, "{} ticks on an errand", count.busy);
 }
