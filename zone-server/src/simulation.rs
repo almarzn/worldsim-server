@@ -1,16 +1,18 @@
-//! The players and the characters of one zone, one tick at a time.
+//! The players, the characters and the rides of one zone, one tick at a time.
 
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
     EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
 };
+use worldsim_navigation::Lanes;
 
 use crate::{
     Body, World,
     crew::{Crew, Move},
     inhabitants::{FIRST_CHARACTER, Inhabitants},
     places::{Places, Taken},
+    traffic::{FIRST_RIDE, Traffic},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -134,6 +136,7 @@ pub struct Simulation {
     left: BTreeMap<EntityId, Tick>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
+    traffic: Option<Traffic>,
 }
 
 impl Simulation {
@@ -149,6 +152,7 @@ impl Simulation {
             left: BTreeMap::new(),
             turned_away: 0,
             inhabitants: None,
+            traffic: None,
         }
     }
 
@@ -168,6 +172,27 @@ impl Simulation {
         self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
 
+    /// Puts up to `rides` rides of the universe on `lanes`, driven by nobody. One for which no place is found is
+    /// left out. Call it after [`Self::inhabited`], with 0 characters if nobody walks: without a universe there is
+    /// nothing to ride, and the call does nothing.
+    #[must_use]
+    pub fn with_traffic(mut self, lanes: Lanes, rides: usize) -> Self {
+        self.traffic = self.inhabitants.as_ref().map(|inhabitants| {
+            Traffic::new(
+                inhabitants.universe.as_ref(),
+                lanes,
+                rides,
+                self.world.start,
+            )
+        });
+        self
+    }
+
+    /// How many rides go along the lanes.
+    pub fn rides(&self) -> usize {
+        self.traffic.as_ref().map_or(0, Traffic::len)
+    }
+
     /// Walks everyone on this many threads, instead of one. The states stay the same.
     pub fn on_threads(self, threads: NonZeroUsize) -> io::Result<Self> {
         let crew = Crew::new(threads)?;
@@ -178,7 +203,7 @@ impl Simulation {
         self.tick
     }
 
-    /// The players, then the characters, all in the order of their IDs.
+    /// The players, then the characters, then the rides, all in the order of their IDs.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
         let universe = self
             .inhabitants
@@ -209,9 +234,17 @@ impl Simulation {
                 state,
                 controlled: None,
             });
+        let rides = self
+            .traffic
+            .iter()
+            .flat_map(Traffic::states)
+            .map(|state| Walker {
+                state,
+                controlled: None,
+            });
         Counted {
-            items: players.chain(characters),
-            left: self.players.len() + self.characters(),
+            items: players.chain(characters).chain(rides),
+            left: self.players.len() + self.characters() + self.rides(),
         }
     }
 
@@ -259,6 +292,10 @@ impl Simulation {
         }
         self.remove_silent();
         self.walk_all(&seen);
+        if let Some(traffic) = &mut self.traffic {
+            let on_foot = seen.iter().filter(|state| state.id.0 < FIRST_RIDE);
+            traffic.step(on_foot.map(|state| state.position));
+        }
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
     }
