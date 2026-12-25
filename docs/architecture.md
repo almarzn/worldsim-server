@@ -111,7 +111,7 @@ worldsim-server/
   coordinator/        program
   universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), mapping
   universes/medieval/ rules/, tiny, tests the boundary
-  simulator/          bots, scenarios, measurements
+  simulator/          bots, scenarios, measurements, and a web page to play with its relay
   harness/            checks the crate graph against the rules
 ```
 
@@ -249,6 +249,8 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 **The load bench still has to confirm it.** The prototype counts players, not milliseconds. If the bench disagrees, weighted Voronoi is the second choice, behind the same interface.
 
 **Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts.
+
+Until the coordinator gives it, each zone server numbers its first tick from the clock of its machine. So a server that replaces a dead one must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer. With several zones, this is not enough: two clocks 1 s apart are 20 ticks apart. The shared counter comes before the second zone.
 
 1. Each zone publishes its load once per second.
 2. The coordinator computes map version 7 and announces it for tick 50,000, a few seconds ahead.
@@ -417,7 +419,7 @@ pub trait SnapshotStore {
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
 
-If one NATS machine loses power, a program gives up on it after 1.5 s, and is connected to another within 2.5 s. If that machine led a stream, NATS elects another leader first. Storing a message then took up to 7.5 s in our tests.
+If one NATS machine loses power, a program gives up on it after 1.5 s, and is connected to another within 2.5 s. If that machine led a stream, NATS elects another leader first. Storing a message then took up to 7.5 s in a trial with three servers on one machine. No test repeats it yet.
 
 ## What is kept where
 
@@ -460,7 +462,7 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge. What a character itself remembers lasts 10 minutes at most.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and says nothing more about it. It remembers how it ended for 15 s more, until the deadline has passed on every clock. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
+- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and ends nothing more. It remembers how it ended for 15 s more, until the deadline has passed on every clock. An end that it saved before the deadline can still go out during that time: it is true, only late. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
 
 - **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
 - **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs, NATS servers included, must agree to within 5 s, well under the 15 s. An intention that says it left more than 5 s after the bus stored it is refused.
@@ -526,9 +528,15 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
 
-Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had this connection before. Otherwise a clock is wrong, and it takes a number above, once the player has seen the other in control. The model is `proofs/connection`.
+Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
+
+Until then too, a new zone server does not know the last connection. After a crash, a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
 
 **One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
+
+**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back for an input sent after the player saw it gone, whatever the number of the connection, as after a crash. Until positions are saved, it comes back near the start of the map, not where it was.
+
+**Too many at once.** A zone lets in at most 200 entities per tick, and the others come in the next ones. A gateway refuses players above a limit, 5,000 unless told otherwise. These are starting values.
 
 **An address has to prove itself.** A new client must send back a number that the gateway sent to its address. A packet from a new address moves nothing: the client connects again from there. So a copied packet cannot turn the states of a player against someone else.
 
@@ -541,6 +549,8 @@ Until the store exists, the number is the time on the clock of the gateway, in m
 | A handover carries the connection, the last packet, the last shot and the tick of the last load | The next zone applies an old packet again |
 | A new server reads the number of the connection in the store | An old connection takes control back after a crash |
 | Each packet and each shot carries the tick that was on screen. After a crash, the zone ignores an older packet, and answers an older shot without firing it | The new server applies them a second time |
+| A gateway notes which connection has the entity as soon as the zone says so, not at the next input | The earlier of two devices takes the entity back |
+| A zone forgets the number of an entity that left | A player who comes back through a gateway whose clock is late is ignored for a minute |
 | A shot keeps its number when the player changes connection | It is fired twice |
 | A frozen entity takes no input | A shot is answered but never fired |
 | A zone sends gateways only the entities that it simulates, never a ghost or a frozen copy | The screen goes back in time |
@@ -700,7 +710,7 @@ Eleven designs are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| Connection | A player is only put out by another device, even when the clock of a gateway is wrong | 3 connections and 1 crash with one device, 2 connections with two |
+| Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
@@ -722,6 +732,7 @@ They live in [rules.md](rules.md).
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
 - [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
 - [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
+- [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.

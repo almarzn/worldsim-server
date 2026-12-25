@@ -57,10 +57,10 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 | `intention`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
 | `intention`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
-| `gateway`, the gateway side, without shots nor crossings | `gateway/src/lib.rs`, `gateway/src/round.rs` | `6c6c4d3` |
-| `connection` | `from_player` and `raise` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs` | `6c6c4d3` |
-| `gateway`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs` | `01d1f21` |
-
-`Gateway.tla` does not know yet that a connection takes over with its first input, nor that the gateway tells the earlier one it was replaced. Only the tests in `gateway/tests` cover that.
+| `gateway`, the gateway side, without shots, crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `62ee8e5` |
+| `gateway`, the client: `See`, `Reconnect` and `SendAgain`, without shots | `network/src/client.rs` | `62ee8e5` |
+| `gateway`, the zone side, without shots, crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then | `zone-server/src/simulation.rs` | `62ee8e5` |
+| `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `62ee8e5` |
+| `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

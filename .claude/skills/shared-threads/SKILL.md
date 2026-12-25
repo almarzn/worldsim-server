@@ -47,6 +47,7 @@ Two threads that take the same share change nothing: both work out the same plac
 | Code | Check | Compared at |
 |---|---|---|
 | `Crew`, `Round` and `help` in `zone-server/src/crew.rs` | The two tests above | `01d1f21` |
-| `Gateway::round` in `gateway/src/lib.rs` | None needed. Each player is a `&mut` that one thread holds at a time, and the compiler checks it | `6c6c4d3` |
+| `Gateway::round` in `gateway/src/lib.rs` | None needed. Each player is a `&mut` that one thread holds at a time, and the compiler checks it | `62ee8e5` |
+| `Socket` in `zone-server/src/main.rs` | None needed. One thread reads and hands each datagram over through a channel, and nothing else is shared. A full channel loses the datagram, as a full socket does | `62ee8e5` |
 
 If the code changed after that commit, read it again before you trust a pass, then move the commit forward. If you share something new between threads, add a check and a line here.
