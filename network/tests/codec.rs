@@ -147,6 +147,9 @@ fn what_a_gateway_says_comes_back() {
         ToClient::Gone {
             session: Session(5),
         },
+        ToClient::Replaced {
+            session: Session(6),
+        },
     ];
     for message in messages {
         let datagrams = message.encode();
@@ -450,7 +453,7 @@ fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
         assert!(answer.encode()[0].len() <= HELLO_SIZE);
     }
 
-    // An input with a session that nobody gave gets `Gone`.
+    // An input with a session that nobody gave gets `Gone`, one with an earlier session `Replaced`.
     for session in [Session(0), Session(1), Session(u64::MAX)] {
         let input = FromClient::Input {
             session,
@@ -458,8 +461,9 @@ fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
             seen: Tick(0),
             wish: Wish::STAY,
         };
-        let gone = ToClient::Gone { session };
-        assert!(gone.encode()[0].len() <= input.encode().len());
+        for answer in [ToClient::Gone { session }, ToClient::Replaced { session }] {
+            assert!(answer.encode()[0].len() <= input.encode().len());
+        }
     }
 }
 
