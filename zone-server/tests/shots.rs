@@ -401,8 +401,6 @@ fn a_shot_goes_no_farther_than_its_range() {
     let mut game = Game::new(60.0, &[], 0);
     game.enter(1, "armed", at(-40.0, 0.0));
     game.enter(2, "usual", at(19.0, 0.0));
-    game.enter(3, "usual", at(-40.0, 40.0));
-    game.enter(4, "usual", at(21.5, 40.0));
     game.wait(1);
     let shot = game.shot(1, at(19.0, 0.0));
     game.fire(1, &[shot]);

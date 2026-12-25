@@ -81,8 +81,8 @@ impl Resident {
 pub(crate) struct Inhabitants {
     pub(crate) universe: Box<dyn Universe>,
     residents: Vec<Resident>,
-    /// The place of each one in `residents`.
-    places: BTreeMap<EntityId, usize>,
+    /// The slot of each one: its index in `residents`.
+    slots: BTreeMap<EntityId, usize>,
     /// Those that wait to search for a way, first come first served.
     queue: VecDeque<usize>,
     /// Those that are out, the longest first.
@@ -142,15 +142,15 @@ impl Inhabitants {
                 ));
             }
         }
-        let places = residents
+        let slots = residents
             .iter()
             .enumerate()
-            .map(|(place, resident)| (resident.id, place))
+            .map(|(slot, resident)| (resident.id, slot))
             .collect();
         Self {
             universe,
             residents,
-            places,
+            slots,
             queue: VecDeque::new(),
             down: VecDeque::new(),
             anchor,
@@ -165,7 +165,7 @@ impl Inhabitants {
         self.residents.len()
     }
 
-    /// Each one at its place, out or not.
+    /// Each one in its slot, out or not.
     pub(crate) fn states(&self) -> impl Iterator<Item = EntityState> + '_ {
         self.residents.iter().map(Resident::state)
     }
@@ -183,7 +183,7 @@ impl Inhabitants {
     }
 
     fn resident(&mut self, id: EntityId) -> Option<&mut Resident> {
-        self.residents.get_mut(*self.places.get(&id)?)
+        self.residents.get_mut(*self.slots.get(&id)?)
     }
 
     /// Lowers the health of a character that is up, and says where it stands.
@@ -194,13 +194,13 @@ impl Inhabitants {
 
     /// Puts a character with no health left out. Whether it is out.
     pub(crate) fn fall(&mut self, id: EntityId, now: Tick) -> bool {
-        let Some(&place) = self.places.get(&id) else {
+        let Some(&slot) = self.slots.get(&id) else {
             return false;
         };
-        let resident = &mut self.residents[place];
+        let resident = &mut self.residents[slot];
         if resident.life.fall(now) {
             resident.pose.velocity = Vec3::default();
-            self.down.push_back(place);
+            self.down.push_back(slot);
         }
         !resident.life.is_up()
     }
@@ -229,13 +229,13 @@ impl Inhabitants {
         }
     }
 
-    /// Gives the place of the one that has been out the longest to a new character, if its time has come. One at
+    /// Gives the slot of the one that has been out the longest to a new character, if its time has come. One at
     /// most, since to find a place takes time.
     pub(crate) fn replace(&mut self, world: &World, body: Body, now: Tick) {
-        let (Some(&place_of), Some(anchor)) = (self.down.front(), self.anchor) else {
+        let (Some(&slot), Some(anchor)) = (self.down.front(), self.anchor) else {
             return;
         };
-        let due = matches!(self.residents[place_of].life,
+        let due = matches!(self.residents[slot].life,
             Life::Out { since } if now.0 - since.0 >= REPLACED_AFTER);
         if !due {
             return;
@@ -251,10 +251,10 @@ impl Inhabitants {
         self.next += 1;
         let newcomer = Resident::new(self.universe.as_ref(), number, number, position, heading);
         self.down.pop_front();
-        self.queue.retain(|&waiting| waiting != place_of);
-        self.places.remove(&self.residents[place_of].id);
-        self.places.insert(newcomer.id, place_of);
-        self.residents[place_of] = newcomer;
+        self.queue.retain(|&waiting| waiting != slot);
+        self.slots.remove(&self.residents[slot].id);
+        self.slots.insert(newcomer.id, slot);
+        self.residents[slot] = newcomer;
     }
 
     /// Notices, thinks and steers. `seen` is every entity as it was at the end of the last tick.
