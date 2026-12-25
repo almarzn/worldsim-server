@@ -417,6 +417,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - Near a border, it listens to both zones, so the player sees both sides.
 - It sends each player only what that player can see.
 - Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later.
+- A zone server sends its states to anyone who asks for them, and takes input from anyone. So its port stays on a private network that only the gateways reach.
 
 **To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
 
@@ -588,7 +589,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Question | Tool | When |
 | --- | --- | --- |
 | Can messages between servers arrive in an order that breaks the protocol? | TLA+ | Now, in `proofs/` |
-| Can two threads of one program race? | Loom for small pieces, Shuttle for larger ones | As soon as there is shared state |
+| Can two threads of one program race? | Loom for small pieces, Shuttle for larger ones | Shuttle, now, for the threads that walk the players of a zone |
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
@@ -602,6 +603,8 @@ Six protocols are already checked:
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong | 3 connections and 1 crash with one device, 2 connections with two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+
+Threads that share work inside one program are checked too. The threads of a zone server give the same places as one thread, and the tick never waits for one of them. The skill `shared-threads` says which orders are tried.
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
 
