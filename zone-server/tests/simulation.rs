@@ -43,14 +43,17 @@ fn step(simulation: &mut Simulation, inputs: &[Input]) {
     simulation.step(Tick(simulation.tick().0 + 1), inputs);
 }
 
+/// The number of the last packet that moved a player.
+fn sequence(walker: &Walker) -> u32 {
+    walker.controlled.expect("a player").sequence
+}
+
 /// Where the only entity is, and the last packet that counted.
 fn only(simulation: &Simulation) -> (f32, (u64, u32)) {
     let all = walkers(simulation);
     assert_eq!(all.len(), 1);
-    (
-        all[0].state.position.x,
-        (all[0].connection, all[0].sequence),
-    )
+    let by = all[0].controlled.expect("a player");
+    (all[0].state.position.x, (by.connection, by.sequence))
 }
 
 #[test]
@@ -275,7 +278,7 @@ fn run(seed: u64) -> Vec<u32> {
                 ]
                 .map(f32::to_bits),
             );
-            states.push(walker.sequence);
+            states.push(sequence(&walker));
         }
     }
     states
@@ -317,7 +320,7 @@ fn run_on(threads: usize) -> Vec<[u32; 9]> {
             let s = walker.state;
             [
                 u32::try_from(s.id.0).expect("small"),
-                walker.sequence,
+                sequence(&walker),
                 s.position.x.to_bits(),
                 s.position.y.to_bits(),
                 s.position.z.to_bits(),

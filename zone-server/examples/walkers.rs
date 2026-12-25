@@ -1,6 +1,8 @@
 //! How long one tick takes with many walkers, in a made-up city or in a world file.
 //!
-//! `cargo run --release -p worldsim-zone-server --example walkers [-- [--ticks N] [--threads N] [FILE] [WALKERS..]]`
+//! `cargo run --release -p worldsim-zone-server --example walkers [-- [--ticks N] [--threads N] [--characters] [FILE] [WALKERS..]]`
+//!
+//! With `--characters` the numbers are of characters, which live around the start: first calm, then all getting away.
 //!
 //! Two runs with the same options print the same digest of the states, unless walking has changed.
 
@@ -15,11 +17,17 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     net::{SocketAddr, UdpSocket},
     num::NonZeroUsize,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use worldsim_core::{EntityId, Tick, Vec3, Wish};
+use worldsim_core::{
+    Character, EntityId, EntityState, Go, KindId, Order, Sense, Signs, StanceId, Tick, Universe,
+    Vec3, Wish,
+};
 use worldsim_navigation::{
     Agent, Ball, Collisions, Contact, Geometry, Hit, Mesh, Navmesh, NoPath, Paths,
     RapierCollisions, Solid,
@@ -241,7 +249,8 @@ fn digest(simulation: &Simulation) -> u64 {
     let mut hasher = DefaultHasher::new();
     for walker in simulation.walkers() {
         let state = walker.state;
-        (state.id, walker.connection, walker.sequence).hash(&mut hasher);
+        let number = walker.controlled.map(|by| (by.connection, by.sequence));
+        (state.id, number).hash(&mut hasher);
         for v in [state.position, state.velocity] {
             [v.x, v.y, v.z].map(f32::to_bits).hash(&mut hasher);
         }
@@ -356,6 +365,101 @@ fn measure(
     }
 }
 
+/// Characters that wander, until the alarm: then all run from the start, and scream.
+#[derive(Clone, Default)]
+struct Alarm(Arc<AtomicBool>);
+
+const FLEEING: StanceId = StanceId(1);
+
+impl Universe for Alarm {
+    fn player(&self) -> KindId {
+        KindId(1)
+    }
+
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        wished
+    }
+
+    fn character(&self, _: u64) -> Box<dyn Character> {
+        Box::new(self.clone())
+    }
+
+    fn signs(&self, state: &EntityState) -> Signs {
+        if state.stance == FLEEING {
+            Signs {
+                seen: 40.0,
+                heard: 20.0,
+            }
+        } else {
+            Signs::default()
+        }
+    }
+}
+
+impl Character for Alarm {
+    fn kind(&self) -> KindId {
+        KindId(2)
+    }
+
+    fn notice(&mut self, _: Tick, _: &EntityState, _: &EntityState, _: Sense) {}
+
+    fn think(&mut self, _: Tick, _: &EntityState) -> Order {
+        let (go, speed, stance) = if self.0.load(Ordering::Relaxed) {
+            (Go::AwayFrom(Vec3::default()), 4.0, FLEEING)
+        } else {
+            (Go::Wander, 1.4, StanceId::default())
+        };
+        Order { go, speed, stance }
+    }
+}
+
+fn measure_characters(
+    world: &Shared,
+    body: Body,
+    characters: usize,
+    ticks: u32,
+    threads: NonZeroUsize,
+) {
+    let alarm = Alarm::default();
+    let began = Instant::now();
+    let mut simulation = Simulation::new(world.world(), body, Tick(0))
+        .on_threads(threads)
+        .expect("threads")
+        .inhabited(Box::new(alarm.clone()), characters);
+    println!(
+        "{characters} characters asked, {} in the world, placed in {:.1?}",
+        simulation.characters(),
+        began.elapsed()
+    );
+    for (phase, fleeing) in [("calm", false), ("all fleeing", true)] {
+        // The calm crowd is measured once all have a way. The flight, from its first tick.
+        if !fleeing {
+            for _ in 0..ticks {
+                simulation.step(Tick(0), &[]);
+            }
+        }
+        alarm.0.store(fleeing, Ordering::Relaxed);
+        let mut figures = Figures::default();
+        let ran_before = running();
+        for _ in 0..ticks {
+            let began = Instant::now();
+            simulation.step(Tick(0), &[]);
+            figures.add(began.elapsed());
+        }
+        let ran = running().saturating_sub(ran_before);
+        let moving = simulation
+            .walkers()
+            .filter(|walker| walker.state.velocity.x.hypot(walker.state.velocity.y) > 1.0)
+            .count();
+        println!(
+            "  {phase:<12} {}, CPU {:.2} ms per tick, {moving} moving at the end, digest {:016x}",
+            figures.take().expect("ticks"),
+            ran.as_secs_f64() * 1000.0 / f64::from(ticks),
+            digest(&simulation)
+        );
+    }
+}
+
 fn main() {
     let body = Body::new(0.4, 1.8, 4.0).expect("a body");
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -370,6 +474,12 @@ fn main() {
     let threads = option("--threads").map_or(NonZeroUsize::MIN, |threads| {
         threads.parse().expect("a number of threads")
     });
+    let characters = arguments
+        .first()
+        .is_some_and(|first| first == "--characters");
+    if characters {
+        arguments.remove(0);
+    }
     let file = arguments
         .first()
         .is_some_and(|first| first.parse::<u32>().is_err())
@@ -395,6 +505,10 @@ fn main() {
             .trim()
     );
     for &walkers in &sizes {
+        if characters {
+            measure_characters(&world, body, walkers as usize, ticks, threads);
+            continue;
+        }
         measure(&world, body, Scene::Crowd, walkers, ticks, threads);
         if file.is_some() {
             measure(&world, body, Scene::Spread, walkers, ticks, threads);

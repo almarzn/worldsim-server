@@ -1,19 +1,24 @@
-//! The simulation of one zone: players walk, and nothing here knows about clocks or sockets. The
-//! same inputs in the same order give the same states, on any number of threads. [`Server`] puts
-//! the messages of the gateways around [`Simulation`].
+//! The simulation of one zone: players and characters walk, and nothing here knows about clocks or
+//! sockets. The same inputs in the same order give the same states, on any number of threads.
+//! [`Server`] puts the messages of the gateways around [`Simulation`].
 
 mod crew;
 mod figures;
+mod inhabitants;
+mod notice;
 mod pace;
 mod places;
+mod random;
 mod server;
 mod simulation;
+mod steer;
 mod walk;
 mod world;
 
 pub use figures::{Figures, Report};
+pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK};
 pub use pace::Pace;
 pub use server::Server;
-pub use simulation::{Input, Simulation, Walker};
+pub use simulation::{Controlled, Input, Simulation, Walker};
 pub use walk::{Body, walk};
 pub use world::{LoadError, World, load_world, test_geometry};
