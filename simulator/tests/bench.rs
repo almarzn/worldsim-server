@@ -510,7 +510,11 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
         "if (samples.length > 8) samples.shift();",
         "const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;",
         "const share = (at - a.at) / (b.at - a.at);",
-        "const at = time + clock - BEHIND_MS;",
+        // Only one who drives sees the cars elsewhere, and nobody drives in the harness.
+        "place(other, time, time + clock + drawnAt(other));",
+        "return names.kinds[other.kind] === \"car\" ? leads : -BEHIND_MS;",
+        "let leads = -BEHIND_MS;",
+        "const goal = wheel ? Math.min(MOST_LEAD_MS, state?.age ?? 0) : -BEHIND_MS;",
         // The gap that fades.
         "const left = Math.exp(-(now - other.since) / FADE_MS);",
         "const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;",
