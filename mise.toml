@@ -59,6 +59,7 @@ arg "[world]" help="A prepared world file. Without it, the test world"
 flag "--bots <bots>" default="40" help="How many bots walk around"
 flag "--characters <characters>" default="150" help="How many passers-by live in the world"
 flag "--traffic <traffic>" default="40" help="How many cars drive themselves"
+flag "--rides <rides>" default="20" help="How many cars stand for players to drive"
 flag "--listen <listen>" default="127.0.0.1:8080" help="Where the page is. 0.0.0.0:8080 lets a phone on the same network open it"
 '''
 run = '''
@@ -70,7 +71,7 @@ programs="${CARGO_TARGET_DIR:-target}/release"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait' EXIT
 trap 'exit 0' INT TERM
 
-"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" --characters "${usage_characters:-150}" --traffic "${usage_traffic:-40}" &
+"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" --characters "${usage_characters:-150}" --traffic "${usage_traffic:-40}" --rides "${usage_rides:-20}" &
 "$programs/worldsim-gateway" 127.0.0.1:7400 127.0.0.1:4100 &
 if [ "${usage_bots:-40}" -gt 0 ]; then
   "$programs/bots" --gateway 127.0.0.1:7400 --count "${usage_bots:-40}" --every 30 &

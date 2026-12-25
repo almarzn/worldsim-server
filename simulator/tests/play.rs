@@ -14,7 +14,7 @@ use std::{
 };
 
 use play_support::{Server, TOP_SPEED};
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Vec3};
+use worldsim_core::{EntityId, EntityState, Health, KindId, Motion, StanceId, Tick, Vec3};
 use worldsim_navigation::{Geometry, Mesh, Solid};
 use worldsim_network::{Faults, MemoryNetwork, MemorySocket};
 use worldsim_simulator::play::{
@@ -211,12 +211,12 @@ fn the_page_is_told_what_each_entity_is_how_it_holds_itself_and_how_healthy_it_i
     let mut player = world.player(2, 1);
     world.pass(300, &mut [&mut player], None);
     let told = player.told();
-    let (.., kind, stance, health) = told.own.unwrap();
+    let (.., kind, stance, health, _) = told.own.unwrap();
     assert_eq!((kind, stance, health), (1, 0, 100));
     let [passer] = told.others[..] else {
         panic!("{told:?}");
     };
-    let (id, .., kind, stance, health) = passer;
+    let (id, .., kind, stance, health, _) = passer;
     assert_eq!((id, kind, stance, health), (7, 2, 3, 40));
 }
 
@@ -498,4 +498,123 @@ fn the_outline_is_the_border_of_the_ground_and_the_top_of_each_obstacle() {
         .map(Vec::len)
         .sum();
     assert_eq!(drawn.encode().len(), 8 + 4 * 3 + 8 * points);
+}
+
+const RIDE: EntityId = EntityId(50);
+
+/// A world with a ride that rolls up a slope, and a player of the page at its wheel since the tick 1.
+fn at_the_wheel() -> (World, Player) {
+    let mut world = World::new();
+    world.server.passers.push(EntityState {
+        id: RIDE,
+        kind: KindId(3),
+        stance: StanceId(0),
+        health: Health::FULL,
+        position: Vec3::new(10.0, 20.0, 5.0),
+        velocity: Vec3::new(1.0, 0.0, 0.5),
+        heading: 0.0,
+        aboard: None,
+    });
+    world.server.wheel = Some((RIDE, Tick(1)));
+    let mut player = world.player(2, 1);
+    world.pass(300, &mut [&mut player], None);
+    (world, player)
+}
+
+fn page(player: &mut Player, now: Duration, message: &str) {
+    let message = serde_json::from_str::<FromPage>(message).unwrap();
+    player.relay.hear(now, message);
+}
+
+/// A drive of the page: 20 times a second, for this long. The server never hears that the ride stands.
+fn drive(world: &mut World, player: &mut Player, milliseconds: u64) {
+    for sent in 0..milliseconds / 50 {
+        let message = r#"{"drive":{"placed":1,"x":11,"y":21,"east":3,"north":4,"heading":0.5}}"#;
+        page(player, world.now, message);
+        world.pass(50, &mut [player], None);
+        if sent > 1 {
+            assert_eq!(
+                motion(world).velocity,
+                Vec3::new(3.0, 4.0, 0.5),
+                "after {sent}"
+            );
+        }
+    }
+}
+
+fn motion(world: &World) -> Motion {
+    let (_, motion) = world.server.rides_of(EntityId(1)).unwrap();
+    motion.unwrap()
+}
+
+#[test]
+fn the_page_is_told_what_it_drives_and_who_is_aboard_what() {
+    let (_, player) = at_the_wheel();
+    let told = player.told();
+    assert_eq!(told.placed, Some(1));
+    assert_eq!(told.ride, Some((50, 10.0, 20.0, 1.0, 0.0, 0.0)));
+    assert_eq!(told.own.unwrap().8, 50);
+    assert_eq!(told.others[0].10, 0);
+    let json = serde_json::to_value(told).unwrap();
+    assert_eq!(json["placed"], 1);
+    assert_eq!(json["ride"][0], 50);
+}
+
+#[test]
+fn a_page_that_drives_nothing_is_told_so() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    world.pass(300, &mut [&mut player], None);
+    let told = player.told();
+    assert_eq!((told.placed, told.ride), (None, None));
+    assert_eq!(told.own.unwrap().8, 0);
+}
+
+#[test]
+fn the_page_boards_and_gets_out_and_no_other_message_does_either() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    world.pass(300, &mut [&mut player], None);
+    let board = |world: &World| world.server.rides_of(EntityId(1)).unwrap().0;
+    page(&mut player, world.now, r#"{"board":50}"#);
+    world.pass(200, &mut [&mut player], None);
+    assert_eq!(board(&world), Some(RIDE));
+    assert!(serde_json::from_str::<FromPage>(r#"{"other":1}"#).is_err());
+    assert!(serde_json::from_str::<FromPage>("{}").is_err());
+    page(&mut player, world.now, r#"{"board":null}"#);
+    world.pass(200, &mut [&mut player], None);
+    assert_eq!(board(&world), None);
+}
+
+#[test]
+fn a_drive_of_the_page_leaves_with_the_height_of_the_ride() {
+    let (mut world, mut player) = at_the_wheel();
+    drive(&mut world, &mut player, 200);
+    let got = motion(&world);
+    assert_eq!(got.placed, Tick(1));
+    assert_eq!(got.position, Vec3::new(11.0, 21.0, 5.0));
+    assert_eq!(got.velocity, Vec3::new(3.0, 4.0, 0.5));
+    assert!((got.heading - 0.5).abs() < 0.001);
+}
+
+#[test]
+fn a_page_that_is_gone_stops_its_ride_and_stays_in_it() {
+    let (mut world, mut player) = at_the_wheel();
+    page(&mut player, world.now, r#"{"board":50}"#);
+    drive(&mut world, &mut player, 200);
+    player.relay.stay();
+    world.pass(200, &mut [&mut player], None);
+    let got = motion(&world);
+    assert_eq!(got.velocity, Vec3::default());
+    assert_eq!((got.position.x, got.position.y), (11.0, 21.0));
+    assert_eq!(world.server.rides_of(EntityId(1)).unwrap().0, Some(RIDE));
+}
+
+#[test]
+fn a_page_that_stops_driving_stops_its_ride_and_a_wish_that_ends_does_not() {
+    let (mut world, mut player) = at_the_wheel();
+    player.relay.hear(world.now, walk(1.0, 0.0, 0));
+    drive(&mut world, &mut player, 1000);
+    world.pass(1000, &mut [&mut player], None);
+    assert_eq!(motion(&world).velocity, Vec3::default());
 }

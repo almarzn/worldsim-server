@@ -5,4 +5,4 @@ mod relay;
 pub mod server;
 
 pub use outline::{Outline, outline};
-pub use relay::{FromPage, Link, Relay, ToPage};
+pub use relay::{Drive, FromPage, Link, Relay, ToPage};
