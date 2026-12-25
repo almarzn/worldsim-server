@@ -105,7 +105,7 @@ impl Datagrams for Socket {
 fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let body = Body::new(0.4, 1.8, 4.0).ok_or("the body of a player makes no sense")?;
     let loading = Instant::now();
-    let world = load_world(&options.world, body)?;
+    let mut world = load_world(&options.world, body)?;
     for line in world.notice.lines().filter(|line| !line.is_empty()) {
         report(line);
     }
@@ -116,7 +116,7 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let (mut socket, arrivals) = Socket::bind(options.listen)?;
 
-    let lanes = worldsim_navigation::Lanes::default();
+    let lanes = std::mem::take(&mut world.lanes);
     let start = Instant::now();
     let mut pace = Pace::new(SystemTime::now().duration_since(UNIX_EPOCH)?);
     let mut simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
