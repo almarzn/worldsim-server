@@ -7,7 +7,7 @@ use geo::{
     unary_union,
 };
 use worldsim_core::Vec3;
-use worldsim_navigation::{BadMesh, Geometry, Mesh, Solid};
+use worldsim_navigation::{BadMesh, Geometry, Lanes, Mesh, Solid};
 
 use super::{
     Area, Import, MapError,
@@ -33,6 +33,7 @@ pub(super) fn shape(features: &Features, area: Area) -> Result<Import, MapError>
         .collect();
     let broken = |shapes: &[Vec<Solid>]| shapes.iter().filter(|solids| solids.is_empty()).count();
     Ok(Import {
+        lanes: Lanes::along(&features.streets).map_err(MapError::Lanes)?,
         broken: broken(&buildings) + broken(&walls),
         buildings: buildings.len(),
         walls: walls.len(),
@@ -163,7 +164,7 @@ fn upwards(vertices: &[[f64; 2]], [a, b, c]: [usize; 3]) -> [u32; 3] {
     clippy::cast_possible_truncation,
     reason = "the core counts in f32, and `Mesh::new` checks the range"
 )]
-fn point(x: f64, y: f64, z: f64) -> Vec3 {
+pub(super) fn point(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3::new(x as f32, y as f32, z as f32)
 }
 

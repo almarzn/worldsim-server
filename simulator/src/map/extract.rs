@@ -9,10 +9,11 @@ use geo::{
     BoundingRect, Contains, Coord, Intersects, LineString, Orient, Polygon, Rect, orient::Direction,
 };
 use osmpbf::{Element, ElementReader, RelMemberType};
+use worldsim_navigation::Way;
 
 use super::{
-    Area, MapError, ORIGIN,
-    tags::{Outline, Tags},
+    Area, MapError, ORIGIN, point,
+    tags::{Direction as Allowed, Outline, Street, Tags},
 };
 
 pub(super) struct Building {
@@ -42,6 +43,8 @@ pub(super) struct Features {
     pub walls: Vec<Wall>,
     pub water: Vec<Polygon>,
     pub bridges: Vec<Bridge>,
+    /// The streets, cut where they meet.
+    pub streets: Vec<Way>,
 }
 
 struct Relation {
@@ -64,6 +67,7 @@ pub(super) fn read(extract: &Path, area: Area) -> Result<Features, MapError> {
         openings: HashSet::new(),
         ways: HashMap::new(),
         walls: Vec::new(),
+        streets: Vec::new(),
         coast: false,
         features: Features::default(),
     };
@@ -89,6 +93,7 @@ pub(super) fn read(extract: &Path, area: Area) -> Result<Features, MapError> {
         reader.relation(relation);
     }
     reader.build_walls();
+    reader.cut_streets();
     Ok(reader.features)
 }
 
@@ -149,6 +154,8 @@ struct Reader {
     ways: HashMap<i64, Vec<i64>>,
     /// The nodes of each wall, and its height.
     walls: Vec<(Vec<i64>, f64)>,
+    /// The nodes of each street.
+    streets: Vec<(Vec<i64>, Street)>,
     coast: bool,
     features: Features,
 }
@@ -172,6 +179,9 @@ impl Reader {
             {
                 self.features.bridges.push(Bridge { line, width });
             }
+        }
+        if let Some(street) = tags.street() {
+            self.streets.push((nodes.clone(), street));
         }
         if tags.has("barrier", &["wall", "city_wall"]) {
             let height = tags.meters("height").unwrap_or(2.0);
@@ -271,6 +281,48 @@ impl Reader {
             }
         }
         rings
+    }
+
+    /// Cuts each street at the nodes that it shares with a street or passes twice, and keeps the pieces that are
+    /// wholly inside the area.
+    fn cut_streets(&mut self) {
+        let mut uses: HashMap<i64, u32> = HashMap::new();
+        for (nodes, _) in &self.streets {
+            for &node in nodes {
+                *uses.entry(node).or_default() += 1;
+            }
+        }
+        for (nodes, street) in &self.streets {
+            let mut from = 0;
+            for to in 1..nodes.len() {
+                if to + 1 < nodes.len() && uses[&nodes[to]] < 2 {
+                    continue;
+                }
+                let piece = &nodes[from..=to];
+                from = to;
+                let line: Option<Vec<_>> = piece
+                    .iter()
+                    .map(|node| {
+                        let &at = self.nodes.get(node)?;
+                        self.area.intersects(&at).then(|| point(at.x, at.y, 0.0))
+                    })
+                    .collect();
+                let Some(mut line) = line else {
+                    continue;
+                };
+                let mut ends = [piece[0], piece[piece.len() - 1]].map(i64::cast_unsigned);
+                if street.direction == Allowed::Backward {
+                    line.reverse();
+                    ends.reverse();
+                }
+                self.features.streets.push(Way {
+                    line,
+                    ends,
+                    speed: street.speed,
+                    both_ways: street.direction == Allowed::Both,
+                });
+            }
+        }
     }
 
     fn build_walls(&mut self) {

@@ -7,6 +7,22 @@ pub(super) enum Outline {
     Water,
 }
 
+/// A street that cars take.
+#[derive(Clone, Copy)]
+pub(super) struct Street {
+    pub direction: Direction,
+    /// Meters per second.
+    pub speed: f32,
+}
+
+/// Which way cars go along the nodes of a street.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    Both,
+    Forward,
+    Backward,
+}
+
 /// The tags of one element.
 pub(super) struct Tags<'a>(pub Vec<(&'a str, &'a str)>);
 
@@ -73,6 +89,44 @@ impl<'a> Tags<'a> {
             _ => 2.0 * LANE,
         };
         Some(self.meters("width").unwrap_or(usual))
+    }
+
+    /// `None` for what cars do not take: footways, service ways, private streets and tunnels.
+    pub(super) fn street(&self) -> Option<Street> {
+        let highway = self.get("highway")?;
+        // Kilometers per hour.
+        let usual = match highway {
+            "living_street" => 20.0,
+            "residential" => 30.0,
+            "primary" => 70.0,
+            "trunk" => 90.0,
+            "motorway" => 130.0,
+            "unclassified" | "tertiary" | "secondary" | "motorway_link" | "trunk_link"
+            | "primary_link" | "secondary_link" | "tertiary_link" => 50.0,
+            _ => return None,
+        };
+        let shut = ["private", "no"];
+        let private = self.has("access", &shut)
+            && !self.has("motor_vehicle", &["yes", "permissive", "destination"]);
+        let tunnel = self.get("tunnel").is_some_and(|value| value != "no");
+        if private || tunnel || self.has("motor_vehicle", &shut) || self.has("area", &["yes"]) {
+            return None;
+        }
+        let one_way = matches!(highway, "motorway" | "motorway_link")
+            || self.has("junction", &["roundabout", "circular"]);
+        let direction = match self.get("oneway") {
+            Some("yes" | "1" | "true") => Direction::Forward,
+            Some("-1" | "reverse") => Direction::Backward,
+            Some("no" | "0" | "false") => Direction::Both,
+            _ if one_way => Direction::Forward,
+            _ => Direction::Both,
+        };
+        let limit: Option<f32> = self.get("maxspeed").and_then(|value| value.parse().ok());
+        let limit = limit.filter(|&limit| limit > 0.0 && limit <= 300.0);
+        Some(Street {
+            direction,
+            speed: limit.unwrap_or(usual) / 3.6,
+        })
     }
 
     /// Whether one can go through a wall at this point.

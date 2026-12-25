@@ -54,6 +54,30 @@ fn every_shape_is_read() {
 }
 
 #[test]
+fn streets_are_read_as_lanes() {
+    let lanes = village().lanes;
+    // Two ways along the three pieces of two way street, one along each loop, and the turns: 3 at the west end, 6 at
+    // the T, 3 at the east end and 1 to turn round at the north end.
+    assert_eq!(lanes.len(), 8 + 13);
+    let from = |x: f32, y: f32| {
+        lanes.iter().find(|lane| {
+            let start = lane.shape().line[0];
+            !lane.is_turn() && (start.x - x).hypot(start.y - y) < 0.5
+        })
+    };
+    // Eastwards on the south side, 6 m after the west end, at the speed of a residential street.
+    let east = from(-58.4, -68.5).expect("a lane eastwards");
+    assert!((east.shape().speed - 30.0 / 3.6).abs() < 0.01);
+    // The part of the slow street that stays in the village.
+    let north = from(-30.45, -60.7).expect("a lane northwards");
+    assert!((north.shape().speed - 20.0 / 3.6).abs() < 0.01);
+    assert!(from(-33.95, -72.7).is_none(), "it leaves the area");
+    // Round the roundabout as it is drawn, and round the other loop against it.
+    assert!(from(-2.05, -66.7).is_some(), "{lanes:?}");
+    assert!(from(-67.0, -61.3).is_some(), "{lanes:?}");
+}
+
+#[test]
 fn a_building_stops_a_ray_up_to_its_height() {
     let world = RapierCollisions::new(&village().geometry);
     let west = |z| world.first_hit(Vec3::new(0.0, -5.0, z), Vec3::new(-60.0, -5.0, z));
