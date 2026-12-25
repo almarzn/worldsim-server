@@ -12,9 +12,11 @@
 mod cookie;
 mod nearby;
 mod round;
+mod turns;
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    mem,
     net::SocketAddr,
     sync::{Mutex, PoisonError},
     thread,
@@ -27,9 +29,9 @@ use worldsim_network::{
 };
 
 use cookie::Cookies;
-use nearby::Found;
 pub use round::SIGHT;
-use round::{Heards, Round};
+use round::{Heards, Round, Space};
+use turns::Turns;
 
 /// What a player may be sent in one second, in bytes, with the UDP and IP headers: 1 Mbit.
 pub const BYTES_PER_SECOND: u64 = 125_000;
@@ -99,6 +101,8 @@ struct Player {
     /// Bytes that it may be sent now.
     credit: u64,
     credited_at: Duration,
+    /// Of the entities around it.
+    turns: Turns,
 }
 
 impl Player {
@@ -379,6 +383,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 sent_at: now,
                 credit: BURST,
                 credited_at: now,
+                turns: Turns::default(),
             },
         );
         ToClient::Welcome { nonce, session }
@@ -521,13 +526,13 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     break;
                 };
                 scope.spawn(move || {
-                    let mut space = Vec::new();
+                    let mut space = Space::default();
                     while let Some(batch) = next() {
                         serve(now, batch, round, heard, &mut space, &mut *sender);
                     }
                 });
             }
-            let mut space = Vec::new();
+            let mut space = Space::default();
             while let Some(batch) = next() {
                 serve(now, batch, round, heard, &mut space, players);
                 read_ahead(&mut self.waiting, self.config.zone, players, zone);
@@ -541,20 +546,24 @@ fn serve(
     batch: &mut [&mut Player],
     round: &Round,
     heard: &Heards,
-    space: &mut Vec<Found>,
+    space: &mut Space,
     to: &mut (impl Datagrams + ?Sized),
 ) {
     for player in batch {
         player.refill(now);
+        // Out of the player while its datagrams leave, since sending takes the whole player.
+        let mut turns = mem::take(&mut player.turns);
         round.datagrams(
             heard,
             player.entity,
             player.connection,
             usize::try_from(player.credit).unwrap_or(0),
             header(player.address),
+            &mut turns,
             space,
             |datagram| player.send(now, datagram, to),
         );
+        player.turns = turns;
     }
 }
 

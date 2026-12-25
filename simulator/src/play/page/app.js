@@ -7,10 +7,11 @@ const TICK_MS = 50;
 // The others are shown this far behind the newest state, so that there is one on each side.
 const BEHIND_MS = 100;
 // Past the newest state, another player goes on at its velocity for this long at most.
-const EXTRAPOLATE_MS = 100;
+const EXTRAPOLATE_MS = 300;
 // The player is never ahead of its state by more than this.
 const MOST_AHEAD_MS = 600;
-// A correction fades with this time constant. A larger one than SNAP_M is shown at once.
+// A correction fades with this time constant. A larger one than SNAP_M is shown at once. For the others, what they
+// cover in EXTRAPOLATE_MS comes on top.
 const FADE_MS = 100;
 const SNAP_M = 4;
 const RADIUS_M = 0.4; // the walker's, against buildings
@@ -558,7 +559,8 @@ let state = null; // the last message, with the time it came
 let everConnected = false;
 let speed = 4; // meters per second: what a zone server gives a walker, then the fastest velocity seen
 let clock = null; // server milliseconds less page milliseconds
-const others = new Map();
+const NO_GAP = { x: 0, y: 0, heading: 0 };
+const others = new Map(); // of each, the last states, and the gap that fades since the last one
 const newStates = []; // when each newer tick came, over the last second
 const own = { offsetX: 0, offsetY: 0, x: 0, y: 0, heading: Math.PI / 2, seen: false };
 
@@ -599,6 +601,7 @@ function hear(next) {
   const now = performance.now();
   next.came = now;
   if (next.link === "connected") everConnected = true;
+  const shown = clock === null ? null : now + clock - BEHIND_MS;
   const newer = !state || next.tick > state.tick;
   if (newer && next.link === "connected") newStates.push(now);
   if (newer) {
@@ -628,16 +631,46 @@ function hear(next) {
   for (const [id, tick, x, y, east, north, heading, kind, stance, health] of next.others) {
     present.add(id);
     speed = Math.max(speed, Math.hypot(east, north));
-    if (!others.has(id)) others.set(id, []);
-    const samples = others.get(id);
-    samples.kind = kind;
+    if (!others.has(id)) others.set(id, { samples: [], gap: NO_GAP, since: now });
+    const other = others.get(id);
+    other.kind = kind;
+    const { samples } = other;
     const at = tick * TICK_MS;
-    if (samples.length === 0 || samples[samples.length - 1].at < at) {
+    const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
+    const fresh = samples.length === 0 || samples[samples.length - 1].at < at;
+    if (fresh) {
       samples.push({ at, x, y, east, north, heading, stance, health });
       if (samples.length > 8) samples.shift();
     }
+    // A change of the clock moves those without a new state too.
+    const shows = clock === null ? null : now + clock - BEHIND_MS;
+    if (drawn && shows !== null && (fresh || shows !== shown)) keep(other, now, shows, drawn);
   }
   for (const id of others.keys()) if (!present.has(id)) others.delete(id);
+}
+
+// Where another player is in a picture drawn at `now`, that shows the time `at` of the world.
+function place(other, now, at) {
+  const picture = between(other.samples, at);
+  const { x, y, heading } = picture;
+  const left = Math.exp(-(now - other.since) / FADE_MS);
+  return { ...picture, x: x + other.gap.x * left, y: y + other.gap.y * left, heading: heading + other.gap.heading * left };
+}
+
+// A new state can put it elsewhere than where it was drawn. The gap between the two fades.
+function keep(other, now, at, drawn) {
+  const to = between(other.samples, at);
+  const gap = { x: drawn.x - to.x, y: drawn.y - to.y, heading: turn(to.heading, drawn.heading) };
+  // The guess used the velocity of the state before. After a crash, the newest one is 0.
+  const speeds = other.samples.slice(-2).map((sample) => Math.hypot(sample.east, sample.north));
+  const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;
+  other.since = now;
+  other.gap = Math.hypot(gap.x, gap.y) <= SNAP_M + covers ? gap : NO_GAP;
+}
+
+// From one heading to another, the short way round.
+function turn(from, to) {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
 }
 
 // The picture of an entity at a time. Its stance and health are those of the last state before that time.
@@ -654,8 +687,12 @@ function between(samples, at) {
       // Who gets up does it elsewhere, and is not seen on the way.
       if (a.health === 0) return a;
       const share = (at - a.at) / (b.at - a.at);
-      const turn = Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading));
-      return { ...a, x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, heading: a.heading + turn * share };
+      return {
+        ...a,
+        x: a.x + (b.x - a.x) * share,
+        y: a.y + (b.y - a.y) * share,
+        heading: a.heading + turn(a.heading, b.heading) * share,
+      };
     }
   }
   return samples[0];
@@ -824,10 +861,10 @@ function frame(now) {
     const at = time + clock - BEHIND_MS;
     // Players over passers-by: a crowd must not hide them. Who is out lies under both.
     const layers = [[], [], []];
-    for (const samples of others.values()) {
-      const picture = between(samples, at);
-      const above = names.kinds[samples.kind] === "player" ? 2 : 1;
-      layers[picture.health === 0 ? 0 : above].push({ kind: samples.kind, ...picture });
+    for (const other of others.values()) {
+      const picture = place(other, time, at);
+      const above = names.kinds[other.kind] === "player" ? 2 : 1;
+      layers[picture.health === 0 ? 0 : above].push({ kind: other.kind, ...picture });
     }
     for (const { x, y, heading, kind, stance, health } of layers.flat()) {
       const appearance = look(kind, stance, small);

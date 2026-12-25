@@ -489,7 +489,12 @@ fn the_same_scene_gives_the_same_report() {
 fn the_page_and_the_harness_draw_by_the_same_rule() {
     let page = include_str!("../src/play/page/app.js");
     let screen = include_str!("../src/bench/screen.rs");
-    for (name, value) in [("BEHIND_MS", 100), ("EXTRAPOLATE_MS", 100)] {
+    for (name, value) in [
+        ("BEHIND_MS", 100),
+        ("EXTRAPOLATE_MS", 300),
+        ("FADE_MS", 100),
+        ("SNAP_M", 4),
+    ] {
         assert!(page.contains(&format!("const {name} = {value};")), "{name}");
         assert!(
             screen.contains(&format!("const {name}: f64 = {value}.0;")),
@@ -504,6 +509,11 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
         "const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;",
         "const share = (at - a.at) / (b.at - a.at);",
         "const at = time + clock - BEHIND_MS;",
+        // The gap that fades.
+        "const left = Math.exp(-(now - other.since) / FADE_MS);",
+        "const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;",
+        "if (drawn && shows !== null && (fresh || shows !== shown)) keep(other, now, shows, drawn);",
+        "other.gap = Math.hypot(gap.x, gap.y) <= SNAP_M + covers ? gap : NO_GAP;",
     ] {
         assert!(page.contains(rule), "the page no longer has: {rule}");
     }
