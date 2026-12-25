@@ -39,7 +39,9 @@ const camera = { x: 0, y: 0 };
 // ---- The map ----
 
 const CELL_M = 128;
-const map = { ground: new Path2D(), cells: new Map(), segments: new Float32Array(0), reach: 0, loaded: false };
+// `walls` holds seven numbers per segment. `near` finds them: for each square of WALLS_M, where its segments start.
+const map = { ground: new Path2D(), cells: new Map(), walls: new Float32Array(0), near: new Map(), reach: 0 };
+const WALLS_M = 16;
 
 async function loadMap() {
   const response = await fetch("/map");
@@ -84,9 +86,14 @@ async function loadMap() {
       path.closePath();
     }
   }
-  map.segments = Float32Array.from(segments);
-  map.loaded = true;
-  nearby.x = Infinity;
+  map.walls = Float32Array.from(segments);
+  for (let i = 0; i < segments.length; i += 7) {
+    const [ax, ay, bx, by] = segments.slice(i, i + 4);
+    for (const key of squares(Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by))) {
+      if (!map.near.has(key)) map.near.set(key, []);
+      map.near.get(key).push(i);
+    }
+  }
   layer.zoom = 0;
 }
 
@@ -156,19 +163,24 @@ function paint(target, spanX, spanY) {
 
 // ---- Walls, for the guess of the player's own position ----
 
-const NEARBY_M = 60;
-const nearby = { x: Infinity, y: Infinity, segments: [] };
-
-function wallsAround(x, y) {
-  if (Math.hypot(x - nearby.x, y - nearby.y) < NEARBY_M / 2) return nearby.segments;
-  Object.assign(nearby, { x, y, segments: [] });
-  const all = map.segments;
-  for (let i = 0; i < all.length; i += 7) {
-    if (closest(x, y, all[i], all[i + 1], all[i + 2], all[i + 3]).far < NEARBY_M) {
-      nearby.segments.push(all.slice(i, i + 7));
+function squares(west, south, east, north) {
+  const keys = [];
+  for (let column = Math.floor(west / WALLS_M); column <= Math.floor(east / WALLS_M); column += 1) {
+    for (let row = Math.floor(south / WALLS_M); row <= Math.floor(north / WALLS_M); row += 1) {
+      keys.push(`${column},${row}`);
     }
   }
-  return nearby.segments;
+  return keys;
+}
+
+// The segments that a walk of `length` meters from there can meet.
+function wallsAround(x, y, length) {
+  const far = length + 2 * RADIUS_M;
+  const found = new Set();
+  for (const key of squares(x - far, y - far, x + far, y + far)) {
+    for (const i of map.near.get(key) ?? []) found.add(i);
+  }
+  return [...found].map((i) => map.walls.subarray(i, i + 7));
 }
 
 function closest(x, y, ax, ay, bx, by) {
@@ -182,7 +194,7 @@ function closest(x, y, ax, ay, bx, by) {
 // started, so a position that the server rounded onto a wall is not thrown through it.
 function walk(from, dx, dy) {
   const steps = Math.ceil(Math.hypot(dx, dy) / (RADIUS_M / 2));
-  const walls = wallsAround(from.x, from.y);
+  const walls = wallsAround(from.x, from.y, Math.hypot(dx, dy));
   let { x, y } = from;
   for (let step = 0; step < steps; step += 1) {
     const [lastX, lastY] = [x, y];
