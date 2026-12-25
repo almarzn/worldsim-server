@@ -36,6 +36,7 @@ const knob = document.getElementById("knob");
 const take = document.getElementById("take");
 const arm = document.getElementById("arm");
 const fire = document.getElementById("fire");
+const ride = document.getElementById("ride");
 
 let colors = {};
 let ratio = 1;
@@ -310,6 +311,7 @@ function choose() {
 
 function sendWish(walking) {
   if (drawn === null) return;
+  if (aboard()) walking = { east: 0, north: 0 };
   send({ ...walking, stance: drawn ? names.stances.indexOf("armed") : 0, choice: choice.number });
 }
 
@@ -325,7 +327,7 @@ function down() {
 }
 
 function canArm() {
-  if (!state || !state.own || down()) return false;
+  if (!state || !state.own || down() || aboard()) return false;
   return state.link === "connected" && drawn !== null && names.stances.includes("armed");
 }
 
@@ -440,6 +442,7 @@ function release() {
 addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.code === "KeyF" && !event.repeat) toggle();
+  if (event.code === "KeyE" && !event.repeat) hop();
   // On a button, the space bar presses the button.
   if (event.code === "Space" && !(event.target instanceof HTMLButtonElement)) {
     event.preventDefault();
@@ -463,7 +466,146 @@ addEventListener("keyup", (event) => {
 addEventListener("blur", release);
 addEventListener("pagehide", release);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) release();
+  if (!document.hidden) return;
+  release();
+  // Nothing steers it any more.
+  if (wheel) wheel.speed = 0;
+});
+
+// ---- The wheel ----
+
+// The page moves the car at once, and the zone server checks where it went. When the server decides otherwise, its
+// `placed` changes, and the page starts again from there.
+
+// The longest and the slowest car that the server has: it takes whatever this one does.
+const LONG_M = 4.8;
+const TOP_SPEED = 30;
+const PUSH = 5; // meters per second, per second
+const BRAKES = 9;
+const COASTS = 1.5;
+const BACKWARD = 5; // meters per second
+const AXLES_M = 2.6;
+const MOST_STEER = 0.6; // radians
+const STEERS = 2.5; // radians per second
+const GRIP = 8; // meters per second, per second, sideways
+const WHEEL_STEP_MS = 10;
+const DRIVE_EVERY_MS = 50;
+const HOP_M = 5; // from the middle of a car
+const HOP_AGAIN_MS = 1000;
+// Those that a player can take. The others belong to the traffic.
+const FIRST_PARKED = 2 ** 52 + 2 ** 51 + 2 ** 50;
+
+let wheel = null; // the car that the player drives, as the page moved it
+let leaving = false;
+let hopping = 0; // a timer
+
+function aboard() {
+  return state && state.own ? state.own[8] : 0;
+}
+
+// The nearest car to get into.
+function nearest() {
+  if (!state || !state.own || down() || aboard()) return null;
+  let best = null;
+  let least = HOP_M;
+  for (const [id, , x, y, , , , kind] of state.others) {
+    if (names.kinds[kind] !== "car" || id < FIRST_PARKED) continue;
+    const far = Math.hypot(x - own.x, y - own.y);
+    if (far < least) [best, least] = [id, far];
+  }
+  return best;
+}
+
+function hop() {
+  clearTimeout(hopping);
+  if (aboard()) {
+    leaving = true;
+    send({ board: null });
+    return;
+  }
+  const car = nearest();
+  if (car === null) return;
+  send({ board: car });
+  // Another player may have it. Without this, the player would get in much later, on walking by.
+  hopping = setTimeout(() => {
+    if (!aboard()) send({ board: null });
+  }, HOP_AGAIN_MS);
+}
+
+function showRide() {
+  const inside = aboard() !== 0;
+  const label = inside ? "Descendre (E)" : "Monter (E)";
+  if (ride.textContent !== label) ride.textContent = label;
+  ride.hidden = !inside && nearest() === null;
+}
+
+// The place that the walls leave between them and the car, in meters. Below 0, it is in one.
+function room(x, y, heading) {
+  const wide = CAR_WIDE_M / 2;
+  const reach = LONG_M / 2 - wide;
+  let least = Infinity;
+  for (const [ax, ay, bx, by, , , keep] of wallsAround(x, y, LONG_M)) {
+    // The middle of the car stays on the ground. All of it stays out of the obstacles.
+    const obstacle = keep > EDGE_M * 2;
+    for (const along of obstacle ? [-reach, -reach / 2, 0, reach / 2, reach] : [0]) {
+      const { far } = closest(x + Math.cos(heading) * along, y + Math.sin(heading) * along, ax, ay, bx, by);
+      least = Math.min(least, far - (obstacle ? wide : 0.3));
+    }
+  }
+  return least;
+}
+
+function turnWheel(seconds) {
+  const { east: side, north: push } = leaving ? { east: 0, north: 0 } : wish();
+  const { speed: was } = wheel;
+  const slow = (by) => Math.sign(was) * Math.max(0, Math.abs(was) - by * seconds);
+  if (leaving || (push !== 0 && was !== 0 && Math.sign(push) !== Math.sign(was))) wheel.speed = slow(BRAKES);
+  else if (push === 0) wheel.speed = slow(COASTS);
+  else wheel.speed = Math.max(-BACKWARD, Math.min(TOP_SPEED, was + push * PUSH * seconds));
+  const steer = -side * MOST_STEER;
+  wheel.steer += Math.max(-STEERS * seconds, Math.min(STEERS * seconds, steer - wheel.steer));
+  const { speed: goes } = wheel;
+  const most = GRIP / Math.max(1, Math.abs(goes));
+  const turns = Math.max(-most, Math.min(most, (goes * Math.tan(wheel.steer)) / AXLES_M));
+  const heading = wheel.heading + turns * seconds;
+  const x = wheel.x + Math.cos(heading) * goes * seconds;
+  const y = wheel.y + Math.sin(heading) * goes * seconds;
+  const left = room(x, y, heading);
+  // A car that already touches can still move away.
+  if (left > 0.02 || left > room(wheel.x, wheel.y, wheel.heading)) Object.assign(wheel, { x, y, heading });
+  else wheel.speed = 0;
+}
+
+function driveOn(elapsed) {
+  if (!wheel) return;
+  wheel.owed += elapsed;
+  for (; wheel.owed >= WHEEL_STEP_MS; wheel.owed -= WHEEL_STEP_MS) turnWheel(WHEEL_STEP_MS / 1000);
+}
+
+setInterval(() => {
+  if (!wheel || !state || state.placed !== wheel.placed) return;
+  const { placed, x, y, heading, speed: goes } = wheel;
+  send({ drive: { placed, x, y, east: Math.cos(heading) * goes, north: Math.sin(heading) * goes, heading } });
+}, DRIVE_EVERY_MS);
+
+// Takes what the server says of the car: a new decision, or that the player is out of it.
+function obey(next) {
+  if (!next.own || next.own[8] === 0 || next.own[7] === 0) {
+    wheel = null;
+    leaving = false;
+  } else if (next.ride && (!wheel || wheel.placed !== next.placed)) {
+    const [id, x, y, east, north, heading] = next.ride;
+    const goes = east * Math.cos(heading) + north * Math.sin(heading);
+    wheel = { id, placed: next.placed, x, y, heading, speed: goes, steer: 0, owed: 0 };
+  }
+}
+
+ride.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  if (event.button === 0) hop();
+});
+ride.addEventListener("click", (event) => {
+  if (event.detail === 0) hop();
 });
 
 // ---- Touch and zoom ----
@@ -570,6 +712,7 @@ function connect() {
   socket.onopen = choose;
   socket.onclose = () => {
     state = null;
+    wheel = null;
     others.clear();
     clock = null;
     showArm();
@@ -579,10 +722,11 @@ function connect() {
 
 // Where the state puts the player, moved by what was wished after what the state holds.
 function guess(now) {
+  if (wheel) return { x: wheel.x, y: wheel.y };
   if (!state || !state.own) return null;
   const [x, y] = state.own;
   let at = { x, y };
-  if (down() || state.age === null || state.silent > MOST_AHEAD_MS) return at;
+  if (down() || aboard() || state.age === null || state.silent > MOST_AHEAD_MS) return at;
   let from = Math.max(state.came - state.age, now - MOST_AHEAD_MS);
   for (let i = 0; i < wishes.length; i += 1) {
     const end = i + 1 < wishes.length ? wishes[i + 1].at : now;
@@ -613,8 +757,10 @@ function hear(next) {
   const wasDown = down();
   state = next;
   heed(next);
+  obey(next);
   showArm();
-  if (next.own) speed = Math.max(speed, Math.hypot(next.own[2], next.own[3]));
+  showRide();
+  if (next.own && !aboard()) speed = Math.max(speed, Math.hypot(next.own[2], next.own[3]));
   const after = guess(now);
   if (wasDown || down()) {
     // It falls and gets up where the state says, with no glide.
@@ -628,12 +774,13 @@ function hear(next) {
   while (wishes.length > 1 && wishes[1].at < now - 2 * MOST_AHEAD_MS) wishes.shift();
 
   const present = new Set();
-  for (const [id, tick, x, y, east, north, heading, kind, stance, health] of next.others) {
+  for (const [id, tick, x, y, east, north, heading, kind, stance, health, inside] of next.others) {
     present.add(id);
-    if (names.kinds[kind] !== "car") speed = Math.max(speed, Math.hypot(east, north));
+    if (names.kinds[kind] !== "car" && !inside) speed = Math.max(speed, Math.hypot(east, north));
     if (!others.has(id)) others.set(id, { samples: [], gap: NO_GAP, since: now });
     const other = others.get(id);
     other.kind = kind;
+    other.inside = inside;
     const { samples } = other;
     const at = tick * TICK_MS;
     const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
@@ -781,8 +928,8 @@ const CAR_LONG_M = 4.3;
 const CAR_WIDE_M = 1.8;
 
 // A rounded box to scale, with a lighter windshield towards the front.
-function carSprite(direction) {
-  const key = `car ${zoom} ${ratio} ${direction}`;
+function carSprite(direction, color) {
+  const key = `car ${color} ${zoom} ${ratio} ${direction}`;
   let picture = sprites.get(key);
   if (picture) return picture;
   if (sprites.size > 2000) sprites.clear();
@@ -794,7 +941,7 @@ function carSprite(direction) {
   target.translate(half, half);
   target.scale(ratio, ratio);
   target.rotate((-direction / DIRECTIONS) * 2 * Math.PI);
-  target.fillStyle = colors.car;
+  target.fillStyle = color;
   target.beginPath();
   target.roundRect(-long / 2, -wide / 2, long, wide, wide * 0.3);
   target.fill();
@@ -846,12 +993,13 @@ function hurt(x, y, radius, health) {
   arc(health / 100, colors.bad, 2.5);
 }
 
+// `appearance` is a color for a car.
 function marker(x, y, heading, appearance) {
   const { x: sx, y: sy } = onScreen(x, y);
-  if (!seen({ x: sx, y: sy }, appearance ? 50 : CAR_LONG_M * zoom)) return;
+  if (!seen({ x: sx, y: sy }, typeof appearance === "string" ? CAR_LONG_M * zoom : 50)) return;
   const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
   const direction = ((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS;
-  const picture = appearance ? sprite(direction, appearance) : carSprite(direction);
+  const picture = typeof appearance === "string" ? carSprite(direction, appearance) : sprite(direction, appearance);
   const size = picture.width / ratio;
   context.drawImage(
     picture,
@@ -872,6 +1020,7 @@ function frame(now) {
   frames += 1;
   const time = performance.now();
 
+  driveOn(elapsed);
   const target = guess(time);
   const fade = Math.exp(-elapsed / FADE_MS);
   own.offsetX *= fade;
@@ -880,7 +1029,8 @@ function frame(now) {
     own.x = target.x + own.offsetX;
     own.y = target.y + own.offsetY;
     // A shooter faces where it aimed, even while it walks elsewhere.
-    own.heading = names.stances[state.own[6]] === "firing" ? state.own[4] : (walking() ?? state.own[4]);
+    if (wheel) own.heading = wheel.heading;
+    else own.heading = names.stances[state.own[6]] === "firing" ? state.own[4] : (walking() ?? state.own[4]);
     own.seen = true;
     camera.x = own.x;
     camera.y = own.y;
@@ -892,15 +1042,18 @@ function frame(now) {
     const at = time + clock - BEHIND_MS;
     // Players over passers-by, and both over cars: neither must hide them. Who is out lies under both.
     const layers = [[], [], [], []];
-    for (const other of others.values()) {
+    // Who is in a car shows by the color of the car.
+    const taken = new Set([...others.values()].map(({ inside }) => inside));
+    for (const [id, other] of others) {
+      if (other.inside || (wheel && wheel.id === id)) continue;
       const picture = place(other, time, at);
       const who = names.kinds[other.kind];
       const above = who === "player" ? 3 : who === "car" ? 1 : 2;
-      layers[picture.health === 0 ? 0 : above].push({ kind: other.kind, ...picture });
+      layers[picture.health === 0 ? 0 : above].push({ id, kind: other.kind, ...picture });
     }
-    for (const { x, y, heading, kind, stance, health } of layers.flat()) {
+    for (const { id, x, y, heading, kind, stance, health } of layers.flat()) {
       if (names.kinds[kind] === "car") {
-        marker(x, y, heading, null);
+        marker(x, y, heading, taken.has(id) ? colors.other : colors.car);
         continue;
       }
       const appearance = look(kind, stance, small);
@@ -912,7 +1065,10 @@ function frame(now) {
       }
     }
   }
-  if (own.seen && state && state.own) {
+  if (wheel) {
+    marker(own.x, own.y, own.heading, colors.own);
+    hurt(own.x, own.y, small + 9, state.own[7]);
+  } else if (own.seen && state && state.own) {
     context.beginPath();
     context.arc(width / 2, height / 2, small + 9, 0, 2 * Math.PI);
     context.fillStyle = colors.own;
@@ -1005,6 +1161,11 @@ window.probe = () => ({
   health: state && state.own ? state.own[7] : null,
   stance: state && state.own ? (names.stances[state.own[6]] ?? null) : null,
   others: others.size,
+  aboard: aboard(),
+  placed: wheel ? wheel.placed : null,
+  goes: wheel ? wheel.speed : null,
+  heading: own.heading,
+  car: nearest(),
   frames,
   zoom,
   speed,
