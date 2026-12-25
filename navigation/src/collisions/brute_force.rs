@@ -77,7 +77,7 @@ impl Collisions for BruteForceCollisions {
             .collect()
     }
 
-    fn around(&self, _: Ball) -> Box<dyn Collisions + '_> {
+    fn part(&self, _: Vec3, _: Vec3) -> Box<dyn Collisions + '_> {
         Box::new(self)
     }
 }

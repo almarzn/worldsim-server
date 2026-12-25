@@ -50,11 +50,11 @@ pub trait Collisions: Send + Sync {
     /// The ground is not one of them. A ball that is not finite touches nothing.
     fn contacts(&self, ball: Ball) -> Vec<Contact>;
 
-    /// The part of the world around `ball`, to ask many questions about one place.
+    /// The part of the world in the box between two corners, to ask many questions about one place.
     ///
-    /// It answers as the whole does about the rays and the balls that stay inside `ball`. What it
+    /// It answers as the whole does about the rays and the balls that stay inside the box. What it
     /// says about the others is of no use.
-    fn around(&self, ball: Ball) -> Box<dyn Collisions + '_>;
+    fn part(&self, low: Vec3, high: Vec3) -> Box<dyn Collisions + '_>;
 }
 
 impl<T: Collisions + ?Sized> Collisions for &T {
@@ -66,7 +66,7 @@ impl<T: Collisions + ?Sized> Collisions for &T {
         (**self).contacts(ball)
     }
 
-    fn around(&self, ball: Ball) -> Box<dyn Collisions + '_> {
-        (**self).around(ball)
+    fn part(&self, low: Vec3, high: Vec3) -> Box<dyn Collisions + '_> {
+        (**self).part(low, high)
     }
 }

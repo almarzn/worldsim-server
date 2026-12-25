@@ -396,7 +396,11 @@ fn a_part_answers_as_the_whole_about_what_is_inside_it(build: Build) {
                 ),
                 radius: random.between(0.5, 4.0),
             };
-            let part = world.around(whole);
+            let corner = |radius: f32| {
+                let center = whole.center;
+                Vec3::new(center.x + radius, center.y + radius, center.z + radius)
+            };
+            let part = world.part(corner(-whole.radius), corner(whole.radius));
             for _ in 0..12 {
                 // Half the radius along each axis stays inside, and leaves room for a ball.
                 let half = whole.radius / 2.0;
@@ -426,7 +430,7 @@ fn a_part_answers_as_the_whole_about_what_is_inside_it(build: Build) {
                 contacts += touched.len();
                 held += touched.iter().filter(|c| c.depth > ball.radius).count();
                 assert_eq!(
-                    part.around(ball).contacts(ball),
+                    part.part(corner(-0.1), corner(0.1)).contacts(ball),
                     touched,
                     "a part of a part"
                 );
@@ -437,13 +441,11 @@ fn a_part_answers_as_the_whole_about_what_is_inside_it(build: Build) {
         hits > 150 && contacts > 150 && held > 100,
         "{hits} hits, {contacts} contacts, {held} held"
     );
-    // Nothing to be a part of.
+    // A box that makes no sense holds nothing, and asking about it does no harm.
     let world = build(wall());
-    for radius in [f32::NAN, -1.0, 0.0] {
-        let center = Vec3::new(10.5, 0.0, 1.0);
-        let part = world.around(Ball { center, radius });
-        assert_eq!(part.contacts(ball(f32::NAN, 0.0, 1.0)), []);
-    }
+    let nowhere = Vec3::new(f32::NAN, 0.0, 1.0);
+    let part = world.part(nowhere, nowhere);
+    assert_eq!(part.contacts(ball(f32::NAN, 0.0, 1.0)), []);
 }
 
 /// Whether a ray passes so close to an edge that moving it by 5 mm changes what it hits. Rounding

@@ -99,8 +99,8 @@ impl Collisions for Shared {
         self.0.collisions.contacts(ball)
     }
 
-    fn around(&self, ball: Ball) -> Box<dyn Collisions + '_> {
-        self.0.collisions.around(ball)
+    fn part(&self, low: Vec3, high: Vec3) -> Box<dyn Collisions + '_> {
+        self.0.collisions.part(low, high)
     }
 }
 
