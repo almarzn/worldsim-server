@@ -1,0 +1,38 @@
+// What the snapshot store keeps. One key holds one record.
+syntax = "proto3";
+
+package worldsim.snapshots.v1;
+
+// `group.<ID>`
+message Group {
+  uint32 zone = 1;
+  uint64 epoch = 2;
+}
+
+// `entity.<ID>`. It never names a zone.
+message Entity {
+  uint64 group = 1;
+  // Of the group, when the server that wrote this loaded it.
+  uint64 epoch = 2;
+  // The player went away: nobody simulates it.
+  bool away = 3;
+  // Missing until the first save.
+  State state = 4;
+}
+
+message State {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+  float heading = 4;
+}
+
+// `connection.<entity ID>`
+message Connection {
+  uint64 number = 1;
+}
+
+// `lease.<zone ID>`
+message Lease {
+  uint64 holder = 1;
+}
