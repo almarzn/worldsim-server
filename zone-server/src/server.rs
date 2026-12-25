@@ -81,7 +81,12 @@ impl Server {
                 .walkers()
                 .map(|walker| ZoneEntity {
                     state: walker.state,
-                    controlled: Some((ConnectionId(walker.connection), Sequence(walker.sequence))),
+                    controlled: walker.controlled.map(|controlled| {
+                        (
+                            ConnectionId(controlled.connection),
+                            Sequence(controlled.sequence),
+                        )
+                    }),
                 })
                 .collect(),
         };

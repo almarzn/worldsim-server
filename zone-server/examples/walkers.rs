@@ -241,7 +241,8 @@ fn digest(simulation: &Simulation) -> u64 {
     let mut hasher = DefaultHasher::new();
     for walker in simulation.walkers() {
         let state = walker.state;
-        (state.id, walker.connection, walker.sequence).hash(&mut hasher);
+        let number = walker.controlled.map(|by| (by.connection, by.sequence));
+        (state.id, number).hash(&mut hasher);
         for v in [state.position, state.velocity] {
             [v.x, v.y, v.z].map(f32::to_bits).hash(&mut hasher);
         }
