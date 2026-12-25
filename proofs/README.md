@@ -19,7 +19,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | 3 connections and 1 crash with one device, 2 connections with two |
+| `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
@@ -132,6 +132,8 @@ Each variant removes one precaution:
 | `broken-only-clocks` | A connection that the zone never had takes a higher number | The player is put out for no reason |
 | `broken-raise-again` | A connection that the zone had does not | Two devices take the entity from each other |
 | `broken-raise-for-late` | It only does so for an input sent after the player saw the other in control | A late packet puts the player out |
+| `broken-note-at-input` | A gateway notes who has the entity as soon as the zone says so, not at the next input | The earlier device takes the entity back |
+| `broken-keep-number` | A zone forgets the number of an entity that left | The player who comes back is ignored |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
 | `broken-second-counts` | Only the first outcome counts | The module acts twice |
 | `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |
@@ -177,7 +179,9 @@ The gateway model takes for granted what `handover/` and `group/` check. The cod
 
 After a crash, expired does not always mean that nothing happened. The design accepts it, because an intention names a goal, and carrying it out twice changes nothing. `accepted-expired-but-done` shows the case: like a broken variant, it must fail. With 3 zones, the intention model does not check that an intention always ends.
 
-The gateway model leaves out what a zone does with the last wish of a player who went silent, and two devices that keep taking the connection from each other.
+The gateway model leaves out what a zone does with the last wish of a player who went silent. Two devices are in the `connection` model, up to one change of hands: not two players who keep taking control back.
+
+Until the store exists, the clock of the gateway gives the numbers. The `connection` model covers that time. A larger run with two devices on two gateways, where the entity also leaves once, passes too: 20 million states in 15 minutes on two cores. It is not part of the check. Change `MaxLeaves` in `design-two-clients.cfg` to repeat it.
 
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
@@ -186,7 +190,7 @@ The `ai-save` model stands on the handover model: it takes for granted that one 
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.
 
-All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet.
+All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet: a zone server starts from the clock of its machine.
 
 The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. The `reaction` model says what can interrupt a character, with states side by side. None of them covers several events in one tick, nor a group that takes the first open state. In `state-tree`, a group with nothing left to try after a failure counts as closed, and the end of a state can come back to a state of the sequence, or not, as it likes. Tests cover all of this.
 
@@ -210,7 +214,7 @@ These tests play the models on the real code:
 - `core/tests/ai/random_trees.rs` plays it on 2,000 random trees, with groups, conditions, events, failures and changes of AI. The second version of a tree has one more condition, before the others.
 - `core/tests/ai/memory.rs` learns a fixed set of traces in every order.
 
-None of the tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.
+Shuttle checks the threads of `zone-server/src/crew.rs`: see the skill `shared-threads`. None of the other tools below is set up yet. `/pstack:create-formal-verification-skill` does it when a crate needs one.
 
 | Question | Tool | Command |
 |---|---|---|
