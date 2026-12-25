@@ -213,18 +213,23 @@ impl Simulation {
                 continue;
             };
             taken.add(position);
-            self.left.remove(&input.entity);
-            self.players.insert(
-                input.entity,
-                Player {
-                    position,
-                    velocity: Vec3::default(),
-                    heading: 0.0,
-                    wish: input.wish,
-                    number: input.number(),
-                    heard: self.tick,
-                },
-            );
+            self.enter(input, position);
         }
+    }
+
+    /// Puts an entity at a place where its body is known to fit.
+    pub fn enter(&mut self, input: &Input, position: Vec3) {
+        self.left.remove(&input.entity);
+        self.players.insert(
+            input.entity,
+            Player {
+                position,
+                velocity: Vec3::default(),
+                heading: 0.0,
+                wish: input.wish,
+                number: input.number(),
+                heard: self.tick,
+            },
+        );
     }
 }

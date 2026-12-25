@@ -1,16 +1,18 @@
 //! How long one tick takes with many walkers, in a made-up city or in a world file.
 //!
-//! `cargo run --release -p worldsim-zone-server --example load [-- [FILE] [WALKERS..]]`
+//! `cargo run --release -p worldsim-zone-server --example load [-- [--ticks N] [FILE] [WALKERS..]]`
+//!
+//! Two runs with the same options print the same digest of the states, unless walking has changed.
 
 #![expect(
     clippy::print_stdout,
     clippy::expect_used,
-    clippy::panic,
     clippy::disallowed_methods,
     reason = "a measurement: it reads the real clock, prints, and stops at the first surprise"
 )]
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     net::{SocketAddr, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
@@ -22,14 +24,14 @@ use worldsim_navigation::{
     RapierCollisions, Solid,
 };
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
-use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World, load_world, walk};
+use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World, load_world};
 
 /// Half the side of the city, in meters.
 const HALF: f32 = 500.0;
 /// From one building to the next. Streets are what the building leaves.
 const PITCH: f32 = 24.0;
-const WARM_UP: u32 = 600;
-const MEASURED: u32 = 600;
+/// Ticks measured, after as many to warm up.
+const TICKS: u32 = 600;
 
 fn city() -> Geometry {
     // Ground in squares of 10 m, so that rays go through a tree as deep as on a real map.
@@ -131,8 +133,36 @@ fn made_up(body: Body) -> World {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Scene {
+    /// Everybody appears around the start, and walks at full speed.
+    Crowd,
+    /// Walkers are all over the map, and one in three stands still.
+    Spread,
+}
+
+impl Scene {
+    fn wish(self, entity: u32, tick: u32) -> Wish {
+        if self == Self::Spread && entity.is_multiple_of(3) {
+            Wish::STAY
+        } else {
+            wander(entity, tick)
+        }
+    }
+
+    fn input(self, entity: u32, tick: u32) -> Input {
+        Input {
+            entity: EntityId(entity.into()),
+            connection: 1,
+            sequence: tick,
+            seen: Tick(tick.into()),
+            wish: self.wish(entity, tick),
+        }
+    }
+}
+
 /// The wish of a walker: a direction that it keeps for about 4 s.
-fn wish(entity: u32, tick: u32) -> Wish {
+fn wander(entity: u32, tick: u32) -> Wish {
     let turn = (tick + entity * 7) / 80;
     let mixed = entity
         .wrapping_mul(2_654_435_761)
@@ -143,31 +173,18 @@ fn wish(entity: u32, tick: u32) -> Wish {
     Wish::new(angle.cos(), angle.sin()).expect("finite")
 }
 
-fn input(packet: &[u8]) -> Input {
-    let Ok(ToZone::Input {
-        entity,
-        connection,
-        sequence,
-        seen,
-        wish,
-    }) = ToZone::decode(packet)
-    else {
-        panic!("not an input");
-    };
-    Input {
-        entity,
-        connection: connection.0,
-        sequence: sequence.0,
-        seen,
-        wish,
-    }
-}
-
-/// The time this thread has run, which other programs on the machine do not stretch.
+/// The time all threads of this program have run, which other programs do not stretch.
 fn running() -> Duration {
-    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("Linux");
-    let nanos = stat.split_whitespace().next().expect("a time");
-    Duration::from_nanos(nanos.parse().expect("nanoseconds"))
+    let nanos = std::fs::read_dir("/proc/self/task")
+        .expect("Linux")
+        .map(|task| {
+            let stat = task.expect("a thread").path().join("schedstat");
+            let stat = std::fs::read_to_string(stat).expect("its times");
+            let nanos = stat.split_whitespace().next().expect("a time");
+            nanos.parse::<u64>().expect("nanoseconds")
+        })
+        .sum();
+    Duration::from_nanos(nanos)
 }
 
 /// Sends over UDP, and notes when the first datagram left.
@@ -191,14 +208,53 @@ impl Datagrams for Wire {
     }
 }
 
-fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
-    let mut server = Server::new(Simulation::new(world.world(), body, Tick(0)));
-    // A second simulation with the same inputs, to time the walking alone.
-    let mut alone = Simulation::new(world.world(), body, Tick(0));
-    // Nobody reads these sockets: the system drops what does not fit.
-    let sinks: Vec<UdpSocket> = (0..gateways)
-        .map(|_| UdpSocket::bind("127.0.0.1:0").expect("a socket"))
-        .collect();
+/// Free places all over a map, not only around its start: nothing of the world is in the cache
+/// for the next walker.
+fn spots(world: &Shared) -> impl Iterator<Item = Vec3> + '_ {
+    let mut random = 1_u32;
+    let mut next = move || {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        let [_, _, high, low] = random.to_be_bytes();
+        f32::from(u16::from_be_bytes([high, low])) / f32::from(u16::MAX) * 12_000.0 - 6_000.0
+    };
+    std::iter::repeat_with(move || Vec3::new(next(), next(), 0.0)).filter(|spot| {
+        let chest = Vec3::new(spot.x, spot.y, 0.9);
+        let free = world.contacts(Ball {
+            center: chest,
+            radius: 1.0,
+        });
+        let below = Vec3::new(spot.x, spot.y, -0.4);
+        free.is_empty() && world.first_hit(chest, below).is_some()
+    })
+}
+
+/// The same for the same states, bit for bit.
+fn digest(simulation: &Simulation) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for walker in simulation.walkers() {
+        let state = walker.state;
+        (state.id, walker.connection, walker.sequence).hash(&mut hasher);
+        for v in [state.position, state.velocity] {
+            [v.x, v.y, v.z].map(f32::to_bits).hash(&mut hasher);
+        }
+        state.heading.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn measure(world: &Shared, body: Body, scene: Scene, walkers: u32, ticks: u32) {
+    let mut simulation = Simulation::new(world.world(), body, Tick(0));
+    if scene == Scene::Spread {
+        for (entity, position) in (0..walkers).zip(spots(world)) {
+            simulation.enter(&scene.input(entity, 0), position);
+        }
+    }
+    let mut server = Server::new(simulation);
+    // Nobody reads this socket: the system drops what does not fit.
+    let sink = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let gateway = sink.local_addr().expect("an address");
     let mut wire = Wire {
         socket: UdpSocket::bind("127.0.0.1:0").expect("a socket"),
         first: None,
@@ -206,146 +262,94 @@ fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
         bytes: 0,
     };
 
-    let [mut receive, mut step, mut encode, mut send, mut tick] =
-        std::array::from_fn(|_| Figures::default());
+    let [mut receive, mut step, mut send, mut tick] = std::array::from_fn(|_| Figures::default());
     // The ticks while the walkers come in, 200 at a time.
     let mut arriving = Figures::default();
-    let mut cpu = Figures::default();
-    for number in 1..=WARM_UP + MEASURED {
+    let mut ran = Duration::ZERO;
+    for number in 1..=2 * ticks {
         let now = Duration::from_millis(u64::from(number) * 50);
         let packets: Vec<Vec<u8>> = (0..walkers)
             .map(|entity| {
+                let input = scene.input(entity, number);
                 ToZone::Input {
-                    entity: EntityId(entity.into()),
-                    connection: ConnectionId(1),
-                    sequence: Sequence(number),
-                    seen: Tick(u64::from(number)),
-                    wish: wish(entity, number),
+                    entity: input.entity,
+                    connection: ConnectionId(input.connection),
+                    sequence: Sequence(input.sequence),
+                    seen: input.seen,
+                    wish: input.wish,
                 }
                 .encode()
             })
             .collect();
-        // As the server reads them, rounding included.
-        let inputs: Vec<Input> = packets.iter().map(|packet| input(packet)).collect();
-        for sink in &sinks {
-            let gateway = sink.local_addr().expect("an address");
-            server.receive(now, gateway, &ToZone::Listen.encode());
-        }
+        server.receive(now, gateway, &ToZone::Listen.encode());
 
+        let ran_before = running();
         let began = Instant::now();
         for packet in &packets {
             server.receive(now, SocketAddr::from(([127, 0, 0, 1], 1)), packet);
         }
         let received = began.elapsed();
-
-        let began = Instant::now();
-        alone.step(Tick(u64::from(number)), &inputs);
-        let walked = began.elapsed();
-
         wire.first = None;
-        let ran = running();
-        let began = Instant::now();
         server.tick(now, Tick(u64::from(number)), &mut wire);
         let whole = began.elapsed();
-        let ran = running().saturating_sub(ran);
         let first = wire.first.expect("states sent").duration_since(began);
 
         if number <= walkers.div_ceil(200) {
-            arriving.add(received + whole);
+            arriving.add(whole);
         }
-        if number > WARM_UP {
+        if number > ticks {
+            ran += running().saturating_sub(ran_before);
             receive.add(received);
-            step.add(walked);
-            encode.add(first.saturating_sub(walked));
+            step.add(first.saturating_sub(received));
             send.add(whole.saturating_sub(first));
-            tick.add(received + whole);
-            cpu.add(ran);
+            tick.add(whole);
         }
     }
 
-    let present = server.simulation().walkers().len();
-    assert!(
-        server.simulation().walkers().eq(alone.walkers()),
-        "the two differ"
-    );
+    let simulation = server.simulation();
     let (mut far, mut moving) = (0.0_f32, 0);
-    for walker in server.simulation().walkers() {
+    for walker in simulation.walkers() {
         let state = walker.state;
         far = far.max(state.position.x.hypot(state.position.y));
         moving += u32::from(state.velocity.x.hypot(state.velocity.y) > 2.0);
     }
-    let ticks = u64::from(WARM_UP + MEASURED);
+    let all = u64::from(2 * ticks);
     println!(
-        "{walkers} walkers asked, {present} in the world, {gateways} gateway(s): {} datagrams and {} KB per tick, \
-         farthest {far:.0} m, {moving} at more than half speed",
-        wire.datagrams / ticks,
-        wire.bytes / ticks / 1000
+        "{}: {walkers} walkers asked, {} in the world, {} datagrams and {} KB per tick, \
+         farthest {far:.0} m, {moving} at more than half speed, digest {:016x}",
+        match scene {
+            Scene::Crowd => "crowd",
+            Scene::Spread => "spread",
+        },
+        simulation.walkers().len(),
+        wire.datagrams / all,
+        wire.bytes / all / 1000,
+        digest(simulation)
     );
     println!(
-        "  {:<40} {}",
-        "while they appear",
-        arriving.take().expect("ticks")
+        "  CPU time of a tick, all threads, mean    {:.2} ms",
+        ran.as_secs_f64() * 1000.0 / f64::from(ticks)
     );
     for (what, figures) in [
         ("tick (receive + step + encode + send)", &mut tick),
-        ("  CPU time of step + encode + send", &mut cpu),
         ("  receive and decode", &mut receive),
-        ("  step", &mut step),
-        ("  encode", &mut encode),
+        ("  step and encode", &mut step),
         ("  send", &mut send),
+        ("while they appear", &mut arriving),
     ] {
         println!("  {what:<40} {}", figures.take().expect("ticks"));
     }
 }
 
-/// Walkers all over a map, not only around its start: nothing of the world is in the cache for
-/// the next one.
-fn spread(world: &Shared, body: Body, walkers: u32) {
-    let collisions: &dyn Collisions = world;
-    let mut random = 1_u32;
-    let mut next = move || {
-        random ^= random << 13;
-        random ^= random >> 17;
-        random ^= random << 5;
-        let [_, _, high, low] = random.to_be_bytes();
-        f32::from(u16::from_be_bytes([high, low])) / f32::from(u16::MAX)
-    };
-    let mut at = Vec::new();
-    while at.len() < walkers as usize {
-        let spot = Vec3::new(
-            next() * 12_000.0 - 6_000.0,
-            next() * 12_000.0 - 6_000.0,
-            0.0,
-        );
-        let chest = Vec3::new(spot.x, spot.y, 0.9);
-        let free = collisions.contacts(Ball {
-            center: chest,
-            radius: 1.0,
-        });
-        let below = Vec3::new(spot.x, spot.y, -0.4);
-        if free.is_empty() && collisions.first_hit(chest, below).is_some() {
-            at.push(spot);
-        }
-    }
-    let mut ticks = Figures::default();
-    for number in 1..=300 {
-        let ran = running();
-        for (entity, position) in (0..).zip(&mut at) {
-            let wish = wish(entity, number);
-            let (east, north) = (wish.east() * 0.2, wish.north() * 0.2);
-            *position = walk(collisions, body, *position, east, north);
-        }
-        ticks.add(running().saturating_sub(ran));
-    }
-    println!(
-        "{walkers} walkers spread over 12 km, walking only, CPU time: {}",
-        ticks.take().expect("ticks")
-    );
-}
-
 fn main() {
     let body = Body::new(0.4, 1.8, 4.0).expect("a body");
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    let ticks = if arguments.first().is_some_and(|first| first == "--ticks") {
+        arguments.remove(0);
+        arguments.remove(0).parse().expect("a number of ticks")
+    } else {
+        TICKS
+    };
     let file = arguments
         .first()
         .is_some_and(|first| first.parse::<u32>().is_err())
@@ -371,11 +375,9 @@ fn main() {
             .trim()
     );
     for &walkers in &sizes {
-        measure(&world, body, walkers, 1);
-    }
-    if file.is_some() {
-        for walkers in sizes {
-            spread(&world, body, walkers);
+        measure(&world, body, Scene::Crowd, walkers, ticks);
+        if file.is_some() {
+            measure(&world, body, Scene::Spread, walkers, ticks);
         }
     }
 }
