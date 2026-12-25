@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, Tick, Vec3, Wish};
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
 pub const TOP_SPEED: f32 = 5.0;
@@ -25,6 +25,8 @@ struct Player {
 pub struct Server<D> {
     net: D,
     players: BTreeMap<u64, Player>,
+    /// Entities with no player, told to everyone as they are.
+    pub passers: Vec<EntityState>,
     tick: Tick,
     next_tick: Duration,
 }
@@ -34,6 +36,7 @@ impl<D: Datagrams> Server<D> {
         Self {
             net,
             players: BTreeMap::new(),
+            passers: Vec::new(),
             tick: Tick(1),
             next_tick: Duration::ZERO,
         }
@@ -144,8 +147,8 @@ impl<D: Datagrams> Server<D> {
             .filter(|player| !player.replaced)
             .map(|player| EntityState {
                 id: player.entity,
-                kind: KindId::default(),
-                stance: StanceId::default(),
+                kind: KindId(1),
+                stance: player.wish.stance(),
                 health: Health::FULL,
                 position: player.position,
                 velocity: Vec3::new(
@@ -155,6 +158,7 @@ impl<D: Datagrams> Server<D> {
                 ),
                 heading: player.wish.north().atan2(player.wish.east()),
             })
+            .chain(self.passers.iter().copied())
             .collect();
         let messages: Vec<(SocketAddr, ToClient)> = self
             .players
