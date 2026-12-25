@@ -130,8 +130,8 @@ pub trait Universe {
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
-    // Later, with fights and carjacking.
-    fn abilities(&self, entity: &Entity) -> &[Ability];
+    fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire
+    // Later, with carjacking, and characters that choose between several abilities.
     fn interactions(&self) -> &[Interaction];
 }
 
@@ -143,10 +143,11 @@ pub trait Character {
 }
 
 pub struct Ability {
-    pub id: AbilityId,      // opaque to the AI
-    pub range: Meters,      // pistol: 30, sword: 2
-    pub cooldown: Ticks,
-    pub tags: Tags,         // ranged, loud, lethal
+    pub range: f32,         // meters. Pistol: 60, sword: 2
+    pub harm: u8,           // health that one shot takes away
+    pub cooldown: u64,      // ticks before the next shot
+    pub stance: StanceId,   // what the others see while it lasts
+    // Later, for the AI: an ID that means nothing to it, and tags such as ranged, loud or lethal.
 }
 
 /// What one character knows right now, as numbers. A tag is worth 0 or 1.
@@ -170,9 +171,9 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
 
-**Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+**Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
 
-**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else. They do not fire yet. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -304,6 +305,17 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - Each hit also says which is the oldest one on this target that the shooter’s zone still sends. The target forgets the numbers of that zone before that one, and refuses them from then on: a late copy does not count.
 - The numbers of a zone always grow. A zone that restarts takes numbers that it has never used.
 - A hit goes to the last owner that the shooter’s zone heard of. A zone that no longer has the target asks the store who does, outside the tick, and answers with the new owner. The shooter’s zone only believes the answer to its last question: a late one names a former owner, and the epochs of two groups cannot be compared. If the store has no record, or the marker of a removed entity, the zone acknowledges the hit. Otherwise it would be sent for ever.
+
+**In one zone, today**, a shot is applied at once, so there is no such message yet:
+
+- **The client says where it aimed and which tick was on screen.** The zone does the rest: the ray starts at the eyes of the shooter as the zone has them, and stops at the range, at a wall or at the first body.
+- **Targets are looked up where the shooter saw them**, up to 250 ms before the last tick. Otherwise everyone would have to aim ahead of whoever runs. Going farther back would hit people well after they took cover, so with a slower connection you aim ahead for the rest.
+- **The universe says who can fire and what it does**, from the stance: an armed player fires every 250 ms and takes 34 points out of 100. While it fires, its stance says so to everyone. The core knows no weapon.
+- **A shot is answered in any case, and fired only if it can be.** One that comes too early waits for the weapon, up to 4 of them. A fifth one, one that is over 1 s old, or one from a player who is not armed or is down, does nothing.
+- **All the shots of a tick count together.** Two players can kill each other in the same tick, and the order of the packets does not decide who wins.
+- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away if there is a place. Health does not come back by itself. A player who leaves and comes back has full health, until health is saved.
+
+These are starting values.
 
 **The band** covers at least the longest sight or weapon range, 300 m to start with. A zone less than 600 m wide would be nothing but band, so that is the smallest useful size.
 
@@ -732,7 +744,7 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 | Missing | Those less than 50 m away who are not on screen, counted once per second | Under 1% |
 | Silence | The time without a newer state. It shows a world that stops | 0.5 s at most |
 
-The first test is players at a constant speed: they must be seen at that same speed. Shots have no path in the world yet, so fast players stand in for them, up to 100 m/s.
+The first test is players at a constant speed: they must be seen at that same speed. A shot arrives in the tick when it is fired, so nothing flies: fast players stand in for projectiles, up to 100 m/s.
 
 **Improving continuously.** The load bench runs five times per scenario and keeps the median. A result more than 5% worse fails the test. To iterate, `/pstack:poteto-mode` has two playbooks made for this: `perf-issue` finds the cause of a slowdown, `hillclimb` improves one number step by step.
 
