@@ -1,5 +1,3 @@
-//! The bodies survive the trip, and one that makes no sense is refused.
-
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
 use worldsim_world_messages::{
@@ -54,7 +52,6 @@ fn a_body_that_makes_no_sense_is_refused() {
         assert_eq!(Errand::decode(&body.encode()), Err(Invalid::Number(field)));
     }
     assert_eq!(Errand::decode(&[]), Err(Invalid::Missing("sighting")));
-    // A look of 65,536: field 3, in a sighting, in field 2 of a report.
     let too_large = [0x12, 0x04, 0x18, 0x80, 0x80, 0x04];
     assert_eq!(Report::decode(&too_large), Err(Invalid::Number("look")));
 }

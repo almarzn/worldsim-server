@@ -1,5 +1,3 @@
-//! What the tests of the witnesses and the officers share.
-
 #![expect(
     clippy::unwrap_used,
     reason = "clippy only allows it inside a test, and these helpers serve tests"
@@ -41,12 +39,10 @@ pub fn body(id: u64, kind_name: &str, stance_name: &str, x: f32) -> EntityState 
     }
 }
 
-/// A player with a weapon in plain sight, `x` meters east.
 pub fn armed(id: u64, x: f32) -> EntityState {
     body(id, "player", "armed", x)
 }
 
-/// Whether a word is news of this topic.
 pub fn is(word: &Word, name: &str) -> bool {
     matches!(word, Word::News { topic: said, .. } if *said == topic(name))
 }

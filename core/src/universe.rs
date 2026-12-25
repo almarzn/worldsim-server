@@ -39,6 +39,13 @@ pub trait Universe: Send {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LookId(pub u16);
 
+/// All that one can go by to find someone without knowing who they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Description {
+    pub kind: KindId,
+    pub look: LookId,
+}
+
 /// A type of event that a character causes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TopicId(pub u16);
@@ -118,8 +125,8 @@ pub trait Character: Send {
         None
     }
 
-    /// The look it is searching for. It then also notices whoever has it, even without any [`Signs`].
-    fn seeks(&self) -> Option<LookId> {
+    /// Who it is searching for. It then also notices whoever fits, even without any [`Signs`].
+    fn seeks(&self) -> Option<Description> {
         None
     }
 }

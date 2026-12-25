@@ -1,6 +1,3 @@
-//! The whole story of a crime: people see a weapon, the police hears of it over the bus, and officers search the town.
-//! The zone, the link, the bus and the module are the real ones. Only the clock and the network are made up.
-
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
 use std::{
@@ -39,12 +36,11 @@ struct Town {
     network: MemoryNetwork,
     simulation: Simulation,
     link: Link<MemoryWorldBus>,
-    /// `None` while the module is down.
     police: Option<(Police, MemoryWorldBus)>,
-    /// Hears everything, for the checks.
     ear: MemoryWorldBus,
     sent: BTreeMap<IntentionId, CharacterId>,
     ended: Vec<(IntentionId, Ending)>,
+    caught: usize,
     clock: Timestamp,
     sequence: u32,
 }
@@ -61,10 +57,7 @@ impl Town {
         let bus = network.world(Reader::Since(clock), &[Filter::intentions()]);
         let modules = vec![Name::new("police").unwrap()];
         let link = Link::new(bus, modules, &simulation).unwrap();
-        let ear = network.world(
-            Reader::Since(clock),
-            &[Filter::intentions(), Filter::outcomes()],
-        );
+        let ear = network.world(Reader::Since(clock), &Police::filters());
         let input = Input {
             entity: SUSPECT,
             connection: 1,
@@ -81,6 +74,7 @@ impl Town {
             ear,
             sent: BTreeMap::new(),
             ended: Vec::new(),
+            caught: 0,
             clock,
             sequence: 0,
         };
@@ -120,7 +114,10 @@ impl Town {
                     WorldMessage::Outcome(outcome) => {
                         self.ended.push((outcome.intention, outcome.ending));
                     }
-                    WorldMessage::Event(_) => {}
+                    WorldMessage::Event(event) => {
+                        let name = event.event_type.name().as_str();
+                        self.caught += usize::from(name == "suspect_caught");
+                    }
                 }
                 self.ear.acknowledge(delivery);
             }
@@ -141,13 +138,11 @@ impl Town {
             .count()
     }
 
-    /// The highest level of the open cases.
     fn level(&self) -> Option<Level> {
         let (police, _) = self.police.as_ref()?;
         police.cases().map(|case| case.level).max()
     }
 
-    /// Runs until `done`, for at most this many seconds.
     fn until(&mut self, seconds: u64, wish: Wish, done: impl Fn(&Self) -> bool) -> bool {
         for _ in 0..seconds * SECOND {
             if done(self) {
@@ -160,7 +155,6 @@ impl Town {
 
     fn everyone_is_calm_again(&mut self) {
         assert!(self.until(300, Wish::STAY, |town| town.level().is_none()));
-        // The last errands run out, and their ends arrive.
         let over = |town: &Self| town.busy() == 0;
         assert!(self.until(60, Wish::STAY, over), "{} busy", self.busy());
         self.until(5, Wish::STAY, |_| false);
@@ -183,7 +177,7 @@ fn armed() -> Wish {
 fn the_universe_and_the_module_use_the_same_names() {
     let topics = TOPICS.map(|name| format!("world.{name}.*"));
     let heard: Vec<String> = Police::filters().iter().map(Filter::subject).collect();
-    assert_eq!(heard[..4], topics);
+    assert_eq!(heard[..5], topics);
     assert_eq!(ERRANDS, ["search"]);
     assert_eq!(Urban::new().unwrap().errands(), ERRANDS);
 }
@@ -245,11 +239,39 @@ fn the_town_goes_on_when_the_module_dies() {
     town.until(4, armed(), |_| false);
     assert!(town.until(60, Wish::STAY, |town| !town.sent.is_empty()));
     town.police = None;
-    // Officers finish what they were asked, then patrol again. Nobody waits for the module.
     town.until(35, Wish::STAY, |_| false);
     assert_eq!(town.busy(), 0);
     town.start_police();
     let before = town.sent.len();
     assert!(town.until(120, armed(), |town| town.sent.len() > before));
     town.everyone_is_calm_again();
+}
+
+fn caught_after_four_seconds(patrol: u8) -> Town {
+    let mut town = Town::new(patrol, HONEST);
+    town.until(10, Wish::STAY, |_| false);
+    town.until(4, armed(), |_| false);
+    assert!(town.until(120, Wish::STAY, |town| town.caught > 0));
+    town.tick(Wish::STAY);
+    assert_eq!(town.level(), None);
+    town
+}
+
+#[test]
+fn a_caught_suspect_who_walks_away_is_left_alone() {
+    for (east, north) in [(0.9, 0.4), (-0.4, 0.9), (-0.9, -0.4), (0.4, -0.9)] {
+        let mut town = caught_after_four_seconds(8);
+        let walk = Wish::new(east, north).unwrap();
+        assert!(!town.until(25, walk, |town| town.level().is_some()));
+        assert!(!town.until(60, Wish::STAY, |town| town.level().is_some()));
+    }
+}
+
+#[test]
+fn a_weapon_drawn_again_after_a_catch_brings_the_police_back() {
+    let mut town = caught_after_four_seconds(20);
+    town.until(1, Wish::STAY, |_| false);
+    let sent = town.sent.len();
+    let back = |town: &Town| town.level().is_some() && town.sent.len() > sent;
+    assert!(town.until(5, armed(), back));
 }

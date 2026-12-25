@@ -1,5 +1,3 @@
-//! A character that seeks a look notices whoever has it, by sight and under the same rules as the rest.
-
 #![allow(
     clippy::expect_used,
     reason = "a made-up world that is wrong fails the test"
@@ -11,30 +9,34 @@ use std::sync::{Arc, Mutex};
 
 use common::{Block, still_world, walker};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, LookId, Order, Sense, Signs, StanceId, Tick,
-    Universe, Vec3, Wish,
+    Character, Description, EntityId, EntityState, Go, KindId, LookId, Order, Sense, Signs,
+    StanceId, Tick, Universe, Vec3, Wish,
 };
 use worldsim_zone_server::{FIRST_CHARACTER, Input, Simulation};
 
 const PLAYER: KindId = KindId(1);
 const CHARACTER: KindId = KindId(2);
-/// Stances of players. The look of an entity is its stance.
 const PLAIN: u16 = 1;
 const RED: u16 = 2;
-/// Also seen from 100 m by anyone.
 const RED_BEACON: u16 = 3;
-/// Also seen from 30 m and heard from 20 m.
 const RED_NOISY: u16 = 4;
-/// Seen from 40 m, not red.
 const SHINY: u16 = 5;
+
+const RED_PLAYER: Description = Description {
+    kind: PLAYER,
+    look: LookId(RED),
+};
+const RED_CHARACTER: Description = Description {
+    kind: CHARACTER,
+    look: LookId(RED),
+};
 
 type Log = Arc<Mutex<Vec<(EntityId, EntityId, Sense)>>>;
 
 #[derive(Clone)]
 struct Crowd {
-    seeks: Option<u16>,
+    seeks: Option<Description>,
     wary: bool,
-    /// What the characters noticed: who, whom, how.
     log: Log,
     looks_asked: Arc<Mutex<usize>>,
 }
@@ -71,7 +73,6 @@ impl Universe for Crowd {
     }
 }
 
-/// Stands, and writes down what it notices.
 struct Watcher(Crowd);
 
 impl Character for Watcher {
@@ -93,12 +94,11 @@ impl Character for Watcher {
         }
     }
 
-    fn seeks(&self) -> Option<LookId> {
-        self.0.seeks.map(LookId)
+    fn seeks(&self) -> Option<Description> {
+        self.0.seeks
     }
 }
 
-/// A player this far ahead of the character and this far to its left.
 struct Placed {
     ahead: f32,
     left: f32,
@@ -134,9 +134,8 @@ fn beside(own: &EntityState, ahead: f32, left: f32) -> Vec3 {
     )
 }
 
-/// What one character notices in one look. Player `n` is the one at `placed[n - 1]`.
 fn one_look(
-    seeks: Option<u16>,
+    seeks: Option<Description>,
     wary: bool,
     blocks: impl Fn(&EntityState) -> Vec<Block>,
     placed: &[Placed],
@@ -167,7 +166,6 @@ fn one_look(
     for (input, placed) in inputs.iter().zip(placed) {
         simulation.enter(input, beside(&own, placed.ahead, placed.left));
     }
-    // A character looks once in four ticks.
     for tick in 1..=4 {
         simulation.step(Tick(tick), &[]);
     }
@@ -190,7 +188,7 @@ fn nothing(_: &EntityState) -> Vec<Block> {
 fn a_plain_entity_is_noticed_by_its_look_up_to_40_meters() {
     let placed = [ahead(39.0, RED), ahead(41.0, RED), ahead(10.0, PLAIN)];
     assert_eq!(
-        one_look(Some(RED), false, nothing, &placed),
+        one_look(Some(RED_PLAYER), false, nothing, &placed),
         [(1, Sense::Sight)]
     );
     assert_eq!(one_look(None, false, nothing, &placed), []);
@@ -202,15 +200,18 @@ fn a_wall_hides_the_sought() {
         let middle = beside(own, 6.0, 0.0);
         vec![Block::new((middle.x, middle.y), (0.5, 4.0), own.heading)]
     };
-    assert_eq!(one_look(Some(RED), false, wall, &[ahead(12.0, RED)]), []);
+    assert_eq!(
+        one_look(Some(RED_PLAYER), false, wall, &[ahead(12.0, RED)]),
+        []
+    );
 }
 
 #[test]
 fn the_sought_behind_are_only_seen_by_who_is_wary() {
     let behind = [ahead(-10.0, RED)];
-    assert_eq!(one_look(Some(RED), false, nothing, &behind), []);
+    assert_eq!(one_look(Some(RED_PLAYER), false, nothing, &behind), []);
     assert_eq!(
-        one_look(Some(RED), true, nothing, &behind),
+        one_look(Some(RED_PLAYER), true, nothing, &behind),
         [(1, Sense::Sight)]
     );
 }
@@ -234,12 +235,32 @@ fn the_sought_take_the_rays_first() {
         noticed.iter().map(|&(other, _)| other).collect::<Vec<_>>()
     };
     assert_eq!(seen(None), [1, 2, 3, 4]);
-    let seeking = seen(Some(RED));
+    let seeking = seen(Some(RED_PLAYER));
     assert_eq!(seeking.len(), 4);
     assert!(seeking.contains(&5), "{seeking:?}");
 }
 
-/// Its signs do not make one who is sought count twice, nor lose what they give.
+#[test]
+fn a_crowd_that_fits_leaves_rays_for_the_others() {
+    let mut placed: Vec<Placed> = (0..8)
+        .map(|number: u8| Placed {
+            ahead: 3.0,
+            left: f32::from(number) * 0.5 - 1.75,
+            stance: RED,
+        })
+        .collect();
+    placed.push(ahead(30.0, SHINY));
+    let noticed = one_look(Some(RED_PLAYER), false, nothing, &placed);
+    assert_eq!(noticed.len(), 4, "{noticed:?}");
+    assert!(noticed.contains(&(9, Sense::Sight)), "{noticed:?}");
+}
+
+#[test]
+fn the_same_look_on_another_kind_does_not_fit() {
+    let placed = [ahead(10.0, RED)];
+    assert_eq!(one_look(Some(RED_CHARACTER), false, nothing, &placed), []);
+}
+
 #[test]
 fn a_sought_entity_with_signs_is_noticed_once() {
     let cases = [
@@ -247,15 +268,13 @@ fn a_sought_entity_with_signs_is_noticed_once() {
         (ahead(60.0, RED_BEACON), Some(Sense::Sight)),
         (ahead(150.0, RED_BEACON), None),
         (ahead(15.0, RED_NOISY), Some(Sense::Sight)),
-        // Beyond its own 30 m, by its look.
         (ahead(35.0, RED_NOISY), Some(Sense::Sight)),
-        // Behind the back, only its noise is left.
         (ahead(-15.0, RED_NOISY), Some(Sense::Hearing)),
         (ahead(-35.0, RED_NOISY), None),
     ];
     for (placed, expected) in cases {
         let (distance, stance) = (placed.ahead, placed.stance);
-        let noticed = one_look(Some(RED), false, nothing, &[placed]);
+        let noticed = one_look(Some(RED_PLAYER), false, nothing, &[placed]);
         let expected: Vec<_> = expected.map(|sense| (1, sense)).into_iter().collect();
         assert_eq!(noticed, expected, "stance {stance} at {distance} m");
     }
@@ -264,8 +283,7 @@ fn a_sought_entity_with_signs_is_noticed_once() {
 #[test]
 fn a_seeker_never_notices_itself() {
     let crowd = Crowd {
-        // The characters stand in the stance whose look they seek.
-        seeks: Some(RED),
+        seeks: Some(RED_CHARACTER),
         wary: true,
         log: Log::default(),
         looks_asked: Arc::default(),

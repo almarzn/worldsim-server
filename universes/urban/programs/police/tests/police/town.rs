@@ -1,5 +1,3 @@
-//! The police, and what it hears from the rest of the world.
-
 use std::{collections::BTreeMap, time::Duration};
 
 use worldsim_bus::{Faults, MemoryNetwork, MemoryWorldBus, Reader, WorldBus};
@@ -12,9 +10,7 @@ use worldsim_world_messages::{
 
 pub const ROUND: Duration = Duration::from_millis(100);
 pub const START: Timestamp = Timestamp(1_000_000);
-/// Between two words of an officer on patrol.
 const PATROL_EVERY: Duration = Duration::from_secs(10);
-/// Officers are numbered from 1, the citizen who calls is this one.
 const CITIZEN: u64 = 1000;
 
 pub fn at(x: f32, y: f32) -> Position {
@@ -25,10 +21,8 @@ fn name(name: &str) -> Name {
     Name::new(name).unwrap()
 }
 
-/// The bus as the police sees it, with what it said.
 pub struct Spy {
     bus: MemoryWorldBus,
-    /// Never tells that it has caught up, so whoever reads it never sends anything.
     mute: bool,
     caught_up: bool,
     pub published: Vec<Intention>,
@@ -85,21 +79,15 @@ pub struct Town {
     pub network: MemoryNetwork,
     pub police: Police,
     pub bus: Spy,
-    /// What the police of earlier instances said.
     said_before: Vec<Intention>,
-    /// The zone server: it reads the intentions and publishes what happens.
     zone: MemoryWorldBus,
-    /// The intentions that reached the zone, each once.
     pub arrived: BTreeMap<IntentionId, Intention>,
-    /// Those that arrived in the last step.
     pub fresh: Vec<Intention>,
-    /// Officers who say that they are on patrol, where, and when next.
     patrols: BTreeMap<u64, (Position, Timestamp)>,
     last_event: u128,
 }
 
 impl Town {
-    /// A town whose police has caught up.
     pub fn new() -> Self {
         let mut town = Self::with(0, Faults::NONE);
         town.wait(1);
@@ -160,14 +148,12 @@ impl Town {
         }
     }
 
-    /// The police dies, and a new instance starts.
     pub fn restart(&mut self) {
         self.said_before.append(&mut self.bus.published);
         self.police = Police::new(self.now);
         self.bus = Spy::new(&self.network, self.now, false);
     }
 
-    /// Everything that every instance of the police sent, in order.
     pub fn said(&self) -> impl Iterator<Item = &Intention> {
         self.said_before.iter().chain(&self.bus.published)
     }
@@ -178,7 +164,6 @@ impl Town {
             .collect()
     }
 
-    /// Every officer who was ever sent, by ID.
     pub fn sent_officers(&self) -> Vec<u64> {
         let mut officers: Vec<u64> = self.said().map(|i| i.character.0).collect();
         officers.sort_unstable();
@@ -194,7 +179,6 @@ impl Town {
         self.patrols.insert(officer, (position, self.now));
     }
 
-    /// It says nothing more.
     pub fn silence(&mut self, officer: u64) {
         self.patrols.remove(&officer);
     }
@@ -237,13 +221,11 @@ impl Town {
         self.zone.publish(message).unwrap();
     }
 
-    /// A citizen calls: someone with this look, there, now.
     pub fn call(&mut self, look: u16, position: Position) -> Event {
         let sighting = self.sighting(look, position);
         self.event("weapon_reported", CITIZEN, position, Some(sighting))
     }
 
-    /// An officer sees someone with this look, there, now.
     pub fn seen(&mut self, officer: u64, look: u16, position: Position) {
         let sighting = self.sighting(look, position);
         let own = self
@@ -251,6 +233,16 @@ impl Town {
             .get(&officer)
             .map_or(position, |patrol| patrol.0);
         self.event("suspect_seen", officer, own, Some(sighting));
+    }
+
+    pub fn weapon(&mut self, officer: u64, look: u16, position: Position) {
+        let sighting = self.sighting(look, position);
+        self.event("weapon_seen", officer, position, Some(sighting));
+    }
+
+    pub fn caught(&mut self, officer: u64, look: u16, position: Position) {
+        let sighting = self.sighting(look, position);
+        self.event("suspect_caught", officer, position, Some(sighting));
     }
 
     pub fn end(&mut self, intention: &Intention, ending: Ending) {

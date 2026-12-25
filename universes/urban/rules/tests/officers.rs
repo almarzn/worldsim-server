@@ -1,5 +1,3 @@
-//! The officers, seen through `Universe` and `Character` only.
-
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -10,10 +8,17 @@ mod common;
 
 use common::{SECOND, armed, body, is, kind, stance, topic};
 use worldsim_core::{
-    Character, EntityState, Errand, ErrandId, ErrandKind, Go, LookId, Order, Sense, Sight, Tick,
-    Universe, Vec3, Word,
+    Character, Description, EntityState, Errand, ErrandId, ErrandKind, Go, LookId, Order, Sense,
+    Sight, Tick, Universe, Vec3, Word,
 };
 use worldsim_urban_rules::{ERRANDS, TOPICS, Urban};
+
+fn player_with(look: LookId) -> Description {
+    Description {
+        kind: kind("player"),
+        look,
+    }
+}
 
 fn world() -> Urban {
     Urban::new().unwrap().patrolled(100)
@@ -32,7 +37,6 @@ fn think(officer: &mut dyn Character, now: u64, x: f32) -> (Order, Vec<Word>) {
     (order, std::iter::from_fn(|| officer.tell()).collect())
 }
 
-/// The ticks from 0 to `to` at which news of `name` came, thinking every `every` ticks and seeing `sees`.
 fn ticks_of(
     officer: &mut dyn Character,
     name: &str,
@@ -93,7 +97,6 @@ fn away_from_center(point: Vec3) -> f32 {
     (point.x - CENTER.x).hypot(point.y - CENTER.y)
 }
 
-/// Thinks every `every` ticks, standing `x` meters east, and gives the ticks and words that end an errand.
 fn ends(officer: &mut dyn Character, (to, every): (u64, u64), x: f32) -> Vec<(u64, Word)> {
     let mut ends = Vec::new();
     for now in (0..to).step_by(usize::try_from(every).unwrap()) {
@@ -123,6 +126,7 @@ fn the_names_are_those_that_the_others_go_by() {
         [
             "on_patrol",
             "weapon_reported",
+            "weapon_seen",
             "suspect_seen",
             "suspect_caught"
         ]
@@ -199,8 +203,8 @@ fn an_officer_chases_who_holds_a_weapon() {
     assert_eq!(goal(order), suspect.position);
     assert_eq!(order.stance, stance("pursuing"));
     assert!(order.wary && (order.speed - 4.0).abs() < f32::EPSILON);
-    assert_eq!(officer.seeks(), Some(world.look(&suspect)));
-    let seen = words.iter().find(|word| is(word, "suspect_seen"));
+    assert_eq!(officer.seeks(), Some(player_with(world.look(&suspect))));
+    let seen = words.iter().find(|word| is(word, "weapon_seen"));
     let Some(Word::News {
         sight: Some(sight), ..
     }) = seen
@@ -233,7 +237,6 @@ fn a_weapon_put_away_changes_nothing_and_the_trail_goes_cold() {
     let hidden = body(1, "player", "usual", 40.0);
     show(&mut *officer, 40, &hidden);
     assert_eq!(goal(think(&mut *officer, 40, 0.0).0), hidden.position);
-    // Five seconds after the last sight it still believes, then no more.
     assert_eq!(think(&mut *officer, 140, 0.0).0.stance, stance("pursuing"));
     assert!(is_patrol(think(&mut *officer, 141, 0.0).0));
     assert_eq!(officer.seeks(), None);
@@ -242,13 +245,12 @@ fn a_weapon_put_away_changes_nothing_and_the_trail_goes_cold() {
 #[test]
 fn the_radio_tells_of_a_suspect_at_most_every_three_seconds() {
     let world = world();
-    // Seen all along for ten seconds, then gone.
     let sees = |now: u64| (now < 10 * SECOND).then(|| armed(1, 30.0));
     let mut officer = world.character(0);
-    let said = ticks_of(&mut *officer, "suspect_seen", (20 * SECOND, 1), sees);
+    let said = ticks_of(&mut *officer, "weapon_seen", (20 * SECOND, 1), sees);
     assert_eq!(said, [0, 60, 120, 180]);
     let mut officer = world.character(0);
-    let said = ticks_of(&mut *officer, "suspect_seen", (20 * SECOND, 20), sees);
+    let said = ticks_of(&mut *officer, "weapon_seen", (20 * SECOND, 20), sees);
     assert_eq!(said, [0, 60, 120, 180]);
 }
 
@@ -261,7 +263,6 @@ fn the_nearest_of_the_surest_is_chased() {
     show(&mut *officer, 0, &far);
     show(&mut *officer, 0, &near);
     assert_eq!(goal(think(&mut *officer, 0, 0.0).0), near.position);
-    // The far one is seen again, so it is the surest.
     show(&mut *officer, 20, &far);
     assert_eq!(goal(think(&mut *officer, 20, 0.0).0), far.position);
 }
@@ -271,27 +272,23 @@ fn a_search_walks_from_point_to_point_of_the_disk() {
     let world = world();
     let mut officer = world.character(0);
     assert!(officer.ask(Tick(0), &errand(7, LookId(3), u64::MAX)));
-    assert_eq!(officer.seeks(), Some(LookId(3)));
+    assert_eq!(officer.seeks(), Some(player_with(LookId(3))));
     let (order, _) = think(&mut *officer, 0, 0.0);
     assert_eq!(order.stance, stance("searching"));
     assert!(order.wary && (order.speed - 3.0).abs() < f32::EPSILON);
     let first = goal(order);
-    // It keeps the point for eight seconds, then draws another.
     assert_eq!(goal(think(&mut *officer, 159, 0.0).0), first);
     let second = goal(think(&mut *officer, 160, 0.0).0);
     assert_ne!(second, first);
-    // Another one too once it is there.
     let there = EntityState {
         position: second,
         ..me(0.0)
     };
     assert_ne!(goal(officer.think(Tick(161), &there)), second);
-    // Outside the disk, nothing counts, so it goes on drawing.
     let points: Vec<_> = (2..300)
         .map(|n| goal(think(&mut *officer, n * 160, 0.0).0))
         .collect();
     assert!(points.iter().all(|&p| away_from_center(p) <= 20.001));
-    // Half of the disk's surface is beyond 0.71 of its radius.
     let outer = points
         .iter()
         .filter(|&&p| away_from_center(p) > 14.14)
@@ -334,7 +331,6 @@ fn the_suspect_of_an_errand_is_chased_and_the_chase_does_not_count() {
     officer.ask(Tick(0), &errand(7, world.look(&suspect), 10_000));
     let mut ended = Vec::new();
     for now in 0..60 * SECOND {
-        // Seen from 5 to 15 s, and remembered until 20 s.
         if (100..=300).contains(&now) {
             show(&mut *officer, now, &suspect);
         }
@@ -351,7 +347,6 @@ fn the_suspect_of_an_errand_is_chased_and_the_chase_does_not_count() {
                 .map(|word| (now, word)),
         );
     }
-    // 99 ticks of search before the chase, and the other 301 after it.
     assert_eq!(ended, [(702, done(7))]);
 }
 
@@ -389,7 +384,6 @@ fn the_same_errand_twice_is_one_errand() {
     let asked = errand(7, LookId(3), 10_000);
     assert!(once.ask(Tick(0), &asked));
     for now in 0..60 * SECOND {
-        // Also in the middle of it, and after it has ended.
         if now % 100 == 0 {
             assert!(twice.ask(Tick(now), &asked));
         }
@@ -408,7 +402,7 @@ fn an_errand_replaces_the_one_before_without_a_word() {
     officer.ask(Tick(0), &errand(7, LookId(3), 10_000));
     think(&mut *officer, 0, CENTER.x);
     officer.ask(Tick(0), &errand(8, LookId(4), 10_000));
-    assert_eq!(officer.seeks(), Some(LookId(4)));
+    assert_eq!(officer.seeks(), Some(player_with(LookId(4))));
     let ends = ends(&mut *officer, (60 * SECOND, 1), CENTER.x);
     assert_eq!(ends.iter().map(|end| end.1).collect::<Vec<_>>(), [done(8)]);
 }
@@ -450,7 +444,6 @@ fn the_same_seed_gives_the_same_run() {
     }
 }
 
-/// The ticks at which the officer says that it caught someone, `x` meters away from them all along.
 fn catches(x: f32, sees: impl Fn(u64) -> Option<EntityState>) -> Vec<u64> {
     let mut officer = world().character(3);
     let mut at = Vec::new();
@@ -475,13 +468,11 @@ fn catches(x: f32, sees: impl Fn(u64) -> Option<EntityState>) -> Vec<u64> {
 fn a_suspect_held_without_a_weapon_is_caught_once() {
     let unarmed = body(1, "player", "usual", 10.0);
     let put_away_at = |tick| move |now| Some(if now < tick { armed(1, 10.0) } else { unarmed });
-    // Seen without a weapon at 40, then held for 5 s.
     assert_eq!(catches(2.0, put_away_at(40)), [40 + 5 * SECOND]);
     assert_eq!(catches(2.0, |_| Some(armed(1, 10.0))), [0; 0], "armed");
     assert_eq!(catches(5.0, put_away_at(40)), [0; 0], "too far");
     let slips = |now: u64| (now % 80 < 40).then(|| if now == 0 { armed(1, 10.0) } else { unarmed });
     assert_eq!(catches(2.0, slips), [0; 0], "out of sight in between");
-    // It takes out the weapon again, and it all starts over.
     let again = |now| {
         let holds = now == 0 || (200..240).contains(&now);
         Some(if holds { armed(1, 10.0) } else { unarmed })

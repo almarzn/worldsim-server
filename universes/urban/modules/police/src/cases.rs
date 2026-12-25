@@ -53,9 +53,6 @@ const HUNTED_FOR: Duration = Duration::from_secs(60);
 const LOST_AFTER: Duration = Duration::from_secs(10);
 /// A suspect found this many times after being lost is hunted.
 const FOUND_AGAIN: u32 = 2;
-/// What is still said of a suspect for this long after they were caught is about the same case. Other officers may not
-/// know yet.
-const SETTLES: Duration = Duration::from_secs(20);
 /// How far apart two sightings of one suspect can be, in meters, plus [`SPEED`] for each second between them.
 const NEAR: f32 = 30.0;
 /// Meters per second.
@@ -96,14 +93,15 @@ impl Case {
         self.caught.is_none() && since(now, self.sighting.seen_at) <= self.level.gives_up()
     }
 
-    fn takes(&self, sighting: &Sighting) -> bool {
+    /// Other officers may not know yet that a suspect was caught, so what they say is about the same case. A new
+    /// offence is not.
+    fn takes(&self, clue: &Clue) -> bool {
+        let sighting = &clue.sighting;
         let gap = since(sighting.seen_at, self.sighting.seen_at);
         self.sighting.look == sighting.look
             && self.sighting.kind == sighting.kind
-            && match self.caught {
-                Some(at) => since(sighting.seen_at, at) <= SETTLES,
-                None => gap <= self.level.gives_up(),
-            }
+            && !(self.caught.is_some() && clue.offence)
+            && gap <= self.level.gives_up()
             && distance(self.sighting.position, sighting.position)
                 <= NEAR + SPEED * gap.as_secs_f32()
     }
@@ -139,6 +137,7 @@ pub(crate) type ClueKey = (Timestamp, EventId);
 pub(crate) struct Clue {
     pub sighting: Sighting,
     pub by_officer: bool,
+    pub offence: bool,
     pub ends: bool,
     /// What the topic starts a case at, then the highest level that its case had when it was the newest.
     pub level: Level,
@@ -151,7 +150,7 @@ pub(crate) struct Grouped {
     pub case_of: BTreeMap<ClueKey, usize>,
 }
 
-/// Each sighting joins the nearest case that takes it, or opens one.
+/// Each sighting joins the nearest case that takes it, or opens one. A case that is over comes last.
 pub(crate) fn group(clues: &BTreeMap<ClueKey, Clue>) -> Grouped {
     let mut cases: Vec<Case> = Vec::new();
     let mut case_of = BTreeMap::new();
@@ -160,10 +159,13 @@ pub(crate) fn group(clues: &BTreeMap<ClueKey, Clue>) -> Grouped {
         let nearest = cases
             .iter()
             .enumerate()
-            .filter(|(_, case)| case.takes(&clue.sighting))
+            .filter(|(_, case)| case.takes(clue))
             .min_by(|(_, one), (_, other)| {
-                distance(one.sighting.position, position)
-                    .total_cmp(&distance(other.sighting.position, position))
+                let over = one.caught.is_some().cmp(&other.caught.is_some());
+                over.then_with(|| {
+                    distance(one.sighting.position, position)
+                        .total_cmp(&distance(other.sighting.position, position))
+                })
             })
             .map(|(index, _)| index);
         let index = nearest.unwrap_or_else(|| {

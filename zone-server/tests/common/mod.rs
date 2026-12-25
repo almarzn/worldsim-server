@@ -115,7 +115,6 @@ pub fn world(geometry: &Geometry, body: Body) -> World {
     }
 }
 
-/// Every way is straight, through anything.
 struct Straight;
 
 impl Paths for Straight {
@@ -124,8 +123,6 @@ impl Paths for Straight {
     }
 }
 
-/// A world for those whose characters walk nowhere: it takes no time to build, unlike a navigation mesh. Its ground is
-/// wide enough to place every character.
 pub fn still_world(blocks: &[Block]) -> World {
     let ground = geometry(&[[-160.0, -160.0, 160.0, 160.0]], blocks);
     World {

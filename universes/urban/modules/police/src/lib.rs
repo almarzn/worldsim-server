@@ -28,34 +28,47 @@ struct Topic {
     by_officer: bool,
     /// The level that a sighting with it opens a case at. `None` if it says nothing about a suspect.
     starts: Option<Level>,
+    /// The suspect does something wrong at that moment, so it cannot be about a case that is over.
+    offence: bool,
     /// The suspect is caught, so the case is over.
     ends: bool,
 }
 
 /// A new kind of offence is one row.
-const TOPICS: [Topic; 4] = [
+const TOPICS: [Topic; 5] = [
     Topic {
         name: "on_patrol",
         by_officer: true,
         starts: None,
+        offence: false,
         ends: false,
     },
     Topic {
         name: "weapon_reported",
         by_officer: false,
         starts: Some(Level::Reported),
+        offence: true,
+        ends: false,
+    },
+    Topic {
+        name: "weapon_seen",
+        by_officer: true,
+        starts: Some(Level::Confirmed),
+        offence: true,
         ends: false,
     },
     Topic {
         name: "suspect_seen",
         by_officer: true,
         starts: Some(Level::Confirmed),
+        offence: false,
         ends: false,
     },
     Topic {
         name: "suspect_caught",
         by_officer: true,
         starts: Some(Level::Confirmed),
+        offence: false,
         ends: true,
     },
 ];
@@ -195,6 +208,7 @@ impl Police {
             let clue = Clue {
                 sighting,
                 by_officer: topic.by_officer,
+                offence: topic.offence,
                 ends: topic.ends,
                 level,
             };
@@ -408,7 +422,11 @@ impl Police {
     fn remember(&mut self, grouped: Grouped) {
         let Grouped { mut cases, case_of } = grouped;
         let now = self.now;
-        for case in cases.iter().filter(|case| case.is_open(now)) {
+        // While it catches up, a case can still miss the news that the suspect was caught.
+        for case in cases
+            .iter()
+            .filter(|case| self.caught_up && case.is_open(now))
+        {
             // A level never goes down, even if a late sighting shows that a suspect was never lost.
             if let Some(clue) = self.clues.get_mut(&case.newest) {
                 clue.level = clue.level.max(case.level);

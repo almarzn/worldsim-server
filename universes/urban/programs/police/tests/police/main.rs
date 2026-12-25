@@ -1,5 +1,3 @@
-//! The police module on a bus in memory, with a town that plays witnesses, officers and the zone server.
-
 #![expect(
     clippy::panic,
     clippy::unwrap_used,

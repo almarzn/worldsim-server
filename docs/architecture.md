@@ -145,7 +145,7 @@ pub trait Character {
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
     fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
     fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
-    fn seeks(&self) -> Option<LookId>;                           // the look that it is searching for
+    fn seeks(&self) -> Option<Description>;                      // the kind and the look that it is searching for
 }
 
 pub struct Ability {
@@ -178,7 +178,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
 
-**A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for a look also notices whoever has it, even without a weapon, within 40 m and with a clear line.
+**A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
 **Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
@@ -525,7 +525,7 @@ If a module dies, the world goes on. Nobody decides on revenge until it is back.
 The first slow module that runs. Four parts, each of which knows only its own:
 
 1. **Witnesses.** A passer-by who sees a drawn weapon flees. Four in ten then call the police, once they have seen no weapon and heard no scream for 2 s. A call takes 3 s, and a weapon that comes back into sight cuts it.
-2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees the suspect goes after it, and says where every 3 s.
+2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees a weapon, or the suspect it was sent for, goes after them, and says where every 3 s.
 3. **The module.** It groups the sightings of one look into a case. It sends officers to search a circle around the newest one, and the circle grows with time.
 4. **The bus** between them. The module reads no position but those that events carry (rule 10).
 
@@ -535,7 +535,7 @@ The first slow module that runs. Four parts, each of which knows only its own:
 | Confirmed | An officer saw the suspect | 4 | 60 s |
 | A manhunt | Officers still see the suspect after 60 s, or find them again twice | 8 | 120 s |
 
-An officer who stays within 3 m of a suspect without a weapon for 5 s has caught it, and the case is over. Nothing happens to the player yet. All of these are starting values.
+An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again is a new case, at once. Nothing happens to the player yet. All of these are starting values.
 
 **The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed. This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
 

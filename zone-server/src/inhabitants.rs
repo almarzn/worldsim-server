@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Errand, Go, Health, LookId, Order, StanceId, Tick, Universe,
-    Vec3, Word,
+    Character, Description, EntityId, EntityState, Errand, Go, Health, Order, StanceId, Tick,
+    Universe, Vec3, Word,
 };
 
 use crate::{
@@ -224,9 +224,9 @@ impl Inhabitants {
         })
     }
 
-    /// The looks that those who look around in this tick seek, in order.
-    fn sought(&self) -> Vec<LookId> {
-        let mut sought: Vec<LookId> = self
+    /// Whom those who look around in this tick seek, in order.
+    fn sought(&self) -> Vec<Description> {
+        let mut sought: Vec<Description> = self
             .residents
             .iter()
             .enumerate()

@@ -1,6 +1,3 @@
-//! The link between the characters and the slow modules: what they say reaches the bus once, and each intention gets
-//! one ending, on a bus that loses, repeats and reorders messages.
-
 #![allow(
     clippy::expect_used,
     reason = "a made-up world that is wrong fails the test"
@@ -30,20 +27,14 @@ use worldsim_zone_server::{FIRST_CHARACTER, Link, Simulation};
 const ROUND: Duration = Duration::from_millis(50);
 const START: Timestamp = Timestamp(1_000_000_000_000);
 const TOPICS: [&str; 2] = ["hive_found", "swarm_left"];
-/// Its characters fetch, and never guard.
 const ERRANDS: [&str; 2] = ["fetch", "guard"];
 const GUARD: ErrandKind = ErrandKind(1);
 
-/// What the test tells the characters to do, and what they did.
 #[derive(Default)]
 struct Script {
-    /// What each one says at its next thought.
     to_say: BTreeMap<EntityId, Vec<Word>>,
-    /// Every errand that one was asked to run.
     asked: Vec<(EntityId, Tick, Errand)>,
-    /// The ticks in which one worked on an errand.
     worked: Vec<(ErrandId, Tick)>,
-    /// The errands that one said it had done.
     done: BTreeSet<ErrandId>,
     born: u64,
 }
@@ -92,7 +83,6 @@ impl Universe for Apiary {
     }
 }
 
-/// Stands where it is. An errand with a radius is done after that many ticks, one without never.
 struct Keeper {
     id: EntityId,
     apiary: Apiary,
@@ -161,7 +151,6 @@ fn character(number: u64) -> EntityId {
     EntityId(FIRST_CHARACTER + number)
 }
 
-/// A zone with a few keepers, its link, and a module or two on the other side of the bus.
 struct Bench {
     network: MemoryNetwork,
     now: Timestamp,
@@ -170,7 +159,6 @@ struct Bench {
     link: Link<MemoryWorldBus>,
     module: MemoryWorldBus,
     witness: MemoryWorldBus,
-    /// Every ending that the bus holds, by intention.
     endings: BTreeMap<IntentionId, Vec<Ending>>,
     events: Vec<Event>,
 }
@@ -266,7 +254,6 @@ fn tick_at(clock: Timestamp) -> Tick {
     Tick(clock.0 / 50)
 }
 
-/// What a module sends. By default, `keepers` asks the first character to fetch, which takes it 5 ticks.
 #[derive(Clone, Copy)]
 struct Ask {
     id: u128,
@@ -339,7 +326,6 @@ fn an_errand_reaches_its_character_in_ticks_and_ends_as_done() {
         (KindId(7), StanceId(8), LookId(9), 0.5)
     );
     assert_eq!(sight.place, Vec3::new(1.0, 2.0, 0.0));
-    // Ticks of 50 ms, counted from the one of now. The asking happens between two ticks.
     let clock = Timestamp((at.0 + 1) * 50);
     assert_eq!(sight.at, Tick(at.0 - (clock.0 - SEEN_AT.0) / 50));
     let stops = sent.deadline().before(MARGIN);
@@ -351,7 +337,6 @@ fn what_a_character_says_reaches_the_bus_once() {
     let mut bench = Bench::new(2, Faults::NONE);
     bench.run(3);
     let now = tick_at(bench.now);
-    // It thinks in the next round, one tick after `now`: it saw this 100 ticks before that.
     let sight = Sight {
         kind: KindId(3),
         stance: StanceId(4),
@@ -451,7 +436,6 @@ fn the_newest_of_a_module_replaces_the_one_before() {
     assert_eq!(bench.asked(), [(character(0), 1), (character(0), 2)]);
 }
 
-/// Sent first, it comes last, when the one that replaced it is already done.
 #[test]
 fn one_that_comes_after_a_newer_one_does_not_start() {
     let mut bench = Bench::new(5, Faults::NONE);
@@ -556,7 +540,6 @@ fn nothing_is_carried_out_in_the_last_15_seconds() {
     bench.run(10);
     assert_eq!(bench.ending(&current), [Ending::Expired]);
     assert_eq!(bench.ending(&waiting), [Ending::Expired]);
-    // One that comes late expires at once, and after the deadline there is nothing left to say.
     let late = Ask { id: 3, ..endless }.intention(bench.now.before(Duration::from_secs(8)));
     let dead = Ask { id: 4, ..endless }.intention(bench.now.before(Duration::from_secs(25)));
     bench.send(&late);
@@ -580,7 +563,6 @@ fn one_that_comes_again_does_not_start_again() {
     let mut bench = Bench::new(10, Faults::NONE);
     let done = bench.ask(ASK);
     bench.run(30);
-    // The bus forgets after 2 minutes that it had it, and the zone after the deadline. Neither carries it out again.
     for wait in [20, 2400] {
         bench.run(wait);
         bench.send(&done);
@@ -618,7 +600,6 @@ fn a_universe_with_a_bad_name_is_refused_at_start_up() {
     assert_eq!(refused, Some(InvalidName("intent".to_owned())));
 }
 
-/// Modules that change their minds, repeat themselves and ask what cannot be done, over a bad bus.
 #[test]
 #[expect(
     clippy::print_stdout,
@@ -644,7 +625,6 @@ fn each_intention_gets_one_ending_on_a_bad_bus() {
                     module: ["keepers", "keepers", "gardeners", "gardeners", "strangers"]
                         [usize::from(dice.below(5))],
                     errand: if dice.below(8) == 0 { "guard" } else { "fetch" },
-                    // The last one is nobody.
                     character: u64::from(dice.below(4)),
                     takes: [0.0, 1.0, 20.0, 200.0][usize::from(dice.below(4))],
                     lifetime: Duration::from_secs(16 + u64::from(dice.below(20))),
@@ -658,7 +638,6 @@ fn each_intention_gets_one_ending_on_a_bad_bus() {
             }
             bench.round();
         }
-        // Past every deadline, and until every ending is stored.
         bench.run(900);
 
         let mut asked: Vec<u128> = bench.asked().into_iter().map(|(_, id)| id).collect();

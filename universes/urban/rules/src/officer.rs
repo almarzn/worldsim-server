@@ -9,14 +9,14 @@ use worldsim_core::ai::{
     TaskId, Tasks, Trace, Tree, TreeBuilder, TreeError, Utility, Vocabulary,
 };
 use worldsim_core::{
-    Character, EntityState, Errand, ErrandId, Go, KindId, LookId, Order, Sense, Sight,
+    Character, Description, EntityState, Errand, ErrandId, Go, KindId, LookId, Order, Sense, Sight,
     TICKS_PER_SECOND, Tick, Vec3, Word,
 };
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
 use crate::{
     ARMED, OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
-    ticks,
+    WEAPON_SEEN, ticks,
 };
 
 /// Meters per second.
@@ -197,10 +197,11 @@ fn flat(from: Vec3, to: Vec3) -> f32 {
 }
 
 /// What an officer goes by. A passer-by in the same clothes as a player is not taken for them.
-type Described = (KindId, LookId);
-
-fn described(sight: &Sight) -> Described {
-    (sight.kind, sight.look)
+fn described(sight: &Sight) -> Description {
+    Description {
+        kind: sight.kind,
+        look: sight.look,
+    }
 }
 
 pub(crate) struct Officer {
@@ -209,11 +210,11 @@ pub(crate) struct Officer {
     /// The suspects, by what they wear: an officer never knows who they are.
     memory: Memory<LookId, Glimpsed>,
     /// The one it is after, as of its last thought.
-    chasing: Option<Described>,
+    chasing: Option<Description>,
     /// Since when it has the suspect that it is after within reach.
     held_since: Option<Tick>,
     /// The last one it caught, and until when it lets them be.
-    caught: Option<(Described, Tick)>,
+    caught: Option<(Description, Tick)>,
     search: Option<Search>,
     /// The last errand it took, over or not.
     asked: Option<ErrandId>,
@@ -245,13 +246,13 @@ impl Officer {
     }
 
     /// Who its errand is about, for as long as the errand counts.
-    fn named(&self, now: Tick) -> Option<Described> {
+    fn named(&self, now: Tick) -> Option<Description> {
         let errand = &self.search.as_ref()?.errand;
         (now < errand.until).then_some(described(&errand.sight))
     }
 
     /// Who it is looking for.
-    fn wanted(&self) -> Option<Described> {
+    fn wanted(&self) -> Option<Description> {
         let errand = self.search.as_ref().map(|search| &search.errand);
         self.chasing
             .or_else(|| errand.map(|errand| described(&errand.sight)))
@@ -337,7 +338,11 @@ impl Officer {
             && rested
         {
             self.words.say(Word::News {
-                topic: SUSPECT_SEEN,
+                topic: if sight.stance == ARMED {
+                    WEAPON_SEEN
+                } else {
+                    SUSPECT_SEEN
+                },
                 sight: Some(sight),
             });
             self.suspect_news = Some(now);
@@ -354,27 +359,26 @@ impl Character for Officer {
         if other.kind == OFFICER || sense != Sense::Sight {
             return;
         }
-        let look = look_of(other);
+        let seen = Description {
+            kind: other.kind,
+            look: look_of(other),
+        };
         let armed = other.stance == ARMED;
-        if !(armed || self.wanted() == Some((other.kind, look))) {
+        if !(armed || self.wanted() == Some(seen)) {
             return;
         }
-        if armed
-            && self
-                .caught
-                .is_some_and(|(who, _)| who == (other.kind, look))
-        {
+        if armed && self.caught.is_some_and(|(who, _)| who == seen) {
             self.caught = None;
         }
         // A weapon that was put away is not forgotten.
         let armed = armed
             || self
                 .memory
-                .recall(look, now)
+                .recall(seen.look, now)
                 .is_some_and(|(trace, _)| trace.known.armed);
         let (from, to) = (own.position, other.position);
         self.memory.learn(Trace {
-            subject: look,
+            subject: seen.look,
             known: Glimpsed {
                 armed,
                 distance: flat(from, to).hypot(to.z - from.z),
@@ -447,8 +451,8 @@ impl Character for Officer {
         self.words.next()
     }
 
-    fn seeks(&self) -> Option<LookId> {
-        self.wanted().map(|(_, look)| look)
+    fn seeks(&self) -> Option<Description> {
+        self.wanted()
     }
 }
 

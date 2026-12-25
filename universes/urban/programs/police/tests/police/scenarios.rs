@@ -1,5 +1,3 @@
-//! One behavior at a time, on a bus that loses nothing.
-
 use std::time::Duration;
 
 use worldsim_urban_police::{CaseNumber, Level, Police};
@@ -7,7 +5,6 @@ use worldsim_world_messages::{Ending, Filter, WorldMessage};
 
 use crate::town::{Town, at, errand};
 
-/// Officers 1 to `count`, on patrol 10 m apart along the x axis, officer 1 at 10 m.
 fn patrolled(count: u64) -> Town {
     let mut town = Town::new();
     for officer in 1..=count {
@@ -32,6 +29,7 @@ fn it_listens_to_its_topics_intentions_and_outcomes() {
         [
             "world.on_patrol.*",
             "world.weapon_reported.*",
+            "world.weapon_seen.*",
             "world.suspect_seen.*",
             "world.suspect_caught.*",
             "world.intent.*",
@@ -51,13 +49,11 @@ fn reports_that_fit_make_one_case_and_others_do_not() {
     assert_eq!(town.cases()[0].reports, 2);
     assert_eq!(town.cases()[0].sighting.position, at(20.0, 0.0));
 
-    // Too far for one suspect in 1 s, and the same place with another look.
     town.call(1, at(500.0, 0.0));
     town.call(2, at(20.0, 0.0));
     town.wait(1);
     assert_eq!(town.cases().len(), 3);
 
-    // 10 s later, a suspect can be 110 m farther, and no more.
     town.wait(8);
     town.call(1, at(125.0, 0.0));
     town.wait(1);
@@ -106,7 +102,6 @@ fn late_and_repeated_events_change_nothing_and_the_future_is_ignored() {
     assert_eq!(case.reports, 2);
     assert_eq!(case.sighting.position, at(10.0, 0.0));
     assert_eq!(case.opened, older.seen_at);
-    // Nobody was sent, so the number comes from the event that opened the case, now the older one.
     assert_ne!(case.number, number);
 
     let mut future = town.sighting(9, at(0.0, 0.0));
@@ -176,30 +171,54 @@ fn a_suspect_lost_and_found_twice_is_hunted() {
 }
 
 #[test]
-fn a_caught_suspect_closes_the_case_until_a_later_offence() {
+fn a_caught_suspect_closes_the_case_whatever_others_still_say() {
     let mut town = patrolled(6);
     town.call(1, at(0.0, 0.0));
+    let before = town.sighting(1, at(0.0, 0.0));
     town.wait(2);
     assert_eq!(levels(&town), [Level::Reported]);
-    let caught = town.sighting(1, at(2.0, 0.0));
-    town.event("suspect_caught", 1, at(0.0, 0.0), Some(caught));
+    town.caught(1, 1, at(2.0, 0.0));
     town.wait(1);
     assert_eq!(town.cases(), []);
     let sent = town.said().count();
-    // The others have not heard yet, and a late call comes in.
-    town.seen(2, 1, at(3.0, 0.0));
-    town.call(1, at(3.0, 0.0));
-    town.wait(5);
-    assert_eq!(town.cases(), []);
+    town.event("weapon_reported", 1000, at(3.0, 0.0), Some(before));
+    for _ in 0..60 {
+        town.seen(2, 1, at(3.0, 0.0));
+        town.wait(3);
+        assert_eq!(town.cases(), []);
+    }
     assert_eq!(town.said().count(), sent);
-    // Someone else who looks different is not the one who was caught.
     town.call(2, at(3.0, 0.0));
     town.wait(1);
     assert_eq!(town.cases().len(), 1);
-    town.wait(20);
-    town.call(1, at(3.0, 0.0));
-    town.wait(1);
-    assert_eq!(town.cases().len(), 2);
+}
+
+#[test]
+fn a_new_offence_right_after_a_catch_opens_a_case() {
+    for officer_saw in [false, true] {
+        let mut town = patrolled(6);
+        town.weapon(1, 1, at(0.0, 0.0));
+        town.wait(2);
+        town.caught(1, 1, at(2.0, 0.0));
+        town.wait(1);
+        assert_eq!(town.cases(), []);
+        if officer_saw {
+            town.weapon(2, 1, at(2.0, 0.0));
+        } else {
+            town.call(1, at(2.0, 0.0));
+        }
+        town.wait(1);
+        assert_eq!(town.cases().len(), 1);
+        town.seen(3, 1, at(2.0, 0.0));
+        town.wait(1);
+        assert_eq!(town.cases()[0].reports, 2);
+        town.caught(3, 1, at(2.0, 0.0));
+        town.wait(1);
+        assert_eq!(town.cases(), []);
+        town.restart();
+        town.wait(3);
+        assert_eq!(town.cases(), []);
+    }
 }
 
 #[test]
@@ -236,7 +255,6 @@ fn an_errand_names_its_case_and_an_area_that_grows() {
     assert_eq!(errand(&first).sighting, case.sighting);
     assert!((errand(&first).radius - 20.0).abs() < 1.0);
 
-    // Nobody answers, so it is sent again 25 s later, while there is still time to use the first one.
     town.wait(23);
     assert_eq!(town.sent_to(1).len(), 1);
     town.wait(3);
@@ -281,7 +299,6 @@ fn the_worse_case_comes_first_and_takes_nobody_from_another() {
     town.call(1, at(0.0, 0.0));
     town.wait(1);
     assert_eq!(town.sent_officers(), [1, 2]);
-    // Confirmed, right where the two officers are: they stay on their case.
     town.seen(3, 2, at(10.0, 0.0));
     town.wait(2);
     let crews: Vec<usize> = town
@@ -291,7 +308,6 @@ fn the_worse_case_comes_first_and_takes_nobody_from_another() {
         .collect();
     assert_eq!(crews, [2, 1]);
 
-    // Both are free at once: the worse case is served first.
     let mut town = patrolled(0);
     town.call(1, at(0.0, 0.0));
     town.seen(9, 2, at(100.0, 0.0));
@@ -346,7 +362,6 @@ fn an_errand_that_ends_is_sent_again_but_not_at_once() {
 
 #[test]
 fn an_outcome_read_before_its_intention_still_ends_it() {
-    // What another run of this town sends first.
     let mut other = patrolled(1);
     other.call(1, at(0.0, 0.0));
     other.wait(1);
@@ -361,7 +376,6 @@ fn an_outcome_read_before_its_intention_still_ends_it() {
     let word = WorldMessage::Intention(first);
     town.network.inject(&word.subject(), &word.encode());
     town.patrol(1, at(10.0, 0.0));
-    // It is over, so another one goes 5 s after the first, not the 25 s that an open one would get.
     town.wait(6);
     assert_eq!(town.sent_to(1).len(), 1);
 }
@@ -406,7 +420,6 @@ fn without_an_officer_a_case_opens_waits_and_closes() {
     town.wait(10);
     assert_eq!(town.cases().len(), 1);
     assert_eq!(town.said().count(), 0);
-    // One who turns up while the case is open goes.
     town.patrol(1, at(50.0, 0.0));
     town.wait(1);
     assert_eq!(town.sent_officers(), [1]);
@@ -425,7 +438,6 @@ fn a_new_instance_has_the_same_cases_and_sends_nothing_again() {
     let sent = town.said().count();
 
     town.restart();
-    // The spy stops the test if it sends before the bus says that it has caught up.
     town.wait(3);
     assert!(town.police.is_caught_up());
     let after = town.cases();
@@ -434,7 +446,6 @@ fn a_new_instance_has_the_same_cases_and_sends_nothing_again() {
     };
     assert_eq!(numbers(&after), numbers(&before));
     assert_eq!(town.said().count(), sent);
-    // Its officers are still on their cases once they speak again.
     town.wait(10);
     assert_eq!(town.cases()[0].officers, before[0].officers);
     assert_eq!(town.cases()[1].officers, before[1].officers);

@@ -1,5 +1,3 @@
-//! Who calls about a weapon, seen through `Universe` and `Character` only.
-
 #![expect(
     clippy::unwrap_used,
     reason = "clippy only allows it inside a test, and these helpers serve tests"
@@ -21,7 +19,6 @@ fn me() -> EntityState {
     body(1000, "pedestrian", "usual", 0.0)
 }
 
-/// Every order and word from tick `from` to before tick `to`, noticing what `sees` gives at each tick.
 fn live(
     character: &mut dyn Character,
     (from, to): (u64, u64),
@@ -55,7 +52,6 @@ fn calling(orders: &[Order]) -> Vec<usize> {
     called.map(|(tick, _)| tick).collect()
 }
 
-/// A seed of the kind to call, whose first answer to a weapon 10 meters away is this stance.
 fn caller(world: &Urban, answer: &str) -> u64 {
     (0..1000)
         .find(|&seed| {
@@ -74,7 +70,6 @@ fn a_call_comes_once_after_two_quiet_seconds_and_takes_three() {
     assert_eq!(calling(&orders), (40..=100).collect::<Vec<_>>());
     let call = orders[40];
     assert_eq!((call.go, call.wary), (Go::Stay, true));
-    // It flees again after the call: it still remembers the weapon.
     assert_eq!(orders[39].stance, stance("fleeing"));
     assert_eq!(orders[101].stance, stance("fleeing"));
     assert_eq!(words.len(), 1, "{words:?}");
@@ -131,7 +126,6 @@ fn nobody_calls_while_others_scream_around() {
     let quiet_at = 6 * SECOND;
     let (orders, words) = live(&mut *character, (0, 20 * SECOND), |now| {
         let weapon = (now == 0).then_some((armed(1, 10.0), Sense::Sight));
-        // One scream more comes in the middle of the first call.
         let screams = now < quiet_at || now == 14 * SECOND;
         let heard = screams.then_some((scream, Sense::Hearing));
         weapon.into_iter().chain(heard).collect()
@@ -149,7 +143,6 @@ fn nobody_calls_about_what_it_only_heard() {
         let mut character = world.character(seed);
         let (orders, words) = live(&mut *character, (0, 30 * SECOND), |now| {
             let scream = body(2, "pedestrian", "fleeing", 10.0);
-            // A weapon that is only heard of is not seen either.
             let heard = (armed(1, 10.0), Sense::Hearing);
             (now < SECOND)
                 .then_some([(scream, Sense::Hearing), heard])
@@ -166,7 +159,6 @@ fn nobody_calls_about_what_it_only_heard() {
 fn a_subject_is_reported_again_only_for_a_new_offence() {
     let world = world();
     let mut character = world.character(caller(&world, "fleeing"));
-    // At 200, it is still about the same weapon. At 2000, it is not.
     let (_, words) = live(&mut *character, (0, 120 * SECOND), |now| {
         [0, 200, 2000]
             .contains(&now)
@@ -201,7 +193,6 @@ fn the_brave_call_only_once_they_stand_down() {
         .iter()
         .position(|order| order.stance != stance("confronting"))
         .unwrap();
-    // Far longer than the two quiet seconds.
     assert!(stands_down > 80, "{stands_down}");
     assert!(calling(&orders)[0] >= stands_down);
     assert_eq!(words.len(), 1);

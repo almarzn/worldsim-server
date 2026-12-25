@@ -1,6 +1,3 @@
-//! Many towns, on a bus that loses, repeats and reorders messages, with a police that restarts and officers who do as
-//! they please.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_bus::Faults;
@@ -18,7 +15,6 @@ const FAULTS: Faults = Faults {
     longest_delay: 4,
 };
 
-/// `SplitMix64`.
 struct Dice(u64);
 
 impl Dice {
@@ -39,10 +35,8 @@ impl Dice {
     }
 }
 
-/// What the officers do with their errands, as a zone server would report it.
 #[derive(Default)]
 struct Errands {
-    /// The one that each officer carries out, and how it will end. `None`: it never says.
     carried: BTreeMap<CharacterId, (Intention, Option<(Timestamp, Ending)>)>,
 }
 
@@ -87,12 +81,10 @@ struct Run {
     dice: Dice,
     errands: Errands,
     suspects: Vec<Suspect>,
-    /// A police that never stops, and never sends anything.
     witness: Police,
     witness_bus: Spy,
 }
 
-/// What shows that the runs went through what they are for.
 #[derive(Default)]
 struct Totals {
     restarts: u32,
@@ -100,7 +92,6 @@ struct Totals {
     levels: BTreeSet<Level>,
 }
 
-/// What a restart must not change.
 fn facts<'a>(cases: impl Iterator<Item = &'a Case>) -> Vec<(CaseNumber, u16, Level, Sighting)> {
     let mut facts: Vec<_> = cases
         .map(|case| (case.number, case.sighting.look, case.level, case.sighting))
@@ -116,7 +107,6 @@ impl Run {
         let witness_bus = Spy::new(&town.network, town.now, true);
         let suspects = (0..SUSPECTS)
             .map(|_| Suspect {
-                // Few looks, so that suspects get taken for one another.
                 look: u16::try_from(dice.below(2)).unwrap(),
                 x: dice.meters(400),
                 y: dice.meters(400),
@@ -164,7 +154,6 @@ impl Run {
         }
     }
 
-    /// Someone notices some of the suspects.
     fn notice(&mut self, chance: u64) {
         for index in 0..self.suspects.len() {
             let suspect = &mut self.suspects[index];
@@ -178,7 +167,11 @@ impl Run {
                 self.town.call(look, position);
             } else {
                 let officer = 1 + self.dice.below(OFFICERS);
-                self.town.seen(officer, look, position);
+                match self.dice.below(8) {
+                    0 => self.town.caught(officer, look, position),
+                    1..=3 => self.town.weapon(officer, look, position),
+                    _ => self.town.seen(officer, look, position),
+                }
             }
         }
     }
@@ -189,7 +182,6 @@ fn play(seed: u64, totals: &mut Totals) {
     for officer in 1..=OFFICERS {
         run.patrol(officer);
     }
-    // Trouble: sightings, officers who go silent and come back, restarts.
     for _ in 0..2000 {
         run.notice(40);
         if run.dice.one_in(100) {
@@ -206,7 +198,6 @@ fn play(seed: u64, totals: &mut Totals) {
         }
         run.step(totals);
     }
-    // Settled: every officer speaks, and the suspects are still noticed.
     for officer in 1..=OFFICERS {
         run.patrol(officer);
     }
@@ -214,7 +205,6 @@ fn play(seed: u64, totals: &mut Totals) {
         run.notice(30);
         run.step(totals);
     }
-    // No more officers than wanted have a recent errand for a case, whatever the restarts left.
     let recently = run.town.now.before(std::time::Duration::from_secs(30));
     let mut newest: BTreeMap<CharacterId, &Intention> = BTreeMap::new();
     for intention in run.town.said() {
@@ -238,7 +228,6 @@ fn play(seed: u64, totals: &mut Totals) {
         }
     }
 
-    // A restarted police has the cases of one that never stopped.
     run.town.restart();
     for _ in 0..100 {
         run.step(totals);
@@ -250,7 +239,6 @@ fn play(seed: u64, totals: &mut Totals) {
         "seed {seed}"
     );
 
-    // Every case closes in the end, and then nothing more is sent.
     for _ in 0..1300 {
         run.step(totals);
     }

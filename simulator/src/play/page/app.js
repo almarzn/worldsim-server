@@ -664,7 +664,6 @@ function sprite(direction, { radius, color, mark }) {
     target.arc(0, 0, radius * 1.7, -1.1, 1.1);
     target.stroke();
   } else if (mark === "calling") {
-    // Waves all around.
     target.strokeStyle = color;
     target.lineWidth = 1.5;
     for (const far of [1.7, 2.4]) {

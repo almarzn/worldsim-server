@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use worldsim_core::{EntityState, LookId, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
+use worldsim_core::{Description, EntityState, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
 use worldsim_navigation::Collisions;
 
 use crate::Body;
@@ -15,11 +15,14 @@ const EYES: f32 = 8.0 / 9.0;
 const WIDEST: f32 = -0.173_648_18;
 /// The most rays of one look, so that a crowd in which all are worth a look costs no more.
 const RAYS: usize = 4;
+/// The rays that those who are sought cannot take from the others: someone with a weapon still shows in a crowd that
+/// fits the description.
+const RAYS_FOR_OTHERS: usize = 2;
 /// The side of a cell, in meters.
 const CELL: f32 = 16.0;
 /// Entities noticed from farther than this are few, and every look goes through them all.
 const FAR: f32 = 64.0;
-/// From how far one who seeks a look notices who has it, whatever their signs.
+/// From how far one who seeks someone notices whoever fits, whatever their signs.
 const SOUGHT: f32 = 40.0;
 
 /// Row, then column.
@@ -45,8 +48,9 @@ pub(crate) struct Noteworthy {
     far: Vec<Shown>,
     /// The farthest that any of the near ones is noticed from.
     reach: f32,
-    /// Those with a look that is sought, whatever their signs. In the order of the looks, then of the cells.
-    sought: Vec<((LookId, Cell), Shown)>,
+    /// Those who fit a description that is sought, whatever their signs. In the order of the descriptions, then of the
+    /// cells.
+    sought: Vec<((Description, Cell), Shown)>,
 }
 
 fn along(value: f32) -> i32 {
@@ -82,19 +86,26 @@ fn within<K: Ord + Copy>(
 }
 
 impl Noteworthy {
-    /// `sought` are the looks that someone seeks in this tick, in order. Without any, no look is asked for.
-    pub(crate) fn new(universe: &dyn Universe, states: &[EntityState], sought: &[LookId]) -> Self {
-        let mut with_look = Vec::new();
+    /// `sought` is whom someone seeks in this tick, in order. Without any, no look is asked for.
+    pub(crate) fn new(
+        universe: &dyn Universe,
+        states: &[EntityState],
+        sought: &[Description],
+    ) -> Self {
+        let mut fitting = Vec::new();
         let mut near = Vec::new();
         let mut far = Vec::new();
         let mut reach: f32 = 0.0;
         for &state in states {
             let signs = universe.signs(&state);
             if !sought.is_empty() {
-                let look = universe.look(&state);
-                if sought.binary_search(&look).is_ok() {
+                let fits = Description {
+                    kind: state.kind,
+                    look: universe.look(&state),
+                };
+                if sought.binary_search(&fits).is_ok() {
                     let shown = Shown { state, signs };
-                    with_look.push(((look, cell_of(state.position)), shown));
+                    fitting.push(((fits, cell_of(state.position)), shown));
                 }
             }
             if !(signs.seen > 0.0 || signs.heard > 0.0) {
@@ -110,12 +121,12 @@ impl Noteworthy {
             }
         }
         near.sort_by_key(|(cell, shown)| (*cell, shown.state.id));
-        with_look.sort_by_key(|(key, shown)| (*key, shown.state.id));
+        fitting.sort_by_key(|(key, shown)| (*key, shown.state.id));
         Self {
             near,
             far,
             reach,
-            sought: with_look,
+            sought: fitting,
         }
     }
 
@@ -124,9 +135,9 @@ impl Noteworthy {
         within(&self.near, |cell| cell, at, self.reach).chain(&self.far)
     }
 
-    /// Whether `state` is among those who have this look.
-    fn is_listed(&self, look: LookId, state: &EntityState) -> bool {
-        let wanted = ((look, cell_of(state.position)), state.id);
+    /// Whether `state` is among those who fit.
+    fn is_listed(&self, whom: Description, state: &EntityState) -> bool {
+        let wanted = ((whom, cell_of(state.position)), state.id);
         self.sought
             .binary_search_by_key(&wanted, |(key, shown)| (*key, shown.state.id))
             .is_ok()
@@ -134,15 +145,15 @@ impl Noteworthy {
 
     /// One look around by the entity `own`. Calls `notice` once for each entity that it notices.
     ///
-    /// The rays go first to those of the look that it `seeks`, then to those that would not be noticed without one,
-    /// nearest first.
+    /// The rays go first to those that would not be noticed without one, nearest first. Whoever fits what it `seeks`
+    /// comes before them, for all rays but [`RAYS_FOR_OTHERS`].
     pub(crate) fn look(
         &self,
         collisions: &dyn Collisions,
         body: Body,
         own: &EntityState,
         wary: bool,
-        seeks: Option<LookId>,
+        seeks: Option<Description>,
         notice: impl FnMut(&EntityState, Sense),
     ) {
         // Two versions of one look: most seek nothing, and pay nothing for those who do. With one version, a tick of
@@ -160,7 +171,7 @@ impl Noteworthy {
         body: Body,
         own: &EntityState,
         wary: bool,
-        seeks: Option<LookId>,
+        seeks: Option<Description>,
         mut notice: impl FnMut(&EntityState, Sense),
     ) {
         let (sin, cos) = own.heading.sin_cos();
@@ -177,8 +188,8 @@ impl Noteworthy {
             );
             let distance = (east * east + north * north + up * up).sqrt();
             let sought =
-                SEEKING && (listed || seeks.is_some_and(|look| self.is_listed(look, other)));
-            // Those of the sought look that are close are all taken from their own list, and only from there.
+                SEEKING && (listed || seeks.is_some_and(|whom| self.is_listed(whom, other)));
+            // Those who fit and are close are all taken from their own list, and only from there.
             if listed != (sought && distance <= SOUGHT) {
                 return;
             }
@@ -198,8 +209,8 @@ impl Noteworthy {
                 notice(other, Sense::Hearing);
             }
         };
-        if let Some(look) = seeks {
-            for shown in within(&self.sought, |cell| (look, cell), own.position, SOUGHT) {
+        if let Some(whom) = seeks {
+            for shown in within(&self.sought, |cell| (whom, cell), own.position, SOUGHT) {
                 consider(shown, true);
             }
         }
@@ -208,18 +219,25 @@ impl Noteworthy {
         }
         // Only the ones that get a ray need to come first.
         let first = |a: &Glimpse, b: &Glimpse| {
-            let by_look = if SEEKING {
+            let by_fit = if SEEKING {
                 b.sought.cmp(&a.sought)
             } else {
                 Ordering::Equal
             };
-            by_look
+            by_fit
                 .then(a.heard.cmp(&b.heard))
                 .then(a.distance.total_cmp(&b.distance))
                 .then(a.state.id.cmp(&b.state.id))
         };
         if glimpses.len() > RAYS {
-            glimpses.select_nth_unstable_by(RAYS - 1, first);
+            if SEEKING {
+                glimpses.sort_unstable_by(first);
+                let sought = glimpses.partition_point(|glimpse| glimpse.sought);
+                let taken = sought.min(RAYS - RAYS_FOR_OTHERS);
+                glimpses[taken..].rotate_left(sought - taken);
+            } else {
+                glimpses.select_nth_unstable_by(RAYS - 1, first);
+            }
         }
         let eyes = |feet: Vec3| Vec3::new(feet.x, feet.y, feet.z + body.height() * EYES);
         for (number, glimpse) in glimpses.into_iter().enumerate() {
