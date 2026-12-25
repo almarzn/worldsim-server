@@ -1,15 +1,17 @@
 //! The townspeople: what they notice, what they remember and what they want their body to do.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick, Universe, Vec3,
+    Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Sense, Sight, Signs,
+    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::{
-    ARMED, CONFRONTING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone, Threat, USUAL,
-    Urban, World, worst,
+    ARMED, CALLING, CONFRONTING, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER, Person, Someone,
+    TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
 };
 
 /// Meters.
@@ -30,6 +32,19 @@ const CONFRONT_NEAR: f32 = 2.0;
 const RUMOR_CERTAINTY: f32 = 0.6;
 /// The health of the frailest, out of 1.
 const FRAILEST: f32 = 0.4;
+
+/// The share of people who are the kind to call.
+const CALLERS: f32 = 0.4;
+/// Ticks without a weapon in sight before one stops to call.
+const QUIET: u64 = 2 * TICKS_PER_SECOND;
+/// Ticks that a call takes.
+const CALL: u64 = 3 * TICKS_PER_SECOND;
+/// What one has to say and nobody has asked for. The oldest is dropped beyond.
+const WORDS: usize = 8;
+
+// Each draw that came after the first characters has dice of its own, so that the older draws give what they gave.
+const OUTFIT_DICE: u64 = 0x6f75_7466_6974_0001;
+const CALLER_DICE: u64 = 0x6361_6c6c_6572_0002;
 
 impl Universe for Urban {
     fn player(&self) -> KindId {
@@ -59,7 +74,23 @@ impl Universe for Urban {
             health,
             stroll,
             run: Run::default(),
+            witness: Witness {
+                caller: Dice(seed ^ CALLER_DICE).roll() < CALLERS,
+                seen: BTreeMap::new(),
+                last_weapon: None,
+                calling_since: None,
+            },
+            confronting: false,
+            words: Words::default(),
         })
+    }
+
+    fn look(&self, state: &EntityState) -> LookId {
+        look_of(state)
+    }
+
+    fn topics(&self) -> &[&'static str] {
+        &TOPICS
     }
 
     fn signs(&self, state: &EntityState) -> Signs {
@@ -70,6 +101,46 @@ impl Universe for Urban {
             signs.heard = SCREAM_HEARD_FROM;
         }
         signs
+    }
+}
+
+/// The outfit of a player or a pedestrian, the same for ever. Nothing else has a look.
+fn look_of(state: &EntityState) -> LookId {
+    if state.kind != PLAYER && state.kind != PEDESTRIAN {
+        return LookId::default();
+    }
+    let EntityId(id) = state.id;
+    #[expect(clippy::cast_possible_truncation, reason = "the outfits are a few")]
+    let outfits = OUTFITS.len() as u16 - 1;
+    LookId(1 + Dice(id ^ OUTFIT_DICE).next() % outfits)
+}
+
+/// How `other` is at this tick, without saying who it is.
+fn sight_of(other: &EntityState, now: Tick) -> Sight {
+    Sight {
+        kind: other.kind,
+        stance: other.stance,
+        look: look_of(other),
+        place: other.position,
+        heading: other.heading,
+        at: now,
+    }
+}
+
+/// What a character has to say, in order.
+#[derive(Default)]
+struct Words(VecDeque<Word>);
+
+impl Words {
+    fn say(&mut self, word: Word) {
+        if self.0.len() == WORDS {
+            self.0.pop_front();
+        }
+        self.0.push_back(word);
+    }
+
+    fn next(&mut self) -> Option<Word> {
+        self.0.pop_front()
     }
 }
 
@@ -100,6 +171,45 @@ struct Townsperson {
     /// Its own pace.
     stroll: f32,
     run: Run,
+    witness: Witness,
+    /// Its last order stood up to a weapon.
+    confronting: bool,
+    words: Words,
+}
+
+/// What it takes to report the weapons that one has seen.
+struct Witness {
+    /// The kind to call.
+    caller: bool,
+    /// Each one that it remembers with a weapon. Freed with the memory, so it holds no more.
+    seen: BTreeMap<Someone, Seen>,
+    /// When it last saw any weapon.
+    last_weapon: Option<Tick>,
+    calling_since: Option<Tick>,
+}
+
+struct Seen {
+    sight: Sight,
+    reported: bool,
+}
+
+impl Witness {
+    /// Drops what the memory has let go of.
+    fn forget(&mut self, memory: &Memory<Someone, Threat>, now: Tick) {
+        self.seen
+            .retain(|&subject, _| memory.recall(subject, now).is_some());
+    }
+
+    /// How many it is ready to report.
+    fn to_report(&self, now: Tick) -> usize {
+        let quiet = self
+            .last_weapon
+            .is_some_and(|at| now.0.saturating_sub(at.0) >= QUIET);
+        if !(self.caller && quiet) {
+            return 0;
+        }
+        self.seen.values().filter(|seen| !seen.reported).count()
+    }
 }
 
 impl Character for Townsperson {
@@ -108,7 +218,10 @@ impl Character for Townsperson {
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
-        let (memory, certainty) = if other.stance == ARMED && sense == Sense::Sight {
+        let weapon = other.stance == ARMED && sense == Sense::Sight;
+        let (memory, certainty) = if weapon {
+            // Forgotten and seen again is new: it can be reported again.
+            self.witness.forget(&self.person.memory, now);
             (&mut self.person.memory, Score::ONE)
         } else if other.stance == FLEEING {
             (&mut self.person.rumors, Score::new(RUMOR_CERTAINTY))
@@ -128,11 +241,25 @@ impl Character for Townsperson {
             at: now,
             certainty,
         });
+        if weapon {
+            self.witness.last_weapon = Some(now);
+            let sight = sight_of(other, now);
+            self.witness
+                .seen
+                .entry(Someone(other.id))
+                .and_modify(|seen| seen.sight = sight)
+                .or_insert(Seen {
+                    sight,
+                    reported: false,
+                });
+            self.witness.forget(&self.person.memory, now);
+        }
     }
 
     fn think(&mut self, now: Tick, own: &EntityState) -> Order {
         self.person.memory.forget_faded(now);
         self.person.rumors.forget_faded(now);
+        self.witness.forget(&self.person.memory, now);
         self.person.health = self.health * f32::from(own.health.percent()) / 100.0;
         let places = |memory: &Memory<Someone, Threat>| {
             memory
@@ -147,15 +274,27 @@ impl Character for Townsperson {
             rumors: places(&self.person.rumors),
             stroll: self.stroll,
             order: STAY,
+            now,
+            witness: &mut self.witness,
+            words: &mut self.words,
         };
-        let facts = self.world.facts(&self.person, now);
+        #[expect(clippy::cast_precision_loss, reason = "a memory holds a few")]
+        let to_report = doing.witness.to_report(now) as f32;
+        let mut facts = self.world.facts(&self.person, now);
+        facts.to_report = to_report;
+        facts.confronting = f32::from(u8::from(self.confronting));
         let input = Input {
             now,
             facts: &facts,
             events: &[],
         };
         self.world.tree.step(&mut self.run, &input, &mut doing);
+        self.confronting = doing.order.stance == CONFRONTING;
         doing.order
+    }
+
+    fn tell(&mut self) -> Option<Word> {
+        self.words.next()
     }
 }
 
@@ -175,17 +314,61 @@ struct Doing<'a> {
     rumors: Places,
     stroll: f32,
     order: Order,
+    now: Tick,
+    witness: &'a mut Witness,
+    words: &'a mut Words,
+}
+
+impl Doing<'_> {
+    /// Says what it saw once the call is over.
+    fn call(&mut self) -> Status {
+        self.order = Order {
+            stance: CALLING,
+            wary: true,
+            ..STAY
+        };
+        let since = *self.witness.calling_since.get_or_insert(self.now);
+        if self.now.0.saturating_sub(since.0) < CALL {
+            return Status::Running;
+        }
+        for seen in self.witness.seen.values_mut() {
+            if !seen.reported {
+                seen.reported = true;
+                self.words.say(Word::News {
+                    topic: WEAPON_REPORTED,
+                    sight: Some(seen.sight),
+                });
+            }
+        }
+        Status::Done
+    }
 }
 
 impl Tasks for Doing<'_> {
-    // The order is made again at every tick, so a task leaves nothing behind.
-    fn forget_all(&mut self) {}
-    fn enter(&mut self, _: TaskId) {}
+    // The order is made again at every tick. Only a call takes time to make.
+    fn forget_all(&mut self) {
+        self.witness.calling_since = None;
+    }
+
+    fn enter(&mut self, task: TaskId) {
+        if task == self.world.tasks.call {
+            self.witness.calling_since = Some(self.now);
+        }
+    }
+
     fn resume(&mut self, _: TaskId) {}
-    fn exit(&mut self, _: TaskId) {}
+
+    fn exit(&mut self, task: TaskId) {
+        if task == self.world.tasks.call {
+            self.witness.calling_since = None;
+        }
+    }
 
     fn tick(&mut self, task: TaskId) -> Status {
         let tasks = &self.world.tasks;
+        if task == tasks.call {
+            return self.call();
+        }
         let away = |from, speed, stance| {
             Some(Order {
                 go: Go::AwayFrom(from),

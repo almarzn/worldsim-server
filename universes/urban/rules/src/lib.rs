@@ -10,15 +10,43 @@ use worldsim_core::ai::{
     Condition, Consideration, Curve, FactId, Facts, Memory, Pick, Retention, Score, StateDef,
     TaskId, Tree, TreeBuilder, TreeError, Utility, Vocabulary,
 };
-use worldsim_core::{EntityId, KindId, StanceId, TICKS_PER_SECOND, Tick, Vec3};
+use worldsim_core::{EntityId, KindId, StanceId, TICKS_PER_SECOND, Tick, TopicId, Vec3};
 
 /// The name of each [`KindId`](worldsim_core::KindId), in order.
 pub const KINDS: [&str; 3] = ["unknown", "player", "pedestrian"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
-/// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound.
-pub const STANCES: [&str; 5] = ["usual", "armed", "fleeing", "hurrying", "confronting"];
+/// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound. `calling` tells
+/// of a weapon.
+pub const STANCES: [&str; 6] = [
+    "usual",
+    "armed",
+    "fleeing",
+    "hurrying",
+    "confronting",
+    "calling",
+];
+
+/// The name of each [`LookId`](worldsim_core::LookId), in order: what a player or a pedestrian wears.
+pub const OUTFITS: [&str; 13] = [
+    "unknown",
+    "red_jacket",
+    "blue_jacket",
+    "green_jacket",
+    "black_hoodie",
+    "grey_hoodie",
+    "white_shirt",
+    "yellow_raincoat",
+    "brown_coat",
+    "orange_vest",
+    "purple_sweater",
+    "denim_jacket",
+    "striped_shirt",
+];
+
+/// The name of each [`TopicId`](worldsim_core::TopicId), in order.
+pub const TOPICS: [&str; 1] = ["weapon_reported"];
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const PEDESTRIAN: KindId = KindId(number(&KINDS, "pedestrian"));
@@ -28,6 +56,9 @@ const ARMED: StanceId = StanceId(number(&STANCES, "armed"));
 const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
 const HURRYING: StanceId = StanceId(number(&STANCES, "hurrying"));
 const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
+const CALLING: StanceId = StanceId(number(&STANCES, "calling"));
+
+const WEAPON_REPORTED: TopicId = TopicId(number(&TOPICS, "weapon_reported"));
 
 /// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
 const fn number(names: &[&str], wanted: &str) -> u16 {
@@ -133,6 +164,8 @@ struct Ids {
     alarm: FactId,
     courage: FactId,
     health: FactId,
+    to_report: FactId,
+    confronting: FactId,
 }
 
 struct Tasked {
@@ -141,6 +174,7 @@ struct Tasked {
     flee: TaskId,
     hurry: TaskId,
     fight: TaskId,
+    call: TaskId,
 }
 
 pub struct Urban {
@@ -162,6 +196,10 @@ struct Knows<'a> {
     threat: f32,
     threat_distance: f32,
     alarm: f32,
+    /// How many subjects it has seen with a weapon and is ready to report.
+    to_report: f32,
+    /// 1 while it stands up to a weapon.
+    confronting: f32,
 }
 
 impl Facts for Knows<'_> {
@@ -172,6 +210,8 @@ impl Facts for Knows<'_> {
             threat,
             threat_distance,
             alarm,
+            to_report,
+            confronting,
         } = self;
         if fact == ids.threat {
             threat
@@ -183,6 +223,10 @@ impl Facts for Knows<'_> {
             person.courage
         } else if fact == ids.health {
             person.health
+        } else if fact == ids.to_report {
+            to_report
+        } else if fact == ids.confronting {
+            confronting
         } else {
             0.0
         }
@@ -199,6 +243,8 @@ impl Urban {
             alarm: fact("alarm")?,
             courage: fact("courage")?,
             health: fact("health")?,
+            to_report: fact("to_report")?,
+            confronting: fact("confronting")?,
         };
         let mut task = |name| names.tasks.declare(name);
         let tasks = Tasked {
@@ -207,6 +253,7 @@ impl Urban {
             flee: task("flee")?,
             hurry: task("hurry")?,
             fight: task("fight")?,
+            call: task("call")?,
         };
         let tree = TreeBuilder::new(&names, tree()).build()?;
         let memories = HALF_LIVES
@@ -255,6 +302,9 @@ impl World {
             threat,
             threat_distance,
             alarm,
+            // Only the character knows these.
+            to_report: 0.0,
+            confronting: 0.0,
         }
     }
 }
@@ -314,5 +364,12 @@ fn tree() -> StateDef {
     )
     .when(Condition::AtLeast("threat", BELIEVED));
 
-    StateDef::group("root", best(0.0), [calm, alarmed, threatened])
+    // Whoever has something to report stops, even on the run. Not while it stands up to the threat.
+    let ripe = || Condition::AtLeast("to_report", 1.0);
+    let report = leaf("call")
+        .when(ripe())
+        .when(Condition::AtMost("confronting", 0.0));
+
+    StateDef::group("root", best(0.0), [calm, alarmed, threatened, report])
+        .on_when([ripe()], "call")
 }
