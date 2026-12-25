@@ -169,7 +169,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **The universe says what, the zone server says how.** A character orders “away from there, at 4 m/s”. The zone server finds the way, walks the body around the walls and decides what the character can notice. So a universe knows no wall and no path, and the zone server does not know why anyone runs.
 
-**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
+**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean, with one exception: at 0 health, the zone server lays the entity down, whatever the universe. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
 
 **Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
 
@@ -309,7 +309,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 **In one zone, today**, a shot is applied at once, so there is no such message yet:
 
 - **The client says where it aimed and which tick was on screen.** The zone does the rest: the ray starts at the eyes of the shooter as the zone has them, and stops at the range, at a wall or at the first body.
-- **Targets are looked up where the shooter saw them**, up to 250 ms before the last tick. Otherwise everyone would have to aim ahead of whoever runs. Going farther back would hit people well after they took cover, so with a slower connection you aim ahead for the rest.
+- **Targets are looked up where the shooter saw them**, up to 250 ms before the last tick. Otherwise everyone would have to aim ahead of whoever runs. Going farther back would hit people well after they took cover, so with a slower connection you aim ahead for the rest. Ghosts will need the same record of the last ticks.
 - **The universe says who can fire and what it does**, from the stance: an armed player fires every 250 ms and takes 34 points out of 100. While it fires, its stance says so to everyone. The core knows no weapon.
 - **A shot is answered in any case, and fired only if it can be.** One that comes too early waits for the weapon, up to 4 of them. A fifth one, one that is over 1 s old, or one from a player who is not armed or is down, does nothing.
 - **All the shots of a tick count together.** Two players can kill each other in the same tick, and the order of the packets does not decide who wins.
@@ -559,7 +559,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. A gateway that cannot reach the store for 3 s closes its connections, so that its players go elsewhere. These delays are starting values.
 
-**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
+**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer. When another device takes the entity, the client drops the shots that wait: the player who takes control back does not fire what was meant for before.
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
 
