@@ -130,3 +130,37 @@ fn nobody_shakes_on_the_spot_between_two_weapons() {
     }
     assert!(trapped > 3, "{trapped}");
 }
+
+/// In a panic the screams come from every side, and new ones all the time.
+#[test]
+fn nobody_shakes_on_the_spot_among_screams() {
+    let blocks: Vec<Block> = (-3_i8..=3)
+        .flat_map(|x| (-3_i8..=3).map(move |y| (f32::from(x) * 30.0, f32::from(y) * 30.0)))
+        .map(|(x, y)| Block::new((x + 15.0, y + 15.0), (10.0, 10.0), 0.0))
+        .collect();
+    let mut simulation = town(180.0, &blocks, 3000);
+    let weapons = [(0.0, 0.0), (60.0, 0.0), (0.0, 60.0), (-60.0, -60.0)];
+    for (entity, (x, y)) in (1..).zip(weapons) {
+        simulation.enter(&armed(entity, 0, 0.0, 0.0), Vec3::new(x, y, 0.0));
+    }
+    let mut before = step(&mut simulation, &[]);
+    let mut turns = vec![0; before.len()];
+    let mut hurried = 0;
+    for sequence in 1..300 {
+        let inputs = [1, 2, 3, 4].map(|entity| armed(entity, sequence, 0.0, 0.0));
+        let now = step(&mut simulation, &inputs);
+        for (number, (was, is)) in before.iter().zip(&now).enumerate() {
+            if [was, is]
+                .iter()
+                .all(|state| state.stance == stance("hurrying"))
+            {
+                hurried += 1;
+                turns[number] += usize::from((was.heading - is.heading).cos() < -0.4);
+            }
+        }
+        before = now;
+    }
+    assert!(hurried > 10_000, "{hurried}");
+    let shaking = turns.iter().filter(|&&turns| turns >= 2).count();
+    assert!(shaking < 10, "{shaking} people turned back more than once");
+}

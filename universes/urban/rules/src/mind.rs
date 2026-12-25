@@ -75,6 +75,7 @@ impl Universe for Urban {
             },
             health,
             stroll,
+            screams: Places::default(),
             run: Run::default(),
         })
     }
@@ -123,6 +124,9 @@ struct Townsperson {
     health: f32,
     /// Its own pace.
     stroll: f32,
+    /// Where the screams came from when it began to hurry. It keeps to them, because each new one
+    /// would turn it around, and in a panic they come from everywhere.
+    screams: Places,
     run: Run,
 }
 
@@ -172,6 +176,7 @@ impl Character for Townsperson {
             threat: worst(&self.person.memory, now).map(|(_, threat)| threat.place),
             threats: places(&self.person.memory),
             rumors: places(&self.person.rumors),
+            screams: &mut self.screams,
             stroll: self.stroll,
             order: STAY,
         };
@@ -193,22 +198,29 @@ const STAY: Order = Order {
     wary: false,
 };
 
-/// The order that the active task gives at this tick.
+/// The order that the active task gives this time.
 struct Doing<'a> {
     world: &'a World,
     /// The worst one.
     threat: Option<Vec3>,
     threats: Places,
     rumors: Places,
+    screams: &'a mut Places,
     stroll: f32,
     order: Order,
 }
 
 impl Tasks for Doing<'_> {
-    // The order is made again at every tick, so a task leaves nothing behind.
+    // The order is made again each time, so a task leaves nothing else behind.
     fn forget_all(&mut self) {}
-    fn enter(&mut self, _: TaskId) {}
-    fn resume(&mut self, _: TaskId) {}
+    fn enter(&mut self, task: TaskId) {
+        if task == self.world.tasks.hurry {
+            *self.screams = self.rumors;
+        }
+    }
+    fn resume(&mut self, task: TaskId) {
+        self.enter(task);
+    }
     fn exit(&mut self, _: TaskId) {}
 
     fn tick(&mut self, task: TaskId) -> Status {
@@ -233,7 +245,7 @@ impl Tasks for Doing<'_> {
         } else if task == tasks.flee {
             away(self.threats, FLEE_SPEED, FLEEING)
         } else if task == tasks.hurry {
-            away(self.rumors, HURRY_SPEED, HURRYING)
+            away(*self.screams, HURRY_SPEED, HURRYING)
         } else if task == tasks.fight {
             self.threat.map(|goal| Order {
                 go: Go::To {
