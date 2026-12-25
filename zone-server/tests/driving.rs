@@ -13,7 +13,7 @@ mod grid;
 use common::{Block, geometry, walker, world};
 use grid::{Roads, TOP_SPEED, WIDTH, flat, length_of};
 use worldsim_core::{
-    EntityId, EntityState, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId, Tick,
+    Board, EntityId, EntityState, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId, Tick,
     Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::{Lanes, Way};
@@ -51,8 +51,12 @@ fn road() -> Lanes {
 }
 
 fn flat_world() -> World {
+    world_of(&walls())
+}
+
+fn world_of(blocks: &[Block]) -> World {
     let ground = [[-420.0, -30.0, 420.0, 30.0]];
-    let mut world = world(&geometry(&ground, &walls()), walker());
+    let mut world = world(&geometry(&ground, blocks), walker());
     world.lanes = road();
     world
 }
@@ -68,7 +72,11 @@ impl Game {
     }
 
     fn of(universe: Box<dyn Universe>, rides: usize) -> Self {
-        let simulation = Simulation::new(flat_world(), walker(), Tick(0))
+        Self::within(flat_world(), universe, rides)
+    }
+
+    fn within(world: World, universe: Box<dyn Universe>, rides: usize) -> Self {
+        let simulation = Simulation::new(world, walker(), Tick(0))
             .inhabited(universe, 0)
             .with_rides(rides);
         assert_eq!(simulation.parked(), rides);
@@ -87,7 +95,7 @@ impl Game {
             seen: self.simulation.tick(),
             wish: Wish::STAY,
             shots: Shots::NONE,
-            board,
+            board: Some(board.map_or(Board::OnFoot, Board::In)),
             motion,
         }
     }
@@ -106,6 +114,14 @@ impl Game {
 
     fn player(&self, entity: u64) -> EntityState {
         self.state(EntityId(entity))
+    }
+
+    /// Whether the zone refuses a motion to `position`, sent after a while without any.
+    fn refuses_leap(&mut self, position: Vec3, heading: f32) -> bool {
+        self.wait(Some(RIDE), 9);
+        let placed = self.placed(DRIVER);
+        self.say(RIDE, position, Vec3::default(), heading);
+        self.placed(DRIVER) != placed
     }
 
     fn placed(&self, entity: u64) -> Option<Tick> {
@@ -773,4 +789,78 @@ fn a_simulation_judged_by_speeds_lets_a_ride_fly() {
     let at = game.state(RIDE).position;
     game.say(RIDE, Vec3::new(at.x, at.y, 8.0), Vec3::default(), 0.0);
     assert_eq!(game.state(RIDE).position.z, 8.0);
+}
+
+#[test]
+fn a_ride_goes_through_no_gap_that_is_too_narrow_for_it() {
+    // Two buildings 10 m deep, 30 cm apart.
+    let blocks = [
+        Block::new((55.0, -10.0), (5.0, 19.85), 0.0),
+        Block::new((55.0, 20.0), (5.0, 9.85), 0.0),
+    ];
+    let mut game = Game::within(world_of(&blocks), Box::new(Roads), 1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(47.0, 10.0, 0.0), 0.0);
+    assert!(game.refuses_leap(Vec3::new(63.0, 10.0, 0.0), 0.0));
+}
+
+#[test]
+fn a_ride_climbs_no_sheer_wall() {
+    let house = [Block::new((60.0, 10.0), (10.0, 10.0), 0.0)];
+    let mut game = Game::within(world_of(&house), Box::new(Roads), 1);
+    let north = std::f32::consts::FRAC_PI_2;
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(45.0, 10.0, 0.0), 0.0);
+    game.take_to(RIDE, Vec3::new(49.08, 10.0, 0.0), north);
+    assert!(game.refuses_leap(Vec3::new(50.05, 10.0, 9.0), north));
+    assert!(game.refuses_leap(Vec3::new(54.0, 10.0, 9.0), north));
+}
+
+#[test]
+fn nobody_gets_in_through_a_wall() {
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    let beside = Vec3::new(-150.0, WALL_Y - WIDTH / 2.0 - 0.05, 0.0);
+    game.take_to(RIDE, beside, 0.0);
+    game.idle(None);
+    let input = game.input(OTHER, None, None);
+    let behind = Vec3::new(-150.0, WALL_Y + 2.45, 0.0);
+    game.simulation.enter(&input, behind);
+    let input = game.input(OTHER, Some(RIDE), None);
+    game.step(&[input]);
+    assert_eq!(game.player(OTHER).aboard, None);
+}
+
+#[test]
+fn a_driver_whose_packets_stop_for_a_while_goes_on_as_fast_as_before() {
+    for silent in [8_u8, 11, 16] {
+        let mut game = Game::new(1);
+        game.board(DRIVER, RIDE);
+        game.speed_up(RIDE, 10.0, 5.0);
+        let (ride, placed) = (game.state(RIDE), game.placed(DRIVER));
+        for _ in 1..silent {
+            game.step(&[]);
+        }
+        let to = ahead(&ride, 10.0 * TICK * f32::from(silent));
+        game.say(RIDE, to, Vec3::new(10.0, 0.0, 0.0), 0.0);
+        assert_eq!(game.placed(DRIVER), placed, "after {silent} ticks");
+    }
+}
+
+#[test]
+fn two_abandoned_rides_that_stand_in_each_others_places_go_back() {
+    let mut game = Game::new(2);
+    let two = EntityId(FIRST_PARKED + 1);
+    let homes = (game.state(RIDE).position, game.state(two).position);
+    let aside = Vec3::new(homes.0.x + 60.0, homes.0.y, 0.0);
+    for (ride, goal) in [(RIDE, aside), (two, homes.0), (RIDE, homes.1)] {
+        game.board(DRIVER, ride);
+        game.take_to(ride, goal, game.state(ride).heading);
+        game.idle(None);
+    }
+    game.wait(None, 119 * SECOND);
+    assert_ne!(game.state(RIDE).position, homes.0);
+    game.wait(None, 2 * SECOND);
+    let now = (game.state(RIDE).position, game.state(two).position);
+    assert_eq!(now, homes);
 }

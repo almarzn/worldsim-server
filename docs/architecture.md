@@ -615,9 +615,9 @@ After a crash, the new server must start at a later tick than the last one of th
 
 A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driving is optimistic: the client of the driver moves the ride at once, and the zone checks each motion afterwards. It takes the motion, or keeps the ride where it was and says so. This is for rides that a player drives, and nothing else: the zone still decides who is aboard, who is hit, and everything about a walker.
 
-**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls and ground. `Speeds` leaves out the walls and the ground, for what flies.
+**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls and ground, at the end of a motion and on the straight way to it. `Speeds` leaves out the walls and the ground, for what flies.
 
-**Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. These are starting values.
+**Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. A ride whose driver says nothing for 500 ms stands, and may then go on as fast as before. These are starting values.
 
 **`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
 
@@ -627,6 +627,8 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 | `placed` is a tick, not a count | After a crash, the new server gives an old number again, and takes a motion from before |
 | The client starts again only from a state of the ride as new as `placed` | It starts from the place that the zone has just refused |
 | The client only takes a later state | It ends up elsewhere than the zone |
+
+**Which ride a player wants to be in is a wish**, like a walk. A device that has not said it changes nothing, so a player who changes device stays at the wheel. A client that sees the zone put its player out stops asking.
 
 The model is `proofs/driving`. Rides do not collide yet, and do not change zone.
 

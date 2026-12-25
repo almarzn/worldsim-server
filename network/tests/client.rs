@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, StanceId, Tick, Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, StanceId, Tick, Vec3,
+    Wish,
 };
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromClient, MemoryNetwork, MemorySocket, Refusal,
@@ -60,7 +61,7 @@ struct Gateway {
     hellos: usize,
     inputs: Vec<(Sequence, Tick, Wish)>,
     /// What the last input says of rides.
-    board: Option<EntityId>,
+    board: Option<Board>,
     motion: Option<Motion>,
     /// What the zone would have fired, and the last number that it says so of.
     fired: Vec<Shot>,
@@ -853,22 +854,36 @@ fn a_client_that_hears_placed_before_the_state_of_the_ride_does_not_drive_from_a
 }
 
 #[test]
-fn a_client_that_said_nothing_of_rides_stays_in_the_one_it_is_found_in() {
+fn a_client_only_says_where_it_wants_to_be_once_the_player_did() {
     let mut run = Run::quiet();
-    assert_eq!(run.gateways[0].board, None);
     run.state(100, None, vec![own_aboard(100)]);
-    assert_eq!(run.gateways[0].board, Some(RIDE));
+    assert_eq!(run.gateways[0].board, None);
     run.client.board(None);
     run.state(101, None, vec![own_aboard(101)]);
-    assert_eq!(run.gateways[0].board, None);
+    assert_eq!(run.gateways[0].board, Some(Board::OnFoot));
+    run.client.board(Some(RIDE));
+    run.state(102, None, vec![own_aboard(102)]);
+    assert_eq!(run.gateways[0].board, Some(Board::In(RIDE)));
 
-    // Another device has played in between.
+    // Another device has played in between, and may have got into another ride.
     let session = run.gateways[0].control.unwrap_or(Session(0));
     run.gateways[0].send(address(CLIENT), &ToClient::Replaced { session });
     run.run_for(Duration::from_millis(100));
     assert_eq!(run.client.view().connection(), Connection::Replaced);
     run.client.take_back();
     run.run_for(Duration::from_millis(300));
-    run.state(140, None, vec![own_aboard(140)]);
-    assert_eq!(run.gateways[0].board, Some(RIDE));
+    assert_eq!(run.gateways[0].board, None);
+}
+
+#[test]
+fn a_player_who_was_put_out_does_not_ask_to_get_back_in() {
+    let mut run = Run::quiet();
+    run.client.board(Some(RIDE));
+    // Not in it yet: it goes on asking.
+    run.state(100, None, vec![entity(OWN.0, Tick(100))]);
+    assert_eq!(run.gateways[0].board, Some(Board::In(RIDE)));
+    run.state(101, Some(101), vec![own_aboard(101)]);
+    assert_eq!(run.gateways[0].board, Some(Board::In(RIDE)));
+    run.state(102, None, vec![entity(OWN.0, Tick(102))]);
+    assert_eq!(run.gateways[0].board, Some(Board::OnFoot));
 }

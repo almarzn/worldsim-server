@@ -14,7 +14,7 @@ use std::{
 };
 
 use play_support::{Server, TOP_SPEED};
-use worldsim_core::{EntityId, EntityState, Health, KindId, Motion, StanceId, Tick, Vec3};
+use worldsim_core::{Board, EntityId, EntityState, Health, KindId, Motion, StanceId, Tick, Vec3};
 use worldsim_navigation::{Geometry, Mesh, Solid};
 use worldsim_network::{Faults, MemoryNetwork, MemorySocket};
 use worldsim_simulator::play::{
@@ -578,12 +578,12 @@ fn the_page_boards_and_gets_out_and_no_other_message_does_either() {
     let board = |world: &World| world.server.rides_of(EntityId(1)).unwrap().0;
     page(&mut player, world.now, r#"{"board":50}"#);
     world.pass(200, &mut [&mut player], None);
-    assert_eq!(board(&world), Some(RIDE));
+    assert_eq!(board(&world), Some(Board::In(RIDE)));
     assert!(serde_json::from_str::<FromPage>(r#"{"other":1}"#).is_err());
     assert!(serde_json::from_str::<FromPage>("{}").is_err());
     page(&mut player, world.now, r#"{"board":null}"#);
     world.pass(200, &mut [&mut player], None);
-    assert_eq!(board(&world), None);
+    assert_eq!(board(&world), Some(Board::OnFoot));
 }
 
 #[test]
@@ -604,10 +604,9 @@ fn a_page_that_is_gone_stops_its_ride_and_stays_in_it() {
     drive(&mut world, &mut player, 200);
     player.relay.stay();
     world.pass(200, &mut [&mut player], None);
-    let got = motion(&world);
-    assert_eq!(got.velocity, Vec3::default());
-    assert_eq!((got.position.x, got.position.y), (11.0, 21.0));
-    assert_eq!(world.server.rides_of(EntityId(1)).unwrap().0, Some(RIDE));
+    // With no motion, the zone stops the ride where it is.
+    let said = world.server.rides_of(EntityId(1)).unwrap();
+    assert_eq!(said, (Some(Board::In(RIDE)), None));
 }
 
 #[test]
@@ -615,6 +614,7 @@ fn a_page_that_stops_driving_stops_its_ride_and_a_wish_that_ends_does_not() {
     let (mut world, mut player) = at_the_wheel();
     player.relay.hear(world.now, walk(1.0, 0.0, 0));
     drive(&mut world, &mut player, 1000);
+    assert_eq!(motion(&world).velocity, Vec3::new(3.0, 4.0, 0.5));
     world.pass(1000, &mut [&mut player], None);
-    assert_eq!(motion(&world).velocity, Vec3::default());
+    assert_eq!(world.server.rides_of(EntityId(1)).unwrap().1, None);
 }

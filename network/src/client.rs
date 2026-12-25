@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    EntityId, EntityState, Motion, Shot, ShotNumber, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish,
+    Board, EntityId, EntityState, Motion, Shot, ShotNumber, Shots, TICKS_PER_SECOND, Tick, Vec3,
+    Wish,
 };
 
 use crate::{Datagrams, FromClient, Refusal, Sequence, Session, ToClient, VERSION, random::Random};
@@ -138,11 +139,8 @@ pub struct Client {
     random: Random,
     link: Link,
     wish: Wish,
-    /// The ride that the player wants to be in.
-    board: Option<EntityId>,
-    /// Whether the player said nothing of rides since this connection, so that the ride that its entity is in, taken
-    /// by another device or before, stays its wish.
-    adopts_ride: bool,
+    /// `None` while this device has no say in it: the entity stays in the ride that it is in, or out of one.
+    board: Option<Board>,
     motion: Option<Motion>,
     /// Those without an answer.
     shots: Shots,
@@ -169,7 +167,6 @@ impl Client {
             random,
             wish: Wish::STAY,
             board: None,
-            adopts_ride: true,
             motion: None,
             shots: Shots::NONE,
             last_shot: ShotNumber::default(),
@@ -198,14 +195,18 @@ impl Client {
     ///
     /// Until the first call, and after [`Self::take_back`], a player that is found aboard stays there.
     pub fn board(&mut self, ride: Option<EntityId>) {
-        self.board = ride;
-        self.adopts_ride = false;
+        self.board = Some(ride.map_or(Board::OnFoot, Board::In));
     }
 
     /// Where the player has driven its ride. Every input repeats it, as long as its `placed` is that of
     /// [`View::driving`].
     pub fn drive(&mut self, motion: Motion) {
         self.motion = Some(motion);
+    }
+
+    /// Says no more where the ride is. The zone stops it there if that lasts.
+    pub fn let_go(&mut self) {
+        self.motion = None;
     }
 
     /// Fires once toward the point `at`, as the player saw the world at the tick `seen`. Every input repeats the shot
@@ -272,7 +273,7 @@ impl Client {
         if matches!(self.link, Link::Replaced) {
             self.link = greeting(&mut self.random, Duration::ZERO);
             self.view.connection = Connection::Connecting;
-            self.adopts_ride = true;
+            self.board = None;
             // The silence counts from the next update.
             self.heard = None;
         }
@@ -346,17 +347,19 @@ impl Client {
                     entities,
                 },
             ) => {
-                let own = entities.iter().find(|state| state.id == self.view.own);
-                *fresh |= own.is_some();
-                if let Some(own) = own
-                    && self.adopts_ride
-                {
-                    self.board = own.aboard;
-                    self.adopts_ride = own.aboard.is_none();
-                }
+                *fresh |= entities.iter().any(|state| state.id == self.view.own);
                 self.view.shot = self.view.shot.max(shot);
                 self.forget_shots(self.view.shot);
+                let aboard = |view: &View| view.own().and_then(|own| own.state.aboard);
+                let before = aboard(&self.view);
                 self.show(tick, applied, placed, entities);
+                // The zone has put the player out. It does not get back in by walking past.
+                if before.is_some()
+                    && self.board == before.map(Board::In)
+                    && aboard(&self.view).is_none()
+                {
+                    self.board = Some(Board::OnFoot);
+                }
             }
             (Link::Connected { .. }, ToClient::Alive) => {}
             (Link::Connected { session, .. }, ToClient::Gone { session: gone })

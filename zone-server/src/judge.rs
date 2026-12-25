@@ -15,6 +15,10 @@ const ABOVE: f32 = 3.0;
 const BELOW: f32 = 1.0;
 /// The overlap with a wall that still counts as touching, in meters: what is on the wire is rounded.
 const SCRAPE: f32 = 0.05;
+/// How far the ground may go up and down from one place on the way to the next, in meters. They are half the width of
+/// the ride apart.
+const CLIMBS: f32 = 1.0;
+const DROPS: f32 = 3.0;
 
 /// Judges one motion of a ride. The same calls give the same answers (rule 23).
 pub trait Judge: Send {
@@ -74,10 +78,37 @@ impl Judge for Limits {
     ) -> Option<f32> {
         let needed = Speeds.judge(world, ride, from, motion, time)?;
         let collisions = world.collisions.as_ref();
-        motion.position.z = on_ground_within(collisions, motion.position, BELOW, ABOVE)?;
+        let ground = on_ground_within(collisions, motion.position, BELOW, ABOVE)?;
+        let (was, end) = (from.position, motion.position);
+        let (east, north) = (end.x - was.x, end.y - was.y);
+        let steps = (east.hypot(north) / (ride.width / 2.0)).ceil().max(1.0);
+        // Straight from one motion to the next, though the ride may have taken a corner in between. So what goes the way
+        // is half as wide as the ride.
+        let thin = Ride {
+            width: ride.width / 2.0,
+            length: ride.width / 2.0,
+            ..*ride
+        };
+        let mut last = was;
+        let mut step = 1.0;
+        while step <= steps {
+            let share = step / steps;
+            let next = Vec3::new(was.x + east * share, was.y + north * share, last.z);
+            let z = on_ground_within(collisions, next, CLIMBS, DROPS)?;
+            last = Vec3 { z, ..next };
+            if !clear(world, &thin, last, motion.heading) {
+                return None;
+            }
+            step += 1.0;
+        }
+        // Not another level, above or below the one that the ride is on.
+        if (last.z - ground).abs() > SCRAPE {
+            return None;
+        }
+        motion.position.z = ground;
         let height = ride.width / 2.0;
         let raised = |at: Vec3| Vec3::new(at.x, at.y, at.z + height);
-        let through = collisions.first_hit(raised(from.position), raised(motion.position));
+        let through = collisions.first_hit(raised(was), raised(motion.position));
         let free = through.is_none() && clear(world, ride, motion.position, motion.heading);
         free.then_some(needed)
     }

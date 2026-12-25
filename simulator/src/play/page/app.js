@@ -469,7 +469,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
   release();
   // Nothing steers it any more.
-  if (wheel) wheel.speed = 0;
+  if (wheel) Object.assign(wheel, { speed: 0, stands: LETS_GO_MS + 1 });
 });
 
 // ---- The wheel ----
@@ -490,12 +490,17 @@ const STEERS = 2.5; // radians per second
 const GRIP = 8; // meters per second, per second, sideways
 const WHEEL_STEP_MS = 10;
 const DRIVE_EVERY_MS = 50;
+// A page whose car has stood for this long says nothing of it any more, and shows it where the server has it: the same
+// player may drive on another page.
+const LETS_GO_MS = 700;
 const HOP_M = 5; // from the middle of a car
 const HOP_AGAIN_MS = 1000;
 // Those that a player can take. The others belong to the traffic.
 const FIRST_PARKED = 2 ** 52 + 2 ** 51 + 2 ** 50;
 
-let wheel = null; // the car that the player drives, as the page moved it
+// The car that the player drives, as the page moved it. `stands` is for how long it has, in milliseconds. While `glides`,
+// the camera is still on its way to it.
+let wheel = null;
 let leaving = false;
 let hopping = 0; // a timer
 
@@ -576,27 +581,40 @@ function turnWheel(seconds) {
   else wheel.speed = 0;
 }
 
-function driveOn(elapsed) {
-  if (!wheel) return;
+// Whether what the page does now still counts. The server stops a car that it hears nothing of.
+function heard(now) {
+  return state !== null && state.link === "connected" && state.silent + now - state.came <= MOST_AHEAD_MS;
+}
+
+function driveOn(now, elapsed) {
+  if (!wheel || !heard(now)) return;
+  const { east, north } = wish();
+  wheel.stands = wheel.speed === 0 && east === 0 && north === 0 ? wheel.stands + elapsed : 0;
   wheel.owed += elapsed;
   for (; wheel.owed >= WHEEL_STEP_MS; wheel.owed -= WHEEL_STEP_MS) turnWheel(WHEEL_STEP_MS / 1000);
 }
 
 setInterval(() => {
-  if (!wheel || !state || state.placed !== wheel.placed) return;
+  if (!wheel || !state || state.placed !== wheel.placed || wheel.stands > LETS_GO_MS) return;
   const { placed, x, y, heading, speed: goes } = wheel;
   send({ drive: { placed, x, y, east: Math.cos(heading) * goes, north: Math.sin(heading) * goes, heading } });
 }, DRIVE_EVERY_MS);
 
 // Takes what the server says of the car: a new decision, or that the player is out of it.
 function obey(next) {
-  if (!next.own || next.own[8] === 0 || next.own[7] === 0) {
+  if (next.link === "replaced" || !next.own || next.own[8] === 0 || next.own[7] === 0) {
     wheel = null;
     leaving = false;
-  } else if (next.ride && (!wheel || wheel.placed !== next.placed)) {
+  } else if (next.ride && (!wheel || wheel.placed !== next.placed || wheel.stands > LETS_GO_MS)) {
     const [id, x, y, east, north, heading] = next.ride;
     const goes = east * Math.cos(heading) + north * Math.sin(heading);
-    wheel = { id, placed: next.placed, x, y, heading, speed: goes, steer: 0, owed: 0 };
+    const follows = wheel !== null && wheel.placed === next.placed;
+    wheel = {
+      id, placed: next.placed, x, y, heading, steer: 0, owed: 0,
+      speed: follows ? 0 : goes,
+      stands: wheel ? wheel.stands : LETS_GO_MS + 1,
+      glides: wheel ? wheel.glides : true,
+    };
   }
 }
 
@@ -1020,7 +1038,7 @@ function frame(now) {
   frames += 1;
   const time = performance.now();
 
-  driveOn(elapsed);
+  driveOn(time, elapsed);
   const target = guess(time);
   const fade = Math.exp(-elapsed / FADE_MS);
   own.offsetX *= fade;
@@ -1066,8 +1084,10 @@ function frame(now) {
     }
   }
   if (wheel) {
-    marker(own.x, own.y, own.heading, colors.own);
-    hurt(own.x, own.y, small + 9, state.own[7]);
+    if (Math.hypot(own.offsetX, own.offsetY) < 0.05) wheel.glides = false;
+    const { x, y } = wheel.glides ? wheel : own;
+    marker(x, y, own.heading, colors.own);
+    hurt(x, y, small + 9, state.own[7]);
   } else if (own.seen && state && state.own) {
     context.beginPath();
     context.arc(width / 2, height / 2, small + 9, 0, 2 * Math.PI);

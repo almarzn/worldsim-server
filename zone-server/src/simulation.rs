@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId, TICKS_PER_SECOND,
-    Tick, Traffic, Universe, Vec3, Wish,
+    Board, EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
+    TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
@@ -48,8 +48,8 @@ pub struct Input {
     pub seen: Tick,
     pub wish: Wish,
     pub shots: Shots,
-    /// The ride that the player wants to be in.
-    pub board: Option<EntityId>,
+    /// Where the player wants to be. `None` changes nothing.
+    pub board: Option<Board>,
     /// Where the player has driven that ride.
     pub motion: Option<Motion>,
 }
@@ -403,7 +403,7 @@ impl Simulation {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
-                    player.board = input.board;
+                    player.board = input.board.or(player.board);
                     player.motion = input.motion;
                     player.take_shots(&input.shots);
                 }

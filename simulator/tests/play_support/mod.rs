@@ -8,7 +8,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Tick, Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Tick, Vec3, Wish,
 };
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
@@ -25,7 +25,7 @@ struct Player {
     /// The last shot answered, and all of them.
     shot: ShotNumber,
     fired: Vec<Shot>,
-    board: Option<EntityId>,
+    board: Option<Board>,
     motion: Option<Motion>,
 }
 
@@ -70,7 +70,7 @@ impl<D: Datagrams> Server<D> {
     }
 
     /// The ride that the player of `entity` wishes to be in, and its last motion.
-    pub fn rides_of(&self, entity: EntityId) -> Option<(Option<EntityId>, Option<Motion>)> {
+    pub fn rides_of(&self, entity: EntityId) -> Option<(Option<Board>, Option<Motion>)> {
         self.players
             .values()
             .find(|player| player.entity == entity && !player.replaced)

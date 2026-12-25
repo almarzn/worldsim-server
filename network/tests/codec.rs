@@ -4,8 +4,8 @@ use std::f32::consts::TAU;
 
 use prost::Message;
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick, Vec3,
-    Wish,
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
+    Vec3, Wish,
 };
 use worldsim_network::{
     ConnectionId, Controlled, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE,
@@ -498,7 +498,8 @@ fn assert_close_motion(sent: &Motion, got: &Motion) {
 fn what_a_driver_says_comes_back_on_both_hops() {
     let mut random = Random(5);
     for round in 0..2000 {
-        let board = [None, Some(EntityId(1 + random.next() % (u64::MAX - 1)))][random.below(2)];
+        let ride = EntityId(1 + random.next() % (u64::MAX - 1));
+        let board = [None, Some(Board::OnFoot), Some(Board::In(ride))][random.below(3)];
         let motion = (random.below(4) > 0).then(|| random.motion());
         let message = FromClient::Input {
             session: Session(random.next()),

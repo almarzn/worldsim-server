@@ -102,8 +102,8 @@ pub type Driven = (u64, f32, f32, f32, f32, f32);
 pub struct Relay {
     client: Client,
     wished: Option<Duration>,
-    /// The last motion of the page, and when it came.
-    drove: Option<(Duration, Motion)>,
+    /// When the last motion of the page came.
+    drove: Option<Duration>,
     /// It holds until the page says otherwise, even when the walk is over.
     stance: StanceId,
     choice: u32,
@@ -196,7 +196,7 @@ impl Relay {
             drive.heading,
         );
         if let Some(motion) = motion {
-            self.drove = Some((now, motion));
+            self.drove = Some(now);
             self.client.drive(motion);
         }
     }
@@ -212,14 +212,11 @@ impl Relay {
         self.client.wish(Wish::STAY.with_stance(self.stance));
     }
 
-    /// Leaves the ride at the last place that the page drove it to.
+    /// Leaves the ride at the last place that the page drove it to. It says nothing of a speed of 0: a page that was only
+    /// late goes on as fast as before.
     fn stop_driving(&mut self) {
-        if let Some((_, motion)) = self.drove.take() {
-            self.client.drive(Motion {
-                velocity: Vec3::default(),
-                ..motion
-            });
-        }
+        self.drove = None;
+        self.client.let_go();
     }
 
     /// Call often. Returns what the page must be told now.
@@ -227,7 +224,7 @@ impl Relay {
         if self.wished.is_some_and(|wished| now > wished + WISH_LASTS) {
             self.stop_walking();
         }
-        if self.drove.is_some_and(|(at, _)| now > at + WISH_LASTS) {
+        if self.drove.is_some_and(|at| now > at + WISH_LASTS) {
             self.stop_driving();
         }
         let mut tap = Tap {

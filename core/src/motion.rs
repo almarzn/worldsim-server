@@ -1,6 +1,13 @@
-//! Where a driver says that its ride went. The client moves the ride at once, and the zone checks it afterwards.
+//! Which ride a player wants to be in, and where a driver says that its ride went. The client moves the ride at once, and the zone checks it afterwards.
 
-use crate::{Tick, Vec3};
+use crate::{EntityId, Tick, Vec3};
+
+/// Where a player wants to be. It holds until the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Board {
+    OnFoot,
+    In(EntityId),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Motion {

@@ -11,8 +11,8 @@ use std::{error::Error, f32::consts::TAU, fmt};
 
 use prost::Message;
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick, Vec3,
-    Wish,
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
+    Vec3, Wish,
 };
 
 use crate::{
@@ -88,7 +88,7 @@ impl FromClient {
                     north,
                     stance: wish.stance().0.into(),
                     shots: encode_shots(&shots),
-                    board: encode_ride(board),
+                    board: board.map(encode_board),
                     motion: motion.map(encode_motion),
                 })
             }
@@ -123,7 +123,7 @@ impl FromClient {
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
                 shots: decode_shots(&input.shots)?,
-                board: decode_ride(input.board),
+                board: input.board.map(decode_board),
                 motion: input.motion.as_ref().map(decode_motion).transpose()?,
             },
             M::Bye(bye) => Self::Bye {
@@ -355,7 +355,7 @@ impl ToZone {
                     north,
                     stance: wish.stance().0.into(),
                     shots: encode_shots(&shots),
-                    board: encode_ride(board),
+                    board: board.map(encode_board),
                     motion: motion.map(encode_motion),
                 })
             }
@@ -380,7 +380,7 @@ impl ToZone {
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
                 shots: decode_shots(&input.shots)?,
-                board: decode_ride(input.board),
+                board: input.board.map(decode_board),
                 motion: input.motion.as_ref().map(decode_motion).transpose()?,
             },
         })
@@ -515,6 +515,17 @@ fn decode_placed(placed: u64) -> Result<Option<Tick>, DecodeError> {
 }
 
 /// 0 stands for none: no ride has this ID.
+fn encode_board(board: Board) -> u64 {
+    match board {
+        Board::OnFoot => 0,
+        Board::In(ride) => ride.0,
+    }
+}
+
+fn decode_board(board: u64) -> Board {
+    decode_ride(board).map_or(Board::OnFoot, Board::In)
+}
+
 fn encode_ride(ride: Option<EntityId>) -> u64 {
     ride.map_or(0, |id| id.0)
 }

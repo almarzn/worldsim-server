@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Ability, EntityId, EntityState, KindId, Motion, Shot, ShotNumber, Shots, StanceId,
+    Ability, Board, EntityId, EntityState, KindId, Motion, Shot, ShotNumber, Shots, StanceId,
     TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
 };
 
@@ -30,8 +30,8 @@ struct Fired {
 pub(crate) struct Player {
     pub(crate) pose: Pose,
     pub(crate) wish: Wish,
-    /// The ride that it wants to be in.
-    pub(crate) board: Option<EntityId>,
+    /// Where it wants to be. `None` if no device ever said.
+    pub(crate) board: Option<Board>,
     /// From the newest packet, until the next tick takes it.
     pub(crate) motion: Option<Motion>,
     /// Of the last packet taken: connection, then sequence.

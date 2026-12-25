@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use worldsim_core::{
-    EntityId, Motion, Obstacle, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
+    Board, EntityId, Motion, Obstacle, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_navigation::Lane;
 
@@ -50,6 +50,8 @@ struct Seat {
     placed: Tick,
     /// Ticks of driving that it has not used.
     bank: f32,
+    /// How fast the ride went by the last motion taken. A driver whose packets come late was never slower than that.
+    velocity: Vec3,
     /// The tick of its last motion, or else of boarding.
     heard: Tick,
 }
@@ -283,7 +285,9 @@ impl Rides {
             }
             self.drive(world, number, player.motion.take(), tick);
             let parked = &self.all[number];
-            if player.board != Some(id(number)) && flat_speed(&parked.state) < LEAVES_BELOW {
+            if player.board != Some(Board::In(id(number)))
+                && flat_speed(&parked.state) < LEAVES_BELOW
+            {
                 self.get_out(world, body, number, player, tick);
             } else {
                 player.pose = Pose {
@@ -299,10 +303,11 @@ impl Rides {
             if !player.life.is_up() || self.drivers.contains_key(&player_id) {
                 continue;
             }
-            let Some(number) = player.board.and_then(|wanted| {
-                let number = wanted.0.checked_sub(FIRST_PARKED)?;
-                usize::try_from(number).ok()
-            }) else {
+            let Some(Board::In(wanted)) = player.board else {
+                continue;
+            };
+            let number = wanted.0.checked_sub(FIRST_PARKED);
+            let Some(number) = number.and_then(|number| usize::try_from(number).ok()) else {
                 continue;
             };
             let Some(parked) = self.all.get_mut(number) else {
@@ -311,11 +316,16 @@ impl Rides {
             let at = player.pose.position;
             let near = from_box(&parked.ride, &parked.state, at) <= BOARDS_FROM
                 && (at.z - parked.state.position.z).abs() <= BOARDS_FROM;
-            if parked.seat.is_none() && near && flat_speed(&parked.state) < BOARDS_BELOW {
+            if parked.seat.is_none()
+                && near
+                && flat_speed(&parked.state) < BOARDS_BELOW
+                && in_reach(world, body, at, parked.state.position)
+            {
                 parked.seat = Some(Seat {
                     driver: player_id,
                     placed: tick,
                     bank: 0.0,
+                    velocity: Vec3::default(),
                     heard: tick,
                 });
                 parked.state.velocity = Vec3::default();
@@ -341,15 +351,21 @@ impl Rides {
         };
         seat.heard = tick;
         let time = seat.bank * TICK;
+        let from = RideState {
+            velocity: seat.velocity,
+            ..parked.state
+        };
         let cost = self
             .judge
-            .judge(world, &parked.ride, &parked.state, &mut motion, time);
+            .judge(world, &parked.ride, &from, &mut motion, time);
         if let Some(cost) = cost {
             seat.bank = (seat.bank - cost / TICK).max(0.0);
             parked.state.position = motion.position;
             parked.state.velocity = motion.velocity;
             parked.state.heading = motion.heading;
+            seat.velocity = motion.velocity;
         } else {
+            seat.velocity = Vec3::default();
             parked.state.velocity = Vec3::default();
             seat.placed = tick;
         }
@@ -379,40 +395,52 @@ impl Rides {
         let aside = parked.ride.width / 2.0 + body.radius() + BESIDE;
         let past = parked.ride.length / 2.0 + body.radius() + BESIDE;
         let middle = parked.state.position;
-        let chest = |at: Vec3| Vec3::new(at.x, at.y, at.z + body.height() / 2.0);
         let spot = [(0.0, aside), (0.0, -aside), (-past, 0.0), (past, 0.0)]
             .into_iter()
             .find_map(|(ahead, left)| {
                 let spot = beside(&parked.state, ahead, left);
                 let spot = body.fits(world.collisions.as_ref(), spot)?;
-                let wall = world.collisions.first_hit(chest(middle), chest(spot));
-                wall.is_none().then_some(spot)
+                in_reach(world, body, middle, spot).then_some(spot)
             });
         player.pose = Pose::new(spot.unwrap_or(middle), parked.state.heading);
         player.up_since = tick;
     }
 
-    /// Takes the rides that were left long ago back to their places, once nothing else stands there.
+    /// Takes the rides that were left long ago back to their places, once nothing that stays stands there. Those that
+    /// stand in each other's places go together.
     fn go_home(&mut self, tick: Tick) {
-        for number in 0..self.all.len() {
-            let parked = &self.all[number];
-            let due = parked.seat.is_none()
-                && tick.0 - parked.left.0 >= GOES_HOME_AFTER
-                && parked.state != parked.home;
-            if !due {
-                continue;
+        let mut going: Vec<usize> = (0..self.all.len())
+            .filter(|&number| {
+                let parked = &self.all[number];
+                parked.seat.is_none()
+                    && tick.0 - parked.left.0 >= GOES_HOME_AFTER
+                    && parked.state != parked.home
+            })
+            .collect();
+        loop {
+            let free = |&number: &usize| {
+                let (home, length) = (self.all[number].home.position, self.all[number].ride.length);
+                (0..self.all.len())
+                    .filter(|other| !going.contains(other))
+                    .all(|other| !self.all[other].near(home, length))
+            };
+            let still: Vec<usize> = going.iter().copied().filter(free).collect();
+            if still.len() == going.len() {
+                break;
             }
-            let (home, length) = (parked.home.position, parked.ride.length);
-            let mut others = self
-                .all
-                .iter()
-                .enumerate()
-                .filter(|&(other, _)| other != number);
-            if !others.any(|(_, other)| other.near(home, length)) {
-                self.all[number].state = self.all[number].home;
-            }
+            going = still;
+        }
+        for number in going {
+            self.all[number].state = self.all[number].home;
         }
     }
+}
+
+/// Whether no wall stands between two places, at the height of the chest.
+fn in_reach(world: &World, body: Body, from: Vec3, to: Vec3) -> bool {
+    let chest = |at: Vec3| Vec3::new(at.x, at.y, at.z + body.height() / 2.0);
+    let wall = world.collisions.first_hit(chest(from), chest(to));
+    wall.is_none()
 }
 
 /// From a point to a segment, seen from above.

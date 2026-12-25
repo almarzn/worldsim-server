@@ -10,7 +10,7 @@ mod common;
 use std::{net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
-use worldsim_core::{EntityId, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
+use worldsim_core::{Board, EntityId, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
 use worldsim_navigation::{Lanes, Way};
 use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
@@ -141,7 +141,7 @@ fn a_wish_to_board_and_a_motion_reach_the_simulation_and_placed_comes_back() {
             seen: Tick(100),
             wish: Wish::STAY,
             shots: Shots::NONE,
-            board: Some(ride.id),
+            board: Some(Board::In(ride.id)),
             motion,
         };
         server.receive(now, address(1), &input.encode());

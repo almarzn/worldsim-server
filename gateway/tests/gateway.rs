@@ -15,8 +15,8 @@ use std::{
 };
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick, Vec3,
-    Wish,
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
+    Vec3, Wish,
 };
 use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
 use worldsim_network::{
@@ -1143,7 +1143,7 @@ fn what_a_player_says_of_rides_reaches_the_zone_and_placed_only_the_one_at_the_w
         seen: Tick(95),
         wish: Wish::STAY,
         shots: Shots::NONE,
-        board: Some(EntityId(40)),
+        board: Some(Board::In(EntityId(40))),
         motion: Some(motion),
     };
     run.send(address(1), &input.encode());
@@ -1156,7 +1156,7 @@ fn what_a_player_says_of_rides_reaches_the_zone_and_placed_only_the_one_at_the_w
     else {
         panic!("not an input");
     };
-    assert_eq!((board, got), (Some(EntityId(40)), Some(motion)));
+    assert_eq!((board, got), (Some(Board::In(EntityId(40))), Some(motion)));
 
     let placed = |round: &[(SocketAddr, ToClient)], of: SocketAddr| {
         round.iter().find_map(|(to, message)| match message {

@@ -23,7 +23,7 @@ message ZoneInput {
   sint32 north = 6;
   uint32 stance = 7;
   repeated Shot shots = 8;
-  uint64 board = 9;
+  optional uint64 board = 9;
   Motion motion = 10;
 }
 

@@ -70,7 +70,7 @@ message Input {
   // Every shot without an answer, oldest first.
   repeated Shot shots = 7;
   // The ride that the player wants to be in, 0 for none. A wish, repeated, so losing it does no harm.
-  uint64 board = 8;
+  optional uint64 board = 8;
   Motion motion = 9;
 }
 

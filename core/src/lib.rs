@@ -9,7 +9,7 @@ mod traffic;
 mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
-pub use motion::Motion;
+pub use motion::{Board, Motion};
 pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
 pub use traffic::{Obstacle, RideState, Traffic};

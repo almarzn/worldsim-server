@@ -1,4 +1,4 @@
-use worldsim_core::{EntityId, EntityState, Motion, ShotNumber, Shots, Tick, Wish};
+use worldsim_core::{Board, EntityId, EntityState, Motion, ShotNumber, Shots, Tick, Wish};
 
 /// The version that a [`FromClient::Hello`] carries. A gateway refuses any other.
 pub const VERSION: u32 = 4;
@@ -40,7 +40,7 @@ pub enum FromClient {
         /// Every shot without an answer.
         shots: Shots,
         /// The ride that the player wants to be in.
-        board: Option<EntityId>,
+        board: Option<Board>,
         /// Where the player has driven that ride.
         motion: Option<Motion>,
     },
@@ -113,7 +113,7 @@ pub enum ToZone {
         seen: Tick,
         wish: Wish,
         shots: Shots,
-        board: Option<EntityId>,
+        board: Option<Board>,
         motion: Option<Motion>,
     },
 }
