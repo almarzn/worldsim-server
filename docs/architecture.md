@@ -675,7 +675,7 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
 
-The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So `map prepare` builds it ahead, into one world file with the shapes. A zone server loads that file in about 4 s and needs 1.8 GB of memory for it. Without it, the server would not be back within 10 s of a crash.
+The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So `map prepare` builds it ahead, into one world file with the shapes and the lanes that cars will take. The importer makes a lane for each direction of a street, and a turn for each way through a junction. A zone server loads that file in about 4 s and needs 1.8 GB of memory for it. Without it, the server would not be back within 10 s of a crash.
 
 **The bots.** Starting shares, to adjust per scenario:
 

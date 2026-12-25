@@ -7,7 +7,7 @@
 )]
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{Geometry, Mesh, Navmesh, RapierCollisions, Solid};
+use worldsim_navigation::{Geometry, Lanes, Mesh, Navmesh, RapierCollisions, Solid};
 use worldsim_zone_server::{Body, World};
 
 pub fn walker() -> Body {
@@ -111,6 +111,7 @@ pub fn world(geometry: &Geometry, body: Body) -> World {
         notice: String::new(),
         collisions: Box::new(RapierCollisions::new(geometry)),
         paths: Box::new(Navmesh::new(geometry, &agent).expect("a navigation mesh")),
+        lanes: Lanes::default(),
         start: Vec3::default(),
     }
 }

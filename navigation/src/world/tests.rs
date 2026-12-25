@@ -4,7 +4,7 @@
 use worldsim_core::Vec3;
 
 use super::*;
-use crate::{Agent, Collisions, Paths};
+use crate::{Agent, BadLane, Collisions, Paths, Way};
 
 const WALKER: Agent = Agent {
     radius: 0.4,
@@ -43,7 +43,18 @@ fn file() -> Vec<u8> {
         obstacles: vec![Solid::new(tetrahedron).unwrap()],
     };
     let navmesh = Navmesh::new(&geometry, &WALKER).unwrap();
-    World::write(NOTICE, &geometry, Some(&navmesh)).unwrap()
+    let way = |ends, to| Way {
+        line: vec![corner(-30.0, -30.0, 0.0), to],
+        ends,
+        speed: 8.0,
+        both_ways: true,
+    };
+    let lanes = Lanes::along(&[
+        way([0, 1], corner(30.0, -30.0, 0.0)),
+        way([0, 2], corner(-30.0, 30.0, 0.0)),
+    ])
+    .unwrap();
+    World::write(NOTICE, &geometry, &lanes, Some(&navmesh)).unwrap()
 }
 
 fn body(file: &[u8]) -> Vec<u8> {
@@ -53,6 +64,13 @@ fn body(file: &[u8]) -> Vec<u8> {
 /// Reads it, and if it is accepted, asks questions that go through all of it.
 fn try_out(body: &[u8]) -> Result<(), ReadError> {
     let world = World::read(&seal(NOTICE, body))?;
+    // Each lane is gone through, from one end to the other.
+    for lane in world.lanes.iter() {
+        lane.at(lane.length() / 2.0);
+        for &next in lane.shape().next.iter().chain(lane.crosses()) {
+            world.lanes.lane(next);
+        }
+    }
     let navmesh = world.navmesh;
     for (from, to) in [
         ((-30.0, -30.0), (30.0, 30.0)),
@@ -128,5 +146,38 @@ fn a_length_is_checked_before_anything_is_reserved() {
     assert_eq!(
         try_out(&body),
         Err(ReadError::Invalid("a list is longer than what is left"))
+    );
+}
+
+/// The last lane ends the body before the byte that says whether there is a mesh.
+#[test]
+fn lanes_that_make_no_sense_are_refused() {
+    let geometry = Geometry::default();
+    let way = Way {
+        line: vec![Vec3::default(), Vec3::new(100.0, 0.0, 0.0)],
+        ends: [0, 1],
+        speed: 8.0,
+        both_ways: true,
+    };
+    let lanes = Lanes::along(&[way]).unwrap();
+    let file = World::write(NOTICE, &geometry, &lanes, None).unwrap();
+    let good = body(&file);
+    assert_eq!(try_out(&good), Ok(()));
+    // It ends as a turn does: one lane after it, that it is a turn, its junction, then no mesh.
+    let end = good.len();
+    let next = end - 10..end - 6;
+    let mut nowhere = good.clone();
+    nowhere[next].copy_from_slice(&1_000_u32.to_le_bytes());
+    let turn = lanes.len() - 1;
+    assert_eq!(
+        try_out(&nowhere),
+        Err(ReadError::Lanes(BadLane::Next { lane: turn }))
+    );
+    let speed = end - 18..end - 14;
+    let mut still = good.clone();
+    still[speed].copy_from_slice(&0.0_f32.to_le_bytes());
+    assert_eq!(
+        try_out(&still),
+        Err(ReadError::Lanes(BadLane::Speed { lane: turn }))
     );
 }

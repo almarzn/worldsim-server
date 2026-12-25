@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{Agent, Collisions, Navmesh, NoPath, Paths, RapierCollisions, World};
+use worldsim_navigation::{
+    Agent, Collisions, Lanes, Navmesh, NoPath, Paths, RapierCollisions, World,
+};
 use worldsim_simulator::map::{self, Area, Import, MapError, NOTICE};
 
 const VILLAGE: Area = Area {
@@ -164,7 +166,7 @@ fn an_area_with_a_coast_is_refused() {
 #[test]
 fn a_world_of_the_village_credits_openstreetmap() {
     let geometry = village().geometry;
-    let file = World::write(NOTICE, &geometry, None).expect("a world file");
+    let file = World::write(NOTICE, &geometry, &Lanes::default(), None).expect("a world file");
     assert!(file.starts_with(NOTICE.as_bytes()));
     assert!(NOTICE.contains("© OpenStreetMap contributors"));
     assert!(NOTICE.contains("Open Database License"));

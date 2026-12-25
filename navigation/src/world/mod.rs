@@ -4,7 +4,8 @@
 //! notice, a zero byte, "WSWORLD\n", version u32, length of the body u64, body, checksum u64
 //! ```
 //!
-//! The body is the ground, the obstacles, then 0, or 1 and the navigation mesh. Everything is
+//! The body is the ground, the obstacles, the lanes, then 0, or 1 and the navigation mesh. A lane is its line, its
+//! speed, those it leads to, then 0, or 1 and the junction that it goes through. Everything is
 //! little-endian. The checksum covers all the bytes before it. It finds damage, not forgery:
 //! the contents are checked all the same.
 
@@ -13,13 +14,13 @@ pub(crate) mod codec;
 use std::{fmt, thread};
 
 use crate::{
-    BadMesh, Geometry, Mesh, Navmesh, RapierCollisions, Solid,
+    BadLane, BadMesh, Geometry, LaneId, LaneShape, Lanes, Mesh, Navmesh, RapierCollisions, Solid,
     convert::{vec3, vector},
 };
 use codec::{POINT, Reader, Writer, point, word};
 
 const MAGIC: &[u8; 8] = b"WSWORLD\n";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The most bytes of a notice.
 const MAX_NOTICE: usize = 4096;
 /// The magic, the version and the length of the body.
@@ -27,6 +28,8 @@ const HEADER: usize = 8 + 4 + 8;
 const CHECKSUM: usize = 8;
 /// A mesh without vertices nor triangles: two lengths.
 const EMPTY_MESH: usize = 8;
+/// A lane without points nor lanes after it: two lengths, its speed and whether it is a turn.
+const EMPTY_LANE: usize = 13;
 
 /// A world that is ready to be simulated.
 pub struct World {
@@ -35,6 +38,7 @@ pub struct World {
     pub geometry: Geometry,
     /// Built over `geometry`.
     pub collisions: RapierCollisions,
+    pub lanes: Lanes,
     /// Missing until someone has built it: see [`Navmesh::new`].
     pub navmesh: Option<Navmesh>,
 }
@@ -53,6 +57,8 @@ pub enum ReadError {
     Invalid(&'static str),
     /// A mesh of the geometry makes no sense.
     Mesh(BadMesh),
+    /// A lane makes no sense.
+    Lanes(BadLane),
 }
 
 impl fmt::Display for ReadError {
@@ -71,6 +77,10 @@ impl fmt::Display for ReadError {
                 f,
                 "the world file holds a shape that makes no sense: {error:?}"
             ),
+            Self::Lanes(error) => write!(
+                f,
+                "the world file holds a lane that makes no sense: {error:?}"
+            ),
         }
     }
 }
@@ -80,6 +90,12 @@ impl std::error::Error for ReadError {}
 impl From<BadMesh> for ReadError {
     fn from(error: BadMesh) -> Self {
         Self::Mesh(error)
+    }
+}
+
+impl From<BadLane> for ReadError {
+    fn from(error: BadLane) -> Self {
+        Self::Lanes(error)
     }
 }
 
@@ -110,6 +126,7 @@ impl World {
     pub fn write(
         notice: &str,
         geometry: &Geometry,
+        lanes: &Lanes,
         navmesh: Option<&Navmesh>,
     ) -> Result<Vec<u8>, WriteError> {
         if notice.len() > MAX_NOTICE || notice.contains('\0') {
@@ -124,6 +141,7 @@ impl World {
         for solid in &geometry.obstacles {
             write_mesh(&mut body, solid.mesh())?;
         }
+        write_lanes(&mut body, lanes)?;
         body.0.push(u8::from(navmesh.is_some()));
         if let Some(navmesh) = navmesh {
             navmesh.write(&mut body)?;
@@ -136,18 +154,21 @@ impl World {
         let (notice, body) = open(file)?;
         let mut input = Reader(body);
         let geometry = read_geometry(&mut input)?;
-        // The collisions take most of the time, so the mesh is read while they are built.
-        let (collisions, navmesh) = thread::scope(|scope| {
+        // The collisions take most of the time, so the rest is read while they are built.
+        let (collisions, rest) = thread::scope(|scope| {
             let collisions = scope.spawn(|| RapierCollisions::new(&geometry));
-            let navmesh = read_navmesh(input, &geometry.ground);
+            let rest = read_lanes(&mut input)
+                .and_then(|lanes| Ok((lanes, read_navmesh(input, &geometry.ground)?)));
             match collisions.join() {
-                Ok(collisions) => (collisions, navmesh),
+                Ok(collisions) => (collisions, rest),
                 Err(panic) => std::panic::resume_unwind(panic),
             }
         });
+        let (lanes, navmesh) = rest?;
         Ok(Self {
             notice: notice.to_owned(),
-            navmesh: navmesh?,
+            lanes,
+            navmesh,
             collisions,
             geometry,
         })
@@ -255,6 +276,54 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) -> Result<(), WriteError> {
         }
     }
     Ok(())
+}
+
+fn write_lanes(out: &mut Writer, lanes: &Lanes) -> Result<(), WriteError> {
+    out.length(lanes.len())?;
+    for lane in lanes.iter() {
+        let shape = lane.shape();
+        out.length(shape.line.len())?;
+        for &point in &shape.line {
+            out.point(vector(point));
+        }
+        out.f32(shape.speed);
+        out.length(shape.next.len())?;
+        for next in &shape.next {
+            out.u32(next.0);
+        }
+        out.0.push(u8::from(shape.junction.is_some()));
+        if let Some(junction) = shape.junction {
+            out.u32(junction);
+        }
+    }
+    Ok(())
+}
+
+fn read_lanes(input: &mut Reader) -> Result<Lanes, ReadError> {
+    let count = input.length(EMPTY_LANE)?;
+    let mut shapes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let line = input.records::<POINT>()?;
+        let line = line.iter().map(|record| vec3(point(record, 0))).collect();
+        let speed = input.f32()?;
+        let next = input.records::<4>()?;
+        let next = next
+            .iter()
+            .map(|&id| LaneId(u32::from_le_bytes(id)))
+            .collect();
+        let junction = match input.u8()? {
+            0 => None,
+            1 => Some(input.u32()?),
+            _ => return Err(ReadError::Invalid("a lane is neither a turn nor another")),
+        };
+        shapes.push(LaneShape {
+            line,
+            speed,
+            next,
+            junction,
+        });
+    }
+    Ok(Lanes::new(shapes)?)
 }
 
 /// The vertices and the triangles of a mesh, as they are in the file.

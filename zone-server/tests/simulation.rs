@@ -10,8 +10,8 @@ mod common;
 use std::{num::NonZeroUsize, time::Duration};
 
 use common::{Block, Random, geometry, walker, world};
-use worldsim_core::{EntityId, Tick, Wish};
-use worldsim_navigation::{Agent, Navmesh, World as Prepared};
+use worldsim_core::{EntityId, Tick, Vec3, Wish};
+use worldsim_navigation::{Agent, Ball, Lanes, Navmesh, Way, World as Prepared};
 use worldsim_zone_server::{Input, LoadError, Pace, Simulation, Walker, World, load_world};
 
 const LOADED: Tick = Tick(1000);
@@ -395,6 +395,26 @@ fn the_test_world_loads() {
     assert_eq!(walkers(&simulation).len(), 100);
 }
 
+#[test]
+fn the_lanes_of_the_test_world_stay_clear_of_its_blocks() {
+    let world = load_world("test", walker()).expect("the test world");
+    assert!(world.lanes.len() > 100);
+    for lane in world.lanes.iter() {
+        let mut along = 0.0;
+        while along <= lane.length() {
+            let at = lane.at(along);
+            assert!(at.x.abs() < 99.0 && at.y.abs() < 99.0, "{at:?}");
+            let center = Vec3::new(at.x, at.y, 1.5);
+            let ball = Ball {
+                center,
+                radius: 1.0,
+            };
+            assert!(world.collisions.contacts(ball).is_empty(), "{at:?}");
+            along += 0.5;
+        }
+    }
+}
+
 /// Writes a world file, loads it, and removes it.
 fn load_file(name: &str, bytes: &[u8]) -> Result<World, LoadError> {
     let path = std::env::temp_dir().join(format!("worldsim-{}-{name}", std::process::id()));
@@ -415,10 +435,18 @@ fn a_prepared_world_file_is_walked_as_it_was_made() {
         slope: std::f32::consts::FRAC_PI_4,
     };
     let navmesh = Navmesh::new(&geometry, &agent).expect("a mesh");
-    let bytes = Prepared::write("Made up.", &geometry, Some(&navmesh)).expect("a file");
+    let lanes = Lanes::along(&[Way {
+        line: vec![Vec3::new(-15.0, 10.0, 0.0), Vec3::new(15.0, 10.0, 0.0)],
+        ends: [0, 1],
+        speed: 8.0,
+        both_ways: true,
+    }])
+    .expect("lanes");
+    let bytes = Prepared::write("Made up.", &geometry, &lanes, Some(&navmesh)).expect("a file");
 
     let world = load_file("prepared", &bytes).expect("it loads");
     assert_eq!(world.notice, "Made up.");
+    assert_eq!(world.lanes, lanes);
     let mut simulation = Simulation::new(world, walker(), LOADED);
     step(&mut simulation, &[input(1, 1, 1, wish(1.0, 0.0))]);
     for sequence in 2..60 {
@@ -431,7 +459,7 @@ fn a_prepared_world_file_is_walked_as_it_was_made() {
         only(&simulation)
     );
 
-    let bare = Prepared::write("Made up.", &geometry, None).expect("a file");
+    let bare = Prepared::write("Made up.", &geometry, &lanes, None).expect("a file");
     assert!(matches!(load_file("bare", &bare), Err(LoadError::NoMesh)));
     let cut = &bytes[..bytes.len() - 1];
     assert!(matches!(load_file("cut", cut), Err(LoadError::World(_))));
