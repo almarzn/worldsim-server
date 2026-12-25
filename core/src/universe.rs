@@ -52,6 +52,8 @@ pub struct Order {
     /// Meters per second. The body may not be that fast.
     pub speed: f32,
     pub stance: StanceId,
+    /// On its guard: it also sees what is behind it.
+    pub wary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,5 +66,38 @@ pub enum Go {
         goal: Vec3,
         near: f32,
     },
-    AwayFrom(Vec3),
+    AwayFrom(Places),
+}
+
+/// A few points, at most [`Places::MOST`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Places {
+    points: [Vec3; Self::MOST],
+    count: usize,
+}
+
+impl Places {
+    pub const MOST: usize = 4;
+
+    pub fn as_slice(&self) -> &[Vec3] {
+        &self.points[..self.count]
+    }
+}
+
+/// The first ones. The others are left out.
+impl FromIterator<Vec3> for Places {
+    fn from_iter<I: IntoIterator<Item = Vec3>>(points: I) -> Self {
+        let mut places = Self::default();
+        for (slot, point) in places.points.iter_mut().zip(points) {
+            *slot = point;
+            places.count += 1;
+        }
+        places
+    }
+}
+
+impl From<Vec3> for Places {
+    fn from(point: Vec3) -> Self {
+        Self::from_iter([point])
+    }
 }

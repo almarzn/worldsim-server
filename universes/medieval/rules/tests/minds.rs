@@ -66,7 +66,7 @@ fn a_villager_flees_a_blade_and_a_guard_confronts_it() {
             assert_eq!(order.go, goal, "seed {seed}");
             assert_eq!(order.stance, stance("confronting"));
         } else {
-            assert_eq!(order.go, Go::AwayFrom(place), "seed {seed}");
+            assert_eq!(order.go, Go::AwayFrom(place.into()), "seed {seed}");
             assert_eq!(order.stance, stance("fleeing"));
         }
     }

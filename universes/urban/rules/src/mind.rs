@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityState, Go, KindId, Order, Sense, Signs, StanceId, Tick, Universe, Vec3,
+    Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick, Universe, Vec3,
 };
 
 use crate::{
@@ -134,11 +134,17 @@ impl Character for Townsperson {
         self.person.memory.forget_faded(now);
         self.person.rumors.forget_faded(now);
         self.person.health = self.health * f32::from(own.health.percent()) / 100.0;
-        let place = |memory| worst(memory, now).map(|(_, threat)| threat.place);
+        let places = |memory: &Memory<Someone, Threat>| {
+            memory
+                .all(now)
+                .map(|(trace, _)| trace.known.place)
+                .collect()
+        };
         let mut doing = Doing {
             world: &self.world,
-            threat: place(&self.person.memory),
-            rumor: place(&self.person.rumors),
+            threat: worst(&self.person.memory, now).map(|(_, threat)| threat.place),
+            threats: places(&self.person.memory),
+            rumors: places(&self.person.rumors),
             stroll: self.stroll,
             order: STAY,
         };
@@ -157,13 +163,16 @@ const STAY: Order = Order {
     go: Go::Stay,
     speed: 0.0,
     stance: USUAL,
+    wary: false,
 };
 
 /// The order that the active task gives at this tick.
 struct Doing<'a> {
     world: &'a World,
+    /// The worst one.
     threat: Option<Vec3>,
-    rumor: Option<Vec3>,
+    threats: Places,
+    rumors: Places,
     stroll: f32,
     order: Order,
 }
@@ -177,11 +186,12 @@ impl Tasks for Doing<'_> {
 
     fn tick(&mut self, task: TaskId) -> Status {
         let tasks = &self.world.tasks;
-        let away = |from: Option<Vec3>, speed, stance| {
-            from.map(|from| Order {
+        let away = |from, speed, stance| {
+            Some(Order {
                 go: Go::AwayFrom(from),
                 speed,
                 stance,
+                wary: true,
             })
         };
         let order = if task == tasks.stroll {
@@ -189,13 +199,14 @@ impl Tasks for Doing<'_> {
                 go: Go::Wander,
                 speed: self.stroll,
                 stance: USUAL,
+                wary: false,
             })
         } else if task == tasks.rest {
             Some(STAY)
         } else if task == tasks.flee {
-            away(self.threat, FLEE_SPEED, FLEEING)
+            away(self.threats, FLEE_SPEED, FLEEING)
         } else if task == tasks.hurry {
-            away(self.rumor, HURRY_SPEED, HURRYING)
+            away(self.rumors, HURRY_SPEED, HURRYING)
         } else if task == tasks.fight {
             self.threat.map(|goal| Order {
                 go: Go::To {
@@ -204,6 +215,7 @@ impl Tasks for Doing<'_> {
                 },
                 speed: CONFRONT_SPEED,
                 stance: CONFRONTING,
+                wary: true,
             })
         } else {
             None

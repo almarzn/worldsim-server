@@ -143,7 +143,7 @@ impl Character for Person {
                 (Go::Stay, 0.0, stance)
             }
             Mind::Flees => match self.threat {
-                Some(threat) => (Go::AwayFrom(threat), 4.0, FLEEING),
+                Some(threat) => (Go::AwayFrom(threat.into()), 4.0, FLEEING),
                 None => (Go::Stay, 0.0, USUAL),
             },
             Mind::GoesTo { goal, near } => (Go::To { goal, near }, 4.0, USUAL),
@@ -151,10 +151,15 @@ impl Character for Person {
             Mind::Restless => {
                 self.saw = !self.saw;
                 let side = if self.saw { 50.0 } else { -50.0 };
-                (Go::AwayFrom(Vec3::new(side, 0.0, 0.0)), 1.5, FLEEING)
+                (Go::AwayFrom(Vec3::new(side, 0.0, 0.0).into()), 1.5, FLEEING)
             }
         };
-        Order { go, speed, stance }
+        Order {
+            go,
+            speed,
+            stance,
+            wary: stance == FLEEING,
+        }
     }
 }
 

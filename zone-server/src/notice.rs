@@ -99,6 +99,7 @@ impl Noteworthy {
         collisions: &dyn Collisions,
         body: Body,
         own: &EntityState,
+        wary: bool,
         mut notice: impl FnMut(&EntityState, Sense),
     ) {
         let (sin, cos) = own.heading.sin_cos();
@@ -116,7 +117,7 @@ impl Noteworthy {
             let distance = (east * east + north * north + up * up).sqrt();
             let heard = distance <= shown.signs.heard;
             if distance <= shown.signs.seen
-                && east * cos + north * sin >= WIDEST * east.hypot(north)
+                && (wary || east * cos + north * sin >= WIDEST * east.hypot(north))
             {
                 glimpses.push(Glimpse {
                     heard,

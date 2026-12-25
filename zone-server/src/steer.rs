@@ -1,6 +1,6 @@
 //! How an order becomes a move.
 
-use worldsim_core::{Go, Order, TICKS_PER_SECOND, Vec3};
+use worldsim_core::{Go, Order, Places, TICKS_PER_SECOND, Vec3};
 
 use crate::{Body, World, random::Random, simulation::Pose};
 
@@ -17,8 +17,6 @@ const ANGLES: [f32; 7] = [0.0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4];
 const CLOSER: f32 = 0.7;
 /// A goal that moved less than this from where the way leads needs no new way.
 const SAME_GOAL: f32 = 2.0;
-/// The same for what a character gets away from: it matters less where exactly it is.
-const SAME_THREAT: f32 = 8.0;
 /// A turn of the way is reached this close to it. The way goes closer to walls than a body can.
 const TURN: f32 = 0.35;
 /// The closest a character gets to a goal that it was told to reach.
@@ -35,7 +33,7 @@ enum Aim {
     Nowhere,
     Wander,
     To(Vec3),
-    Away(Vec3),
+    Away(Places),
 }
 
 /// What one character remembers in order to get where it wants.
@@ -73,7 +71,7 @@ pub(crate) fn on_surface(world: &World, point: Vec3, reach: f32) -> Option<Vec3>
 }
 
 /// How near the way from `from` through the points of `way` comes to `threat`.
-fn nearest(from: Vec3, way: &[Vec3], threat: Vec3) -> f32 {
+fn nearest<'a>(from: Vec3, way: impl IntoIterator<Item = &'a Vec3>, threat: Vec3) -> f32 {
     let mut start = from;
     let mut least = flat(from, threat);
     for &end in way {
@@ -90,6 +88,35 @@ fn nearest(from: Vec3, way: &[Vec3], threat: Vec3) -> f32 {
         start = end;
     }
     least
+}
+
+fn avoids<'a>(
+    from: Vec3,
+    way: &(impl IntoIterator<Item = &'a Vec3> + Clone),
+    threats: &Places,
+) -> bool {
+    threats
+        .as_slice()
+        .iter()
+        .all(|&threat| nearest(from, way.clone(), threat) >= CLOSER * flat(from, threat))
+}
+
+/// The way straight out, in radians from the east. The nearer a threat, the more it counts.
+fn away(at: Vec3, threats: &Places, heading: f32) -> f32 {
+    let (mut east, mut north) = (0.0, 0.0);
+    for threat in threats.as_slice() {
+        let (x, y) = (at.x - threat.x, at.y - threat.y);
+        let square = x * x + y * y;
+        if square > 0.0 {
+            east += x / square;
+            north += y / square;
+        }
+    }
+    if east == 0.0 && north == 0.0 {
+        heading
+    } else {
+        north.atan2(east)
+    }
 }
 
 /// Meters per second, within what the body can do.
@@ -121,12 +148,16 @@ impl Steering {
             Go::Wander => Aim::Wander,
             Go::To { goal, near } if flat(at, goal) <= near.max(ARRIVED) => Aim::Nowhere,
             Go::To { goal, .. } => Aim::To(goal),
-            Go::AwayFrom(threat) => Aim::Away(threat),
+            Go::AwayFrom(threats) => Aim::Away(threats),
         };
         let unchanged = match (self.aim, aim) {
             (Aim::Nowhere, Aim::Nowhere) | (Aim::Wander, Aim::Wander) => true,
             (Aim::To(old), Aim::To(new)) => flat(old, new) <= SAME_GOAL,
-            (Aim::Away(old), Aim::Away(new)) => flat(old, new) <= SAME_THREAT,
+            // What it gets away from moves all the time. It only turns when its way has become wrong.
+            (Aim::Away(_), Aim::Away(new)) => {
+                self.aim = aim;
+                self.way.is_empty() || avoids(at, &self.way.iter().rev(), &new)
+            }
             _ => false,
         };
         if !unchanged {
@@ -175,21 +206,15 @@ impl Steering {
                 (on_surface(world, toward(at, angle, FARTHEST), 20.0), true)
             }
             Aim::To(goal) => (Some(goal), false),
-            Aim::Away(threat) => {
-                let (east, north) = (at.x - threat.x, at.y - threat.y);
-                let away = if east == 0.0 && north == 0.0 {
-                    pose.heading
-                } else {
-                    north.atan2(east)
-                };
-                let angle = away + ANGLES[self.tried];
+            Aim::Away(threats) => {
+                let angle = away(at, &threats, pose.heading) + ANGLES[self.tried];
                 (on_surface(world, toward(at, angle, FLEES), 20.0), true)
             }
         };
         let way = target
             .and_then(|target| world.paths.path(at, target).ok())
             .filter(|way| match self.aim {
-                Aim::Away(threat) => nearest(at, way, threat) >= CLOSER * flat(at, threat),
+                Aim::Away(threats) => avoids(at, &way.as_slice(), &threats),
                 Aim::Nowhere | Aim::Wander | Aim::To(_) => true,
             });
         let Some(way) = way else {
@@ -234,9 +259,9 @@ impl Steering {
                 Some(target) => (target, stride.min(flat(at, target))),
                 None => return (0.0, 0.0),
             },
-            Go::AwayFrom(threat) => {
+            Go::AwayFrom(threats) => {
                 // With no way yet, straight away: the walk slides along what is in the way.
-                let straight = Vec3::new(2.0 * at.x - threat.x, 2.0 * at.y - threat.y, at.z);
+                let straight = toward(at, away(at, &threats, pose.heading), FLEES);
                 (next.unwrap_or(straight), stride)
             }
         };

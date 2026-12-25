@@ -107,7 +107,7 @@ fn the_fearful_flee_from_where_the_weapon_was() {
     let world = world();
     let mut character = world.character(seed_that(&*world, "fleeing"));
     let order = show(&mut *character, 0, &armed(10.0), Sense::Sight);
-    assert_eq!(order.go, Go::AwayFrom(Vec3::new(10.0, 0.0, 0.0)));
+    assert_eq!(order.go, Go::AwayFrom(Vec3::new(10.0, 0.0, 0.0).into()));
     assert!((order.speed - 4.0).abs() < f32::EPSILON);
     // Out of sight, it still runs from the place it remembers.
     assert_eq!(alone(&mut *character, SECOND), order);
@@ -165,7 +165,7 @@ fn a_rumor_makes_one_hurry_silently_and_not_for_long() {
         let mut character = world.character(seed);
         let order = show(&mut *character, 0, &screaming(10.0), Sense::Hearing);
         assert_eq!(order.stance, stance("hurrying"), "seed {seed}");
-        assert_eq!(order.go, Go::AwayFrom(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(order.go, Go::AwayFrom(Vec3::new(10.0, 0.0, 0.0).into()));
         assert!((order.speed - 3.0).abs() < f32::EPSILON);
         assert_eq!(world.signs(&body(0, 0.0, order.stance)), Signs::default());
 
@@ -191,7 +191,7 @@ fn a_rumor_never_replaces_what_was_seen() {
         for now in 1..30 * SECOND {
             let order = show(&mut *character, now, &screaming(-10.0), Sense::Hearing);
             if order.stance == stance("hurrying") {
-                assert_eq!(order.go, Go::AwayFrom(Vec3::new(-10.0, 0.0, 0.0)));
+                assert_eq!(order.go, Go::AwayFrom(Vec3::new(-10.0, 0.0, 0.0).into()));
                 hurried = true;
             } else {
                 assert!(!hurried, "{answer} came back at {now}");

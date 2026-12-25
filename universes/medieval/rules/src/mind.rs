@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Sense, Signs, StanceId, Tick, Universe,
-    Vec3,
+    Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
+    Universe, Vec3,
 };
 
 use crate::{
@@ -163,6 +163,11 @@ impl Character for Inhabitant {
         let mut doing = Doing {
             world: &self.world,
             blade: worst.map(|(_, blade)| blade.place),
+            blades: self
+                .blades
+                .all(now)
+                .map(|(trace, _)| trace.known.place)
+                .collect(),
             horse: self.villager.has_horse,
             order: STAY,
         };
@@ -184,12 +189,15 @@ const STAY: Order = Order {
     go: Go::Stay,
     speed: 0.0,
     stance: USUAL,
+    wary: false,
 };
 
 /// The order that the active task gives at this tick.
 struct Doing<'a> {
     world: &'a World,
+    /// The worst one.
     blade: Option<Vec3>,
+    blades: Places,
     horse: bool,
     order: Order,
 }
@@ -208,14 +216,16 @@ impl Tasks for Doing<'_> {
                 go: Go::Wander,
                 speed: WALK_SPEED,
                 stance: USUAL,
+                wary: false,
             })
         } else if task == tasks.sit {
             Some(STAY)
         } else if task == tasks.gallop_away {
-            self.blade.map(|from| Order {
-                go: Go::AwayFrom(from),
+            Some(Order {
+                go: Go::AwayFrom(self.blades),
                 speed: if self.horse { GALLOP_SPEED } else { RUN_SPEED },
                 stance: FLEEING,
+                wary: true,
             })
         } else if task == tasks.loose_arrows {
             // No arrow flies yet: the damage comes later.
@@ -226,6 +236,7 @@ impl Tasks for Doing<'_> {
                 },
                 speed: ADVANCE_SPEED,
                 stance: CONFRONTING,
+                wary: true,
             })
         } else {
             None

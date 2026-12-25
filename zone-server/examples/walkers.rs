@@ -405,11 +405,16 @@ impl Character for Alarm {
 
     fn think(&mut self, _: Tick, _: &EntityState) -> Order {
         let (go, speed, stance) = if self.0.load(Ordering::Relaxed) {
-            (Go::AwayFrom(Vec3::default()), 4.0, FLEEING)
+            (Go::AwayFrom(Vec3::default().into()), 4.0, FLEEING)
         } else {
             (Go::Wander, 1.4, StanceId::default())
         };
-        Order { go, speed, stance }
+        Order {
+            go,
+            speed,
+            stance,
+            wary: false,
+        }
     }
 }
 

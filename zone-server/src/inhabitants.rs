@@ -104,6 +104,7 @@ impl Inhabitants {
                         go: Go::Stay,
                         speed: 0.0,
                         stance: StanceId::default(),
+                        wary: false,
                     },
                     pose: Pose::new(position, heading),
                     steering: Steering::new(Random::new(WAY, index), position),
@@ -150,9 +151,16 @@ impl Inhabitants {
             let own = state(number, resident);
             // By their IDs, so that as many look at each tick.
             if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
-                noteworthy.look(world.collisions.as_ref(), body, &own, |other, sense| {
-                    resident.mind.notice(now, &own, other, sense);
-                });
+                let wary = resident.order.wary;
+                noteworthy.look(
+                    world.collisions.as_ref(),
+                    body,
+                    &own,
+                    wary,
+                    |other, sense| {
+                        resident.mind.notice(now, &own, other, sense);
+                    },
+                );
             }
             resident.order = resident.mind.think(now, &own);
             let due = resident
