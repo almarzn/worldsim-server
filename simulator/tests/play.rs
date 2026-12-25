@@ -80,6 +80,7 @@ fn walk(east: f32, north: f32, stance: u16) -> FromPage {
         east,
         north,
         stance,
+        choice: 0,
     }
 }
 
@@ -164,6 +165,34 @@ fn a_stance_of_the_page_reaches_the_server_and_holds_until_the_page_changes_it()
     world.pass(1500, &mut [&mut player], None);
     let wish = world.server.wish_of(EntityId(1)).unwrap();
     assert_eq!(wish.stance(), StanceId(1));
+}
+
+/// However late the choice comes, the page can tell a state from before it.
+#[test]
+fn the_page_is_told_which_of_its_choices_a_state_holds() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    for (stance, choice) in [(1, 41), (0, 7), (1, 90)] {
+        world.pass(500, &mut [&mut player], None);
+        let before = player.told().own.unwrap().6;
+        player.relay.hear(
+            world.now,
+            FromPage::Wish {
+                east: 0.0,
+                north: 0.0,
+                stance,
+                choice,
+            },
+        );
+        for _ in 0..50 {
+            world.pass(10, &mut [&mut player], None);
+            let told = player.told();
+            let chosen = told.choice == Some(choice);
+            let expected = if chosen { stance } else { before };
+            assert_eq!(told.own.unwrap().6, expected);
+        }
+        assert_eq!(player.told().choice, Some(choice));
+    }
 }
 
 #[test]

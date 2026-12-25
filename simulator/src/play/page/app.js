@@ -17,8 +17,8 @@ const RADIUS_M = 0.4; // the walker's, against buildings
 const EDGE_M = 0.01; // the zone server lets its center reach the edge of the ground
 const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
-// A state tells the outcome of a choice of weapon once it holds inputs that left this long after it.
-const SETTLE_MS = 500;
+// The outcome of a choice of weapon is awaited for this long at most: another page may have chosen since.
+const SETTLE_MS = 5000;
 
 const canvas = document.getElementById("view");
 const context = canvas.getContext("2d", { alpha: false });
@@ -288,11 +288,18 @@ setInterval(() => {
 // Whether this page wants the weapon out. Null until the server has said how the player holds itself, so that a page
 // that was just opened does not put it away.
 let drawn = null;
-let chosen = 0; // when this page last had its say
+// The last time that this page had its say, until a state holds the outcome. The number tells it from any other choice,
+// also of another page.
+const choice = { number: 0, at: 0, awaited: false };
+
+function choose() {
+  Object.assign(choice, { number: Math.floor(Math.random() * 2 ** 32), at: performance.now(), awaited: true });
+  sendWish(wish());
+}
 
 function sendWish(walking) {
   if (drawn === null) return;
-  send({ ...walking, stance: drawn ? names.stances.indexOf("armed") : 0 });
+  send({ ...walking, stance: drawn ? names.stances.indexOf("armed") : 0, choice: choice.number });
 }
 
 function armed() {
@@ -306,8 +313,8 @@ function canArm() {
 // The server has the last word: it may refuse, or another page may choose.
 function heed(next) {
   if (!next.own || next.link !== "connected" || names.stances.length === 0) return;
-  const settled = next.age !== null && next.came - next.age > chosen + SETTLE_MS;
-  if (drawn === null || settled) drawn = armed();
+  if (next.choice === choice.number || next.came > choice.at + SETTLE_MS) choice.awaited = false;
+  if (drawn === null || !choice.awaited) drawn = armed();
 }
 
 function showArm() {
@@ -321,8 +328,7 @@ function showArm() {
 function toggle() {
   if (!canArm()) return;
   drawn = !drawn;
-  chosen = performance.now();
-  sendWish(wish());
+  choose();
 }
 
 // On press: a second finger gets no click while the first one holds the stick. A click with no press is the keyboard's.
@@ -464,10 +470,7 @@ const own = { offsetX: 0, offsetY: 0, x: 0, y: 0, heading: Math.PI / 2, seen: fa
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onmessage = (event) => hear(JSON.parse(event.data));
-  socket.onopen = () => {
-    chosen = performance.now();
-    sendWish(wish());
-  };
+  socket.onopen = choose;
   socket.onclose = () => {
     state = null;
     others.clear();

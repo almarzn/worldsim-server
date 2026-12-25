@@ -23,6 +23,9 @@ pub enum FromPage {
         /// Absent is the usual one.
         #[serde(default)]
         stance: u16,
+        /// Which choice of the page the stance is. The page makes up the number.
+        #[serde(default)]
+        choice: u32,
     },
     /// Take the player back from the device that took it.
     TakeBack { take_back: bool },
@@ -53,6 +56,8 @@ pub struct ToPage {
     pub age: Option<u64>,
     /// From an input to the first state that answers it.
     pub delay: Option<u64>,
+    /// The choice in that input: `own` holds its outcome.
+    pub choice: Option<u32>,
     /// `[x, y, east velocity, north velocity, heading, kind, stance, health]`.
     pub own: Option<Own>,
     /// `[entity, tick, x, y, east velocity, north velocity, heading, kind, stance, health]`.
@@ -68,12 +73,20 @@ pub struct Relay {
     wished: Option<Duration>,
     /// It holds until the page says otherwise, even when the walk is over.
     stance: StanceId,
+    choice: u32,
     /// The inputs that left, oldest first.
-    sent: VecDeque<(Sequence, Duration)>,
-    /// When the newest applied input left, and how long its answer took.
-    applied: Option<(Sequence, Duration, Duration)>,
+    sent: VecDeque<Sent>,
+    /// The newest applied input, and how long its answer took.
+    applied: Option<(Sent, Duration)>,
     newest: (Tick, Duration),
     spoke: Option<(Link, Tick, Duration)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    sequence: Sequence,
+    left: Duration,
+    choice: u32,
 }
 
 impl Relay {
@@ -82,6 +95,7 @@ impl Relay {
             client: Client::new(entity, gateways, seed),
             wished: None,
             stance: StanceId::default(),
+            choice: 0,
             sent: VecDeque::new(),
             applied: None,
             newest: (Tick(0), Duration::ZERO),
@@ -95,10 +109,12 @@ impl Relay {
                 east,
                 north,
                 stance,
+                choice,
             } => {
                 if let Some(wish) = Wish::new(east, north) {
                     self.wished = Some(now);
                     self.stance = StanceId(stance);
+                    self.choice = choice;
                     self.client.wish(wish.with_stance(self.stance));
                 }
             }
@@ -124,18 +140,19 @@ impl Relay {
         let mut tap = Tap {
             net,
             now,
+            choice: self.choice,
             sent: &mut self.sent,
         };
         self.client.update(now, &mut tap);
         let view = self.client.view();
         if let Some(applied) = view.applied() {
-            while let Some(&(sequence, left)) = self.sent.front() {
-                if sequence > applied {
+            while let Some(&sent) = self.sent.front() {
+                if sent.sequence > applied {
                     break;
                 }
                 self.sent.pop_front();
-                if sequence == applied {
-                    self.applied = Some((sequence, left, now.saturating_sub(left)));
+                if sent.sequence == applied {
+                    self.applied = Some((sent, now.saturating_sub(sent.left)));
                 }
             }
         }
@@ -163,8 +180,9 @@ impl Relay {
             silent: milliseconds(now.saturating_sub(self.newest.1)),
             age: self
                 .applied
-                .map(|(_, left, _)| milliseconds(now.saturating_sub(left))),
-            delay: self.applied.map(|(_, _, delay)| milliseconds(delay)),
+                .map(|(sent, _)| milliseconds(now.saturating_sub(sent.left))),
+            delay: self.applied.map(|(_, delay)| milliseconds(delay)),
+            choice: self.applied.map(|(sent, _)| sent.choice),
             own: view.own().map(own),
             others: view.others().map(other).collect(),
         })
@@ -209,7 +227,8 @@ fn other(sighting: &Sighting) -> Other {
 struct Tap<'a, D> {
     net: &'a mut D,
     now: Duration,
-    sent: &'a mut VecDeque<(Sequence, Duration)>,
+    choice: u32,
+    sent: &'a mut VecDeque<Sent>,
 }
 
 impl<D: Datagrams> Datagrams for Tap<'_, D> {
@@ -218,7 +237,11 @@ impl<D: Datagrams> Datagrams for Tap<'_, D> {
             if self.sent.len() == AWAITED {
                 self.sent.pop_front();
             }
-            self.sent.push_back((sequence, self.now));
+            self.sent.push_back(Sent {
+                sequence,
+                left: self.now,
+                choice: self.choice,
+            });
         }
         self.net.send(to, payload);
     }
