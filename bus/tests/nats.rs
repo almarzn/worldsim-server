@@ -268,6 +268,66 @@ fn a_module_that_comes_back_reads_each_message_once() {
     assert_eq!(read, 150);
 }
 
+/// Acknowledges everything until the reader is caught up, and returns it.
+fn read_everything(bench: &mut NatsBench, reader: &mut dyn WorldBus) -> Vec<WorldMessage> {
+    let now = bench.now();
+    reader.catch_up(now);
+    let mut read = Vec::new();
+    wait_until(bench, "the reader to be caught up", || {
+        while let Some(news) = reader.receive() {
+            match news {
+                WorldNews::Message { delivery, message } => {
+                    reader.acknowledge(delivery);
+                    read.push(message);
+                }
+                WorldNews::CaughtUp(_) => return true,
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        false
+    });
+    read
+}
+
+#[test]
+fn a_server_that_comes_back_without_its_disk_works_again() {
+    let mut bench = NatsBench::new();
+    let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
+    let since = bench.now().before(Duration::from_mins(1));
+    let start_readers = |bench: &mut NatsBench| {
+        [Reader::Resume(name("module")), Reader::Since(since)]
+            .map(|reader| bench.world(reader, &[Filter::outcomes()]))
+    };
+    let mut publish = |bench: &mut NatsBench, id| {
+        let ticket = writer.publish(&outcome(id)).unwrap();
+        wait_until(bench, "the outcome to be stored", || {
+            writer.receive() == Some(WorldNews::Stored(ticket))
+        });
+    };
+    let lose_the_disk = |bench: &mut NatsBench| {
+        bench.server.kill();
+        fs::remove_dir_all(&bench.server.dir).unwrap();
+        fs::create_dir_all(&bench.server.dir).unwrap();
+        bench.server.restart();
+    };
+
+    let mut readers = start_readers(&mut bench);
+    publish(&mut bench, 1);
+    for reader in &mut readers {
+        assert!(read_everything(&mut bench, &mut **reader).contains(&outcome(1)));
+    }
+    lose_the_disk(&mut bench);
+    for reader in &mut readers {
+        read_everything(&mut bench, &mut **reader);
+    }
+    drop(readers);
+    lose_the_disk(&mut bench);
+    publish(&mut bench, 2);
+    for reader in &mut start_readers(&mut bench) {
+        assert!(read_everything(&mut bench, &mut **reader).contains(&outcome(2)));
+    }
+}
+
 /// A zone server stops after 3 s without the store. Losing power must not cut it off for longer, give or take a second
 /// for a busy machine.
 #[test]

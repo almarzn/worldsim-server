@@ -8,7 +8,7 @@ use async_nats::{
     jetstream::{
         self, Context,
         consumer::{AckPolicy, Consumer, DeliverPolicy, pull},
-        context::CreateStreamError,
+        context::{CreateStreamError, PublishErrorKind},
         message::{Acker, PublishMessage},
         stream,
     },
@@ -40,6 +40,9 @@ const PING_EVERY: Duration = Duration::from_millis(500);
 const CONNECT_WITHIN: Duration = Duration::from_secs(1);
 /// What waits for the program before the background tasks stop reading.
 const QUEUE: usize = 1024;
+/// How often the server tells a reader without messages that it still knows it. The reader starts again after two
+/// silences, for example when the server came back without its disk.
+const READER_HEARTBEAT: Duration = Duration::from_secs(1);
 /// The server forgets where a zone server was in the stream this long after it is gone.
 const FORGET_READER_AFTER: Duration = Duration::from_mins(5);
 /// How often to ask the server whether a reader has caught up.
@@ -87,15 +90,7 @@ impl Nats {
                 .timeout(options.retry_after)
                 .ack_timeout(options.retry_after)
                 .build(client.clone());
-            context
-                .get_or_create_stream(stream::Config {
-                    name: STREAM.to_owned(),
-                    subjects: vec![EVERY_WORLD_SUBJECT.to_owned()],
-                    max_age: options.keep_for,
-                    duplicate_window: KNOWS_COPIES_FOR.min(options.keep_for),
-                    num_replicas: options.copies,
-                    ..Default::default()
-                })
+            open_stream(&context, options)
                 .await
                 .map_err(NatsError::Stream)?;
             Ok((client, context))
@@ -123,7 +118,7 @@ impl Nats {
             tasks.spawn(read(
                 self.context.clone(),
                 config,
-                self.options.retry_after,
+                self.options,
                 consumer_sender,
                 heard_sender.clone(),
             ));
@@ -138,7 +133,7 @@ impl Nats {
         ));
         NatsWorldBus {
             context: self.context.clone(),
-            retry_after: self.options.retry_after,
+            options: self.options,
             last_ticket: 0,
             unanswered: BTreeMap::new(),
             questions,
@@ -219,7 +214,7 @@ impl Tasks {
 
 pub struct NatsWorldBus {
     context: Context,
-    retry_after: Duration,
+    options: NatsOptions,
     last_ticket: u64,
     /// By sequence in the stream. A message that comes again replaces its older copy.
     unanswered: BTreeMap<Delivery, Acker>,
@@ -282,7 +277,7 @@ impl WorldBus for NatsWorldBus {
             self.context.clone(),
             message.subject(),
             publication,
-            self.retry_after,
+            self.options,
             self.heard_sender.clone(),
             ticket,
         ));
@@ -313,22 +308,42 @@ impl WorldBus for NatsWorldBus {
     }
 }
 
+/// Creates the stream if the server does not have it. That includes a server that came back without its disk.
+async fn open_stream(context: &Context, options: NatsOptions) -> Result<(), CreateStreamError> {
+    context
+        .get_or_create_stream(stream::Config {
+            name: STREAM.to_owned(),
+            subjects: vec![EVERY_WORLD_SUBJECT.to_owned()],
+            max_age: options.keep_for,
+            duplicate_window: KNOWS_COPIES_FOR.min(options.keep_for),
+            num_replicas: options.copies,
+            ..Default::default()
+        })
+        .await
+        .map(|_| ())
+}
+
 async fn publish(
     context: Context,
     subject: String,
     message: PublishMessage,
-    retry_after: Duration,
+    options: NatsOptions,
     heard: mpsc::Sender<WorldHeard>,
     ticket: Ticket,
 ) {
     loop {
         if is_connected(&context.client())
             && let Ok(answer) = context.send_publish(subject.clone(), message.clone()).await
-            && answer.await.is_ok()
         {
-            break;
+            match answer.await {
+                Ok(_) => break,
+                Err(error) if error.kind() == PublishErrorKind::StreamNotFound => {
+                    open_stream(&context, options).await.ok();
+                }
+                Err(_) => {}
+            }
         }
-        sleep(retry_after).await;
+        sleep(options.retry_after).await;
     }
     heard
         .send(WorldHeard::News(WorldNews::Stored(ticket)))
@@ -340,7 +355,7 @@ async fn publish(
 async fn read(
     context: Context,
     config: pull::Config,
-    retry_after: Duration,
+    options: NatsOptions,
     known: watch::Sender<KnownConsumer>,
     heard: mpsc::Sender<WorldHeard>,
 ) {
@@ -350,7 +365,12 @@ async fn read(
             .await
         {
             known.send_replace(Some(consumer.clone()));
-            if let Ok(mut messages) = consumer.messages().await {
+            if let Ok(mut messages) = consumer
+                .stream()
+                .heartbeat(READER_HEARTBEAT)
+                .messages()
+                .await
+            {
                 while let Some(Ok(message)) = messages.next().await {
                     let message = WorldHeard::Message(Box::new(message));
                     if heard.send(message).await.is_err() {
@@ -358,8 +378,10 @@ async fn read(
                     }
                 }
             }
+        } else if is_connected(&context.client()) {
+            open_stream(&context, options).await.ok();
         }
-        sleep(retry_after).await;
+        sleep(options.retry_after).await;
     }
 }
 
