@@ -69,10 +69,11 @@ export work jar workers
 # The broken variants stop early, so they run side by side. The others need every core.
 cores=$(getconf _NPROCESSORS_ONLN)
 list() {
-  case ${1:-} in
-    */*) find "$here/${1%%/*}" -name "${1#*/}.cfg" ;;
-    *) find "$here"/${1:-*} -name '*.cfg' ;;
-  esac | sort
+  if [ -d "$here/${1:-}" ] || [[ $1 != */* ]]; then
+    find "$here"/${1:-*} -name '*.cfg'
+  else
+    find "$here/${1%/*}" -name "${1##*/}.cfg"
+  fi | sort
 }
 workers=1; list "${1:-}" | sed '\,/design[^/]*$,d' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
 workers=$cores; list "${1:-}" | sed -n '\,/design[^/]*$,p' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}

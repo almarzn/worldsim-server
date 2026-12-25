@@ -54,16 +54,19 @@ jobs:
       matrix:
         model: ${{ fromJSON(needs.models.outputs.list) }}
     env:
+      FOLDER: ${{ matrix.model.folder }}
       FILES: ${{ matrix.model.files }}
     steps:
       - uses: actions/checkout@v6
       # A proof that passed is not done again until its model or the script changes. The marker is
-      # only kept when the job succeeds.
+      # only kept when the job succeeds. Git hashes the names of the files too, hashFiles does not.
+      - id: version
+        run: echo "hash=$(git rev-parse "HEAD:proofs/$FOLDER" HEAD:proofs/check.sh | paste -sd-)" >> "$GITHUB_OUTPUT"
       - id: proved
         uses: actions/cache@v5
         with:
           path: .proved
-          key: proved-${{ matrix.model.files }}-${{ hashFiles(format('proofs/{0}/**', matrix.model.folder), 'proofs/check.sh') }}
+          key: proved-${{ matrix.model.files }}-${{ steps.version.outputs.hash }}
       - if: steps.proved.outputs.cache-hit != 'true'
         run: |
           proofs/check.sh "$FILES"
