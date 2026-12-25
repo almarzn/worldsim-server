@@ -671,7 +671,8 @@ fn of_a_crowd_too_large_for_its_turns_a_player_sees_the_nearest() {
         run.input(address(1), session, tick);
         let shown = ids(&run.tick(u64::from(tick), world.clone()), address(1));
         one_round = one_round.max(shown.len());
-        for id in shown {
+        // It takes a few rounds to know how many fit.
+        for id in shown.into_iter().filter(|_| tick >= 110) {
             last.insert(id, tick);
         }
     }
@@ -683,6 +684,95 @@ fn of_a_crowd_too_large_for_its_turns_a_player_sees_the_nearest() {
     );
     // Never in a round that comes back too late for a client, which forgets after 10 ticks.
     assert!(last.values().all(|&tick| tick >= 134), "{last:?}");
+}
+
+/// Entities that walk, far from the origin and with long IDs, as in a real world. Player 1 stands among them.
+fn walking_crowd(count: u64) -> Vec<ZoneEntity> {
+    let mut world = crowd(count, 40);
+    for one in &mut world {
+        one.state.id = EntityId(1_000_000 + one.state.id.0);
+        let Vec3 { x, y, .. } = one.state.position;
+        one.state.position = Vec3::new(x + 2000.0, y + 2000.0, 30.0);
+        one.state.velocity = Vec3::new(1.2, -0.7, 0.0);
+        one.state.heading = 2.0;
+    }
+    world
+}
+
+/// For each entity, the ticks at which it was sent to player 1, in a world that `at` gives for each tick.
+fn sent_at(ticks: u32, at: impl Fn(u32) -> Vec<ZoneEntity>) -> BTreeMap<u64, Vec<u32>> {
+    let mut run = run();
+    run.join(1, 1_000_500);
+    let mut sent: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+    for tick in 1000..1000 + ticks {
+        let session = run.sessions[&1];
+        run.input(address(1), session, tick);
+        for id in ids(&run.tick(u64::from(tick), at(tick)), address(1)) {
+            sent.entry(id).or_default().push(tick);
+        }
+    }
+    sent
+}
+
+fn longest_wait(ticks: &[u32]) -> u32 {
+    let waits = ticks.windows(2).map(|two| two[1] - two[0]);
+    waits.max().unwrap_or(0)
+}
+
+/// Those who stand still far away take fewer bytes, which says nothing about the ones that the player sees.
+#[test]
+fn nobody_in_a_crowd_waits_more_than_4_ticks_whoever_else_is_in_the_world() {
+    for idle in [0, 10_000_u64] {
+        let mut world = walking_crowd(2500);
+        world.extend((1..=idle).map(|id| {
+            let mut one = entity(id, -3000.0, 0.0);
+            one.state.velocity = Vec3::default();
+            one
+        }));
+        let sent = sent_at(60, |_| world.clone());
+        // Without the first round, when the gateway does not know yet how many fit.
+        let late: Vec<_> = sent
+            .iter()
+            .filter(|(_, ticks)| longest_wait(&ticks[1..]) > 4)
+            .collect();
+        assert!(
+            late.is_empty(),
+            "{idle} idle: {} wait: {late:?}",
+            late.len()
+        );
+        let regular = sent.values().filter(|ticks| ticks.len() > 10).count();
+        assert!(regular > 850, "{idle} idle: only {regular} are shown");
+    }
+}
+
+/// A datagram of the zone that is lost takes its entities out of one round. They keep their place in the queue.
+#[test]
+fn who_misses_a_round_does_not_go_before_those_who_have_waited_longer() {
+    let missed = 1020;
+    let world = walking_crowd(800);
+    let sent = sent_at(30, |tick| {
+        let mut world = world.clone();
+        world.retain(|one| tick != missed || one.state.id.0 % 10 != 0);
+        world
+    });
+    // When each was last sent before the round after, and whether it was in that round.
+    let next = missed + 1;
+    let (went, stayed): (Vec<_>, Vec<_>) = sent
+        .values()
+        .map(|ticks| {
+            let before = ticks.iter().rfind(|&&tick| tick < next).copied();
+            (before, ticks.contains(&next))
+        })
+        .filter(|(before, _)| *before != Some(missed))
+        .partition(|&(_, went)| went);
+    let latest = went.iter().map(|one| one.0).max();
+    let earliest = stayed.iter().map(|one| one.0).min();
+    // The player itself is in every round.
+    assert!(
+        earliest >= latest,
+        "{earliest:?} waits, {latest:?} was sent"
+    );
+    assert!(sent.values().all(|ticks| longest_wait(ticks) <= 5));
 }
 
 #[test]

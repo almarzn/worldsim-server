@@ -6,8 +6,9 @@ use worldsim_core::{EntityId, EntityState, Tick};
 use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
 
 use crate::{
+    BURST,
     nearby::{Found, Nearby, Point},
-    turns::{Desk, ROUNDS, Turns},
+    turns::{Desk, Turns},
 };
 
 /// A player sees entities up to this far, in meters.
@@ -257,22 +258,19 @@ impl Round {
             .filter(|&(of, _)| of == connection)
             .map(|(_, sequence)| sequence);
         let position = own.entity.state.position;
-        let fits = budget / self.typical_size;
-        // One more than fits, and one for the player's own entity.
-        let near = self.nearby.nearest(
-            [position.x, position.y],
-            SIGHT,
-            fits * ROUNDS + 2,
-            &mut space.found,
-        );
+        let usual = usize::try_from(BURST).unwrap_or(budget);
+        let room = turns.room(budget, usual, self.typical_size);
+        let near =
+            self.nearby
+                .nearest([position.x, position.y], SIGHT, room.most, &mut space.found);
         let own = Share::new(&own.entity.state, own.tick);
-        let mut parcel = Parcel::new(budget, header, fits);
+        let mut parcel = Parcel::new(budget, header, room.fits);
         parcel.add(&own);
         turns.take(
             self.newest,
             near,
             &self.ids,
-            fits,
+            room,
             &mut space.desk,
             // Its own entity counts as sent: it is.
             |slot| self.ids[slot] == entity || parcel.add(&self.shares[slot]),
