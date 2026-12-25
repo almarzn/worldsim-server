@@ -7,7 +7,7 @@
 )]
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{Geometry, Mesh, Navmesh, RapierCollisions, Solid};
+use worldsim_navigation::{Geometry, Mesh, Navmesh, NoPath, Paths, RapierCollisions, Solid};
 use worldsim_zone_server::{Body, World};
 
 pub fn walker() -> Body {
@@ -111,6 +111,27 @@ pub fn world(geometry: &Geometry, body: Body) -> World {
         notice: String::new(),
         collisions: Box::new(RapierCollisions::new(geometry)),
         paths: Box::new(Navmesh::new(geometry, &agent).expect("a navigation mesh")),
+        start: Vec3::default(),
+    }
+}
+
+/// Every way is straight, through anything.
+struct Straight;
+
+impl Paths for Straight {
+    fn path(&self, from: Vec3, to: Vec3) -> Result<Vec<Vec3>, NoPath> {
+        Ok(vec![from, to])
+    }
+}
+
+/// A world for those whose characters walk nowhere: it takes no time to build, unlike a navigation mesh. Its ground is
+/// wide enough to place every character.
+pub fn still_world(blocks: &[Block]) -> World {
+    let ground = geometry(&[[-160.0, -160.0, 160.0, 160.0]], blocks);
+    World {
+        notice: String::new(),
+        collisions: Box::new(RapierCollisions::new(&ground)),
+        paths: Box::new(Straight),
         start: Vec3::default(),
     }
 }

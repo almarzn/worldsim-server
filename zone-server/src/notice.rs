@@ -1,6 +1,8 @@
 //! What the characters see and hear.
 
-use worldsim_core::{EntityState, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
+use std::cmp::Ordering;
+
+use worldsim_core::{EntityState, LookId, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
 use worldsim_navigation::Collisions;
 
 use crate::Body;
@@ -17,6 +19,8 @@ const RAYS: usize = 4;
 const CELL: f32 = 16.0;
 /// Entities noticed from farther than this are few, and every look goes through them all.
 const FAR: f32 = 64.0;
+/// From how far one who seeks a look notices who has it, whatever their signs.
+const SOUGHT: f32 = 40.0;
 
 /// Row, then column.
 type Cell = (i32, i32);
@@ -28,6 +32,7 @@ struct Shown {
 
 /// One entity that may be seen, if a ray says so.
 struct Glimpse<'a> {
+    sought: bool,
     heard: bool,
     distance: f32,
     state: &'a EntityState,
@@ -40,6 +45,8 @@ pub(crate) struct Noteworthy {
     far: Vec<Shown>,
     /// The farthest that any of the near ones is noticed from.
     reach: f32,
+    /// Those with a look that is sought, whatever their signs. In the order of the looks, then of the cells.
+    sought: Vec<((LookId, Cell), Shown)>,
 }
 
 fn along(value: f32) -> i32 {
@@ -51,13 +58,45 @@ fn along(value: f32) -> i32 {
     cell
 }
 
+fn cell_of(position: Vec3) -> Cell {
+    (along(position.y), along(position.x))
+}
+
+/// The entries of `sorted` in the cells within `reach` of `at`, and some that are farther. `key` is how a cell is
+/// written in `sorted`.
+fn within<K: Ord + Copy>(
+    sorted: &[(K, Shown)],
+    key: impl Fn(Cell) -> K,
+    at: Vec3,
+    reach: f32,
+) -> impl Iterator<Item = &Shown> {
+    let columns = (along(at.x - reach), along(at.x + reach));
+    (along(at.y - reach)..=along(at.y + reach)).flat_map(move |row| {
+        let (first, last) = (key((row, columns.0)), key((row, columns.1)));
+        let start = sorted.partition_point(|(entry, _)| *entry < first);
+        sorted[start..]
+            .iter()
+            .take_while(move |(entry, _)| *entry <= last)
+            .map(|(_, shown)| shown)
+    })
+}
+
 impl Noteworthy {
-    pub(crate) fn new(universe: &dyn Universe, states: &[EntityState]) -> Self {
+    /// `sought` are the looks that someone seeks in this tick, in order. Without any, no look is asked for.
+    pub(crate) fn new(universe: &dyn Universe, states: &[EntityState], sought: &[LookId]) -> Self {
+        let mut with_look = Vec::new();
         let mut near = Vec::new();
         let mut far = Vec::new();
         let mut reach: f32 = 0.0;
         for &state in states {
             let signs = universe.signs(&state);
+            if !sought.is_empty() {
+                let look = universe.look(&state);
+                if sought.binary_search(&look).is_ok() {
+                    let shown = Shown { state, signs };
+                    with_look.push(((look, cell_of(state.position)), shown));
+                }
+            }
             if !(signs.seen > 0.0 || signs.heard > 0.0) {
                 continue;
             }
@@ -67,47 +106,69 @@ impl Noteworthy {
                 far.push(shown);
             } else {
                 reach = reach.max(range);
-                let cell = (along(state.position.y), along(state.position.x));
-                near.push((cell, shown));
+                near.push((cell_of(state.position), shown));
             }
         }
         near.sort_by_key(|(cell, shown)| (*cell, shown.state.id));
-        Self { near, far, reach }
+        with_look.sort_by_key(|(key, shown)| (*key, shown.state.id));
+        Self {
+            near,
+            far,
+            reach,
+            sought: with_look,
+        }
     }
 
-    /// Everything close enough to be noticed from `at`, and some that is not.
+    /// Everything close enough to be noticed from `at` by its signs, and some that is not.
     fn around(&self, at: Vec3) -> impl Iterator<Item = &Shown> {
-        let reach = self.reach;
-        let columns = (along(at.x - reach), along(at.x + reach));
-        let near = (along(at.y - reach)..=along(at.y + reach)).flat_map(move |row| {
-            let first = self
-                .near
-                .partition_point(|(cell, _)| *cell < (row, columns.0));
-            self.near[first..]
-                .iter()
-                .take_while(move |(cell, _)| *cell <= (row, columns.1))
-                .map(|(_, shown)| shown)
-        });
-        near.chain(&self.far)
+        within(&self.near, |cell| cell, at, self.reach).chain(&self.far)
+    }
+
+    /// Whether `state` is among those who have this look.
+    fn is_listed(&self, look: LookId, state: &EntityState) -> bool {
+        let wanted = ((look, cell_of(state.position)), state.id);
+        self.sought
+            .binary_search_by_key(&wanted, |(key, shown)| (*key, shown.state.id))
+            .is_ok()
     }
 
     /// One look around by the entity `own`. Calls `notice` once for each entity that it notices.
     ///
-    /// The rays go first to those that would not be noticed without one, nearest first.
+    /// The rays go first to those of the look that it `seeks`, then to those that would not be noticed without one,
+    /// nearest first.
     pub(crate) fn look(
         &self,
         collisions: &dyn Collisions,
         body: Body,
         own: &EntityState,
         wary: bool,
+        seeks: Option<LookId>,
+        notice: impl FnMut(&EntityState, Sense),
+    ) {
+        // Two versions of one look: most seek nothing, and pay nothing for those who do. With one version, a tick of
+        // 5,000 characters took 8% longer.
+        if seeks.is_some() {
+            self.glance::<true>(collisions, body, own, wary, seeks, notice);
+        } else {
+            self.glance::<false>(collisions, body, own, wary, seeks, notice);
+        }
+    }
+
+    fn glance<'a, const SEEKING: bool>(
+        &'a self,
+        collisions: &dyn Collisions,
+        body: Body,
+        own: &EntityState,
+        wary: bool,
+        seeks: Option<LookId>,
         mut notice: impl FnMut(&EntityState, Sense),
     ) {
         let (sin, cos) = own.heading.sin_cos();
         let mut glimpses: Vec<Glimpse> = Vec::new();
-        for shown in self.around(own.position) {
+        let mut consider = |shown: &'a Shown, listed: bool| {
             let other = &shown.state;
             if other.id == own.id {
-                continue;
+                return;
             }
             let (east, north, up) = (
                 other.position.x - own.position.x,
@@ -115,11 +176,20 @@ impl Noteworthy {
                 other.position.z - own.position.z,
             );
             let distance = (east * east + north * north + up * up).sqrt();
-            let heard = distance <= shown.signs.heard;
-            if distance <= shown.signs.seen
+            let sought =
+                SEEKING && (listed || seeks.is_some_and(|look| self.is_listed(look, other)));
+            // Those of the sought look that are close are all taken from their own list, and only from there.
+            if listed != (sought && distance <= SOUGHT) {
+                return;
+            }
+            // One without any signs is here only because it is sought: it is not even heard from no distance.
+            let heard = distance <= shown.signs.heard
+                && (!SEEKING || shown.signs.heard > 0.0 || shown.signs.seen > 0.0);
+            if (listed || distance <= shown.signs.seen)
                 && (wary || east * cos + north * sin >= WIDEST * east.hypot(north))
             {
                 glimpses.push(Glimpse {
+                    sought,
                     heard,
                     distance,
                     state: other,
@@ -127,11 +197,24 @@ impl Noteworthy {
             } else if heard {
                 notice(other, Sense::Hearing);
             }
+        };
+        if let Some(look) = seeks {
+            for shown in within(&self.sought, |cell| (look, cell), own.position, SOUGHT) {
+                consider(shown, true);
+            }
+        }
+        for shown in self.around(own.position) {
+            consider(shown, false);
         }
         // Only the ones that get a ray need to come first.
         let first = |a: &Glimpse, b: &Glimpse| {
-            a.heard
-                .cmp(&b.heard)
+            let by_look = if SEEKING {
+                b.sought.cmp(&a.sought)
+            } else {
+                Ordering::Equal
+            };
+            by_look
+                .then(a.heard.cmp(&b.heard))
                 .then(a.distance.total_cmp(&b.distance))
                 .then(a.state.id.cmp(&b.state.id))
         };

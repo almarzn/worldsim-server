@@ -2657,10 +2657,12 @@ name = "worldsim-zone-server"
 version = "0.1.0"
 dependencies = [
  "shuttle",
+ "worldsim-bus",
  "worldsim-core",
  "worldsim-navigation",
  "worldsim-network",
  "worldsim-urban-rules",
+ "worldsim-world-messages",
 ]
 
 [[package]]

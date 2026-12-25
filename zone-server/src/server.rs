@@ -34,6 +34,11 @@ impl Server {
         &self.simulation
     }
 
+    /// For what acts on the characters between two ticks.
+    pub fn simulation_mut(&mut self) -> &mut Simulation {
+        &mut self.simulation
+    }
+
     /// Takes a datagram from the network. `now` is the time since any fixed instant.
     pub fn receive(&mut self, now: Duration, from: SocketAddr, payload: &[u8]) {
         match ToZone::decode(payload) {
