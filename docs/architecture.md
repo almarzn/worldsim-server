@@ -313,7 +313,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - **The universe says who can fire and what it does**, from the stance: an armed player fires every 250 ms and takes 34 points out of 100. While it fires, its stance says so to everyone. The core knows no weapon.
 - **A shot is answered in any case, and fired only if it can be.** One that comes too early waits for the weapon, up to 4 of them. A fifth one, one that is over 1 s old, or one from a player who is not armed or is down, does nothing.
 - **All the shots of a tick count together.** Two players can kill each other in the same tick, and the order of the packets does not decide who wins.
-- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away if there is a place. Health does not come back by itself. A player who leaves and comes back has full health, until health is saved.
+- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away, or as far as the zone finds a place in a few tries. What it aimed at before that is not fired. Health does not come back by itself. A player who leaves and comes back has full health, until health is saved.
 
 These are starting values.
 

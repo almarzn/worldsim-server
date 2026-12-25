@@ -477,6 +477,59 @@ fn a_target_seen_longer_ago_than_250_ms_is_hit_only_where_it_was_250_ms_ago() {
 }
 
 #[test]
+fn a_server_that_runs_late_looks_no_farther_back() {
+    let mut game = range(&[], &[(2, at(10.0, 0.0))]);
+    let run = walking("usual", 0.0, 1.0);
+    let then = game.shot(1, game.state(2).position);
+    // 200 ms from one tick to the next.
+    let late = |game: &mut Game, id: u64, wish: Wish, shots: &[Shot]| {
+        let input = game.input(id, wish, shots);
+        let next = Tick(game.simulation.tick().0 + 4);
+        game.simulation.step(next, &[input]);
+    };
+    for _ in 0..4 {
+        late(&mut game, 2, run, &[]);
+    }
+    assert!(flat(game.state(2).position, then.at) > 0.5, "it is gone");
+    late(&mut game, 1, standing("armed"), &[then]);
+    assert_eq!(game.simulation.harms(), []);
+    assert_eq!(game.state(1).stance, stance("firing"), "it did fire");
+}
+
+#[test]
+fn a_shot_aimed_before_getting_up_is_not_fired() {
+    let mut game = range(&[], &[]);
+    game.strike(NOBODY, EntityId(1), 100);
+    let mut then = game.shot(1, at(10.0, 0.0));
+    while game.state(1).health == health(0) {
+        then.seen = game.simulation.tick();
+        game.tick(&[(1, standing("armed"))]);
+    }
+    game.fire(1, &[then]);
+    assert_eq!(game.state(1).stance, stance("armed"));
+    let now = Shot {
+        number: ShotNumber(2),
+        seen: game.simulation.tick(),
+        ..then
+    };
+    game.fire(1, &[now]);
+    assert_eq!(game.state(1).stance, stance("firing"));
+}
+
+#[test]
+fn whoever_falls_where_few_places_are_50_m_away_still_gets_up_far() {
+    let mut game = Game::new(45.0, &[], 0);
+    for _ in 0..20 {
+        game.enter(1, "usual", at(0.0, 0.0));
+        game.strike(NOBODY, EntityId(1), 100);
+        game.wait(101);
+        let up = game.state(1);
+        assert_eq!(up.health, Health::FULL);
+        assert!(flat(up.position, at(0.0, 0.0)) > 20.0, "{:?}", up.position);
+    }
+}
+
+#[test]
 fn a_shot_that_comes_again_is_fired_once() {
     let target = at(10.0, 0.0);
     let mut game = range(&[], &[(2, target)]);

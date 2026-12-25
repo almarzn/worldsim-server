@@ -408,7 +408,10 @@ canvas.addEventListener("pointerdown", (event) => {
   pull("mouse", () => onMap(pointer.x, pointer.y));
 });
 canvas.addEventListener("pointermove", (event) => {
-  if (event.pointerType === "mouse") Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  if (event.pointerType !== "mouse") return;
+  Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  // While another button is down, no "pointerup" says that this one was released.
+  if (!(event.buttons & 1)) letGo("mouse");
 });
 fire.addEventListener("pointerdown", (event) => {
   event.preventDefault();
@@ -641,16 +644,15 @@ function hear(next) {
 function between(samples, at) {
   const newest = samples[samples.length - 1];
   if (at >= newest.at) {
-    const seconds = newest.health === 0 ? 0 : Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;
+    const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;
     return { ...newest, x: newest.x + newest.east * seconds, y: newest.y + newest.north * seconds };
   }
   for (let i = samples.length - 2; i >= 0; i -= 1) {
     const a = samples[i];
     if (a.at <= at) {
       const b = samples[i + 1];
-      // Who gets up elsewhere, or jumps farther than anyone runs, is not seen on the way.
-      const far = Math.hypot(b.x - a.x, b.y - a.y);
-      if (a.health === 0 || far > (speed * (b.at - a.at)) / 1000 + SNAP_M) return a;
+      // Who gets up does it elsewhere, and is not seen on the way.
+      if (a.health === 0) return a;
       const share = (at - a.at) / (b.at - a.at);
       const turn = Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading));
       return { ...a, x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, heading: a.heading + turn * share };

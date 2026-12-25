@@ -34,8 +34,8 @@ pub(crate) struct Player {
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
     pub(crate) life: Life,
-    /// The tick at which it appeared. What it aimed at before was another picture.
-    entered: Tick,
+    /// The tick at which it appeared or last got up. What it aimed at before, it aimed at from somewhere else.
+    up_since: Tick,
     /// The last shot answered.
     answered: ShotNumber,
     /// Accepted, and still to fire.
@@ -53,7 +53,7 @@ impl Player {
             number: input.number(),
             heard: now,
             life: Life::FULL,
-            entered: now,
+            up_since: now,
             answered: last.map_or_else(ShotNumber::default, |shot| shot.number),
             waiting: VecDeque::new(),
             fired: None,
@@ -68,7 +68,8 @@ impl Player {
                 continue;
             }
             self.answered = shot.number;
-            if shot.seen >= self.entered && self.life.is_up() && self.waiting.len() < MOST_WAITING {
+            if shot.seen >= self.up_since && self.life.is_up() && self.waiting.len() < MOST_WAITING
+            {
                 self.waiting.push_back(shot);
             }
         }
@@ -110,7 +111,8 @@ impl Player {
         }
     }
 
-    pub(crate) fn get_up(&mut self, pose: Pose) {
+    pub(crate) fn get_up(&mut self, pose: Pose, now: Tick) {
+        self.up_since = now;
         self.pose = pose;
         self.life = Life::FULL;
     }

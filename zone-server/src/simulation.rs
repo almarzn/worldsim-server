@@ -483,7 +483,7 @@ impl Simulation {
                 Arrival::New(input) => self.enter(input, position),
                 Arrival::Up(id, _) => {
                     if let Some(player) = self.players.get_mut(&id) {
-                        player.get_up(Pose::new(position, player.pose.heading));
+                        player.get_up(Pose::new(position, player.pose.heading), self.tick);
                     }
                 }
             }

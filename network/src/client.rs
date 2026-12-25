@@ -104,6 +104,9 @@ enum Link {
     Connected {
         session: Session,
         next_input: Duration,
+        /// Whether a state of the player's entity came since. Until then, the view is from before: another device may
+        /// have fired in between.
+        fresh: bool,
     },
     /// Nothing to say, and nothing to wait for.
     Replaced,
@@ -164,10 +167,10 @@ impl Client {
     }
 
     /// Fires once toward the point `at`, as the player saw the world at the tick `seen`. Every input repeats the shot
-    /// until a state answers it. `None` if the player's entity is not in view or not under control, or if
-    /// [`Shots::MOST`] shots wait already.
+    /// until a state answers it. `None` if the player's entity is not in view or not under control, if no state of it
+    /// came since the connection, or if [`Shots::MOST`] shots wait already.
     pub fn shoot(&mut self, seen: Tick, at: Vec3) -> Option<ShotNumber> {
-        if self.view.connection != Connection::Connected {
+        if !matches!(self.link, Link::Connected { fresh: true, .. }) {
             return None;
         }
         // Its state also says which numbers are taken, by this device or by another one.
@@ -275,6 +278,7 @@ impl Client {
                 self.link = Link::Connected {
                     session,
                     next_input: now,
+                    fresh: false,
                 };
                 self.view.connection = Connection::Connected;
             }
@@ -290,7 +294,7 @@ impl Client {
                 return;
             }
             (
-                Link::Connected { .. },
+                Link::Connected { fresh, .. },
                 ToClient::State {
                     tick,
                     applied,
@@ -298,6 +302,7 @@ impl Client {
                     entities,
                 },
             ) => {
+                *fresh |= entities.iter().any(|state| state.id == self.view.own);
                 self.view.shot = self.view.shot.max(shot);
                 self.forget_shots(self.view.shot);
                 self.show(tick, applied, entities);
@@ -357,6 +362,7 @@ impl Client {
             Link::Connected {
                 session,
                 next_input,
+                ..
             } => {
                 if now >= *next_input {
                     // A late update sends one input, not all those it missed.

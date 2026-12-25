@@ -405,6 +405,33 @@ fn a_replaced_client_forgets_the_shots_that_wait() {
     assert_eq!(run.gateways[0].fired, []);
 }
 
+#[test]
+fn a_client_that_takes_control_back_fires_only_once_it_knows_the_shots_of_the_other_device() {
+    let mut run = Run::new(1, Faults::NONE);
+    run.run_for(Duration::from_secs(1));
+    let ours = run.gateways[0].control;
+    run.gateways[0].control = Some(Session(u64::MAX));
+    run.run_for(Duration::from_millis(200));
+    assert_eq!(run.client.view().connection(), Connection::Replaced);
+    run.gateways[0].shot = ShotNumber(5);
+    run.gateways[0].control = ours;
+    run.client.take_back();
+    let mut refused = 0;
+    let number = loop {
+        run.step();
+        if run.client.view().connection() == Connection::Connected {
+            match run.client.shoot(Tick(u64::MAX), target(1)) {
+                Some(number) => break number,
+                None => refused += 1,
+            }
+        }
+        assert!(refused < 100, "it never fires again");
+    };
+    assert_eq!(number, ShotNumber(6));
+    run.run_for(Duration::from_millis(200));
+    assert_eq!(run.gateways[0].fired.len(), 1);
+}
+
 /// Two devices of one player. `run.client` is the first one.
 struct TwoDevices {
     run: Run,

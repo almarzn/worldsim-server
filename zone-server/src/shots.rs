@@ -2,16 +2,15 @@
 
 use std::{cell::OnceCell, collections::VecDeque};
 
-use worldsim_core::{EntityId, Tick, Vec3};
+use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, Vec3};
 
 use crate::{
     Body,
     notice::{CELL, along},
 };
 
-/// The ticks whose positions are kept: a shot finds the bodies where its shooter saw them, up to 250 ms before the last
-/// tick. Any longer, and people are hit well after they took cover. A player whose picture is later has to aim ahead.
-const KEPT: usize = 6;
+/// A shot finds the bodies where its shooter saw them, up to this long before the last tick: 250 ms. Any longer, and people are hit well after they took cover. A player whose picture is later has to aim ahead.
+const LOOKS_BACK: u64 = TICKS_PER_SECOND / 4;
 /// Cells this much farther than a radius are read too, so that no rounding leaves a body out.
 const SPARE: f32 = 0.1;
 
@@ -173,9 +172,8 @@ pub(crate) struct Past(VecDeque<Record>);
 
 impl Past {
     pub(crate) fn record(&mut self, tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) {
-        if self.0.len() == KEPT {
-            self.0.pop_front();
-        }
+        // By tick and not by count: a server that runs late skips some.
+        self.0.retain(|record| tick.0 - record.tick.0 <= LOOKS_BACK);
         self.0.push_back(Record {
             tick,
             bodies: bodies.collect(),
@@ -303,7 +301,7 @@ mod tests {
         }
         let tick = |seen| past.at(Tick(seen)).expect("a record").tick;
         assert_eq!(tick(100), Tick(38));
-        assert_eq!(tick(31), Tick(30));
-        assert_eq!(tick(3), Tick(28));
+        assert_eq!(tick(37), Tick(36));
+        assert_eq!(tick(3), Tick(34));
     }
 }

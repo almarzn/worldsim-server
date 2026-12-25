@@ -10,8 +10,10 @@ use crate::{Body, World, random::Random};
 const REACH: f32 = 100.0;
 /// How far from where it fell a player gets up, in meters, if there is a place.
 const FAR: f32 = 50.0;
-/// How many places are tried for that. Each can take a search for a way, about 0.1 ms.
-const FAR_TRIES: usize = 16;
+/// How many places are tried for that.
+const FAR_TRIES: usize = 256;
+/// How many of them can be new ones: each can take a search for a way, about 0.1 ms.
+const FAR_LOOKS: usize = 16;
 /// What the random numbers are for.
 const FAR_PLACE: u64 = 5 << 32;
 
@@ -58,8 +60,8 @@ impl Places {
         }
     }
 
-    /// A place picked at random, far from `fell` so that nobody gets up in front of whoever put it down. The nearest free
-    /// one if none is found.
+    /// A place picked at random, at least [`FAR`] from `fell` so that nobody gets up in front of whoever put it down. The
+    /// farthest one tried if none is, and any free one if all those tried are taken.
     pub(crate) fn far_from(
         &mut self,
         fell: Vec3,
@@ -68,17 +70,33 @@ impl Places {
         taken: &mut Taken,
     ) -> Option<Vec3> {
         let count = self.offsets.len() as u64;
+        let mut farthest: Option<(f32, Vec3)> = None;
+        let mut looks = 0;
         for _ in 0..FAR_TRIES {
             #[expect(clippy::cast_possible_truncation, reason = "below the length")]
             let number = (self.random.next() % count) as usize;
+            if let Spot::Untried = self.known[number] {
+                if looks == FAR_LOOKS {
+                    continue;
+                }
+                looks += 1;
+            }
             if let Some(place) = self.place(number, world, body)
-                && (place.x - fell.x).hypot(place.y - fell.y) >= FAR
                 && !taken.covers(place)
             {
-                return Some(place);
+                let away = (place.x - fell.x).hypot(place.y - fell.y);
+                if away >= FAR {
+                    return Some(place);
+                }
+                if farthest.is_none_or(|(most, _)| away > most) {
+                    farthest = Some((away, place));
+                }
             }
         }
-        self.free(world, body, taken)
+        match farthest {
+            Some((_, place)) => Some(place),
+            None => self.free(world, body, taken),
+        }
     }
 
     /// The nearest place that nobody stands on. `None` when all are taken.

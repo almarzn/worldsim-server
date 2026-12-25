@@ -12,8 +12,8 @@ const WISH_LASTS: Duration = Duration::from_millis(600);
 const SPEAK_EVERY: Duration = Duration::from_millis(100);
 /// Inputs sent whose answer is still awaited, at most: 5 s of them.
 const AWAITED: usize = 100;
-/// How high above the ground the page aims: the eyes of the zone server.
-const EYES_M: f32 = 1.2;
+/// How high above the ground the page aims: the chest of whoever stands there.
+const CHEST_M: f32 = 1.2;
 
 /// A message of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -141,8 +141,7 @@ impl Relay {
         let Some(own) = self.client.view().own() else {
             return;
         };
-        let point = Vec3::new(east, north, own.state.position.z + EYES_M);
-        // A tick before the first one counts as the first one. The client refuses one that it has not heard of.
+        let point = Vec3::new(east, north, own.state.position.z + CHEST_M);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,

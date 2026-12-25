@@ -253,7 +253,7 @@ fn another_device_takes_the_player_and_the_page_can_take_it_back() {
 }
 
 #[test]
-fn a_shot_of_the_page_is_fired_once_at_eye_height_above_the_ground_of_the_player() {
+fn a_shot_of_the_page_is_fired_once_at_chest_height_above_the_ground_of_the_player() {
     let mut world = World::new();
     world.server.ground = 30.0;
     let mut player = world.player(2, 1);
