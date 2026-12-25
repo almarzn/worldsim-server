@@ -62,31 +62,31 @@ impl Body {
     pub(crate) fn fits(self, world: &dyn Collisions, feet: Vec3) -> Option<Vec3> {
         let feet = on_ground(world, feet)?;
         let clear = world.contacts(self.around(feet, 0.0)).is_empty()
-            || self.deepest(world, feet).is_none();
+            || self.overlap(world, feet).is_none();
         clear.then_some(feet)
     }
 
-    /// The overlap that is the worst, if any is more than a touch.
-    fn deepest(self, world: &dyn Collisions, feet: Vec3) -> Option<Contact> {
-        // Balls of the body's radius from the feet to the head, at most a radius apart.
+    /// An overlap that is more than a touch, the worst of its ball.
+    ///
+    /// Balls of the body's radius, from the feet to the head, stand for it. A wall is found where
+    /// it is. An edge that sticks out between two balls can come a quarter of a radius closer.
+    fn overlap(self, world: &dyn Collisions, feet: Vec3) -> Option<Contact> {
         let span = self.height - 2.0 * self.radius;
-        let mut deepest: Option<Contact> = None;
         let mut above = 0.0;
         loop {
             let ball = Ball {
                 center: raise(feet, self.radius + above),
                 radius: self.radius,
             };
-            for contact in world.contacts(ball) {
-                if contact.depth > TOUCH && deepest.is_none_or(|worst| contact.depth > worst.depth)
-                {
-                    deepest = Some(contact);
-                }
+            let worst = world
+                .contacts(ball)
+                .into_iter()
+                .filter(|contact| contact.depth > TOUCH)
+                .max_by(|a, b| a.depth.total_cmp(&b.depth));
+            if worst.is_some() || above >= span {
+                return worst;
             }
-            if above >= span {
-                return deepest;
-            }
-            above = (above + self.radius).min(span);
+            above = (above + 1.5 * self.radius).min(span);
         }
     }
 }
@@ -114,7 +114,8 @@ pub fn walk(world: &dyn Collisions, body: Body, from: Vec3, east: f32, north: f3
     if !(length > 0.0 && length.is_finite()) {
         return from;
     }
-    // Half a radius at a time: a walker cannot jump over a wall, or over a hole that wide.
+    // Half a radius at a time. A wall is at least a radius from where a move starts, so the
+    // center cannot get past it, nor over a hole wider than a move.
     let stride = body.radius / 2.0;
     let mut moves = 0;
     while moves < MOST_MOVES && f32::from(moves) * stride < length {
@@ -172,14 +173,13 @@ fn settle(
 ) -> Option<Vec3> {
     let mut to = Vec3::new(from.x + east, from.y + north, from.z);
     if !open {
-        for _ in 0..4 {
-            let Some(contact) = body.deepest(world, to) else {
-                break;
-            };
+        let mut pushes = 0;
+        while let Some(contact) = body.overlap(world, to) {
             let flat = contact.normal.x.hypot(contact.normal.y);
-            if flat < 0.1 {
+            if pushes == 4 || flat < 0.1 {
                 return None;
             }
+            pushes += 1;
             let push = (contact.depth + GAP) / flat / flat;
             to.x += contact.normal.x * push;
             to.y += contact.normal.y * push;
@@ -191,19 +191,6 @@ fn settle(
         if moved_east.hypot(moved_north) > asked + GAP || forward < -GAP {
             return None;
         }
-        if body.deepest(world, to).is_some() {
-            return None;
-        }
     }
-    let to = on_ground(world, to)?;
-    // The center never goes through a surface, however thin.
-    let half = body.height / 2.0;
-    if !open
-        && world
-            .first_hit(raise(from, half), raise(to, half))
-            .is_some()
-    {
-        return None;
-    }
-    Some(to)
+    on_ground(world, to)
 }

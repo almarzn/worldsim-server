@@ -54,6 +54,16 @@ struct Player {
     heard: Tick,
 }
 
+/// The square of 16 m around a position, by row.
+fn neighborhood(position: Vec3) -> (i32, i32) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a map is a few kilometers wide"
+    )]
+    let along = |value: f32| (value / 16.0).floor() as i32;
+    (along(position.y), along(position.x))
+}
+
 pub struct Simulation {
     world: World,
     body: Body,
@@ -158,7 +168,11 @@ impl Simulation {
         #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
         let per_second = TICKS_PER_SECOND as f32;
         let stride = self.body.top_speed() / per_second;
-        for player in self.players.values_mut() {
+        // Neighbors walk one after the other, so that the world around them is still in the cache.
+        // Nobody is in anybody's way, so the order changes nothing else.
+        let mut players: Vec<&mut Player> = self.players.values_mut().collect();
+        players.sort_by_cached_key(|player| neighborhood(player.position));
+        for player in players {
             if self.tick.0 - player.heard.0 >= STOPS_AFTER {
                 player.wish = Wish::STAY;
             }
