@@ -310,7 +310,7 @@ fn each_seed_gives_its_own_car_and_always_the_same_one() {
     for (seed, ride) in (0..).zip(&rides) {
         assert_eq!(world.ride(seed), Some(*ride));
         assert_eq!(ride.kind, kind("car"));
-        assert!((3.8..=4.8).contains(&ride.length), "{ride:?}");
+        assert_eq!(ride.length, 4.3);
         assert!((ride.width - 1.8).abs() < f32::EPSILON, "{ride:?}");
         assert!((30.0..=42.0).contains(&ride.top_speed), "{ride:?}");
         assert!((1.5..=2.5).contains(&ride.gains), "{ride:?}");

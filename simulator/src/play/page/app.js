@@ -477,8 +477,7 @@ document.addEventListener("visibilitychange", () => {
 // The page moves the car at once, and the zone server checks where it went. When the server decides otherwise, its
 // `placed` changes, and the page starts again from there.
 
-// The longest and the slowest car that the server has: it takes whatever this one does.
-const LONG_M = 4.8;
+// The slowest car that the server has: it takes whatever this one does.
 const TOP_SPEED = 30;
 const PUSH = 5; // meters per second, per second
 const BRAKES = 9;
@@ -493,9 +492,8 @@ const DRIVE_EVERY_MS = 50;
 // A page whose car has stood for this long says nothing of it any more, and shows it where the server has it: the same
 // player may drive on another page.
 const LETS_GO_MS = 700;
-// A crash is worked out as the zone server does. The boxes are those of the shortest car, so that the server sees every
-// crash that the page shows. Its answer comes within WAITS_MS, or there was none.
-const SHORT_M = 3.8;
+// A crash is worked out as the zone server does, from a slightly deeper overlap, so that the server sees every crash that
+// the page shows. Its answer comes within WAITS_MS, or there was none.
 const BRUSH_M = 0.15;
 const BOUNCE = 0.2;
 const SLIDES = 6; // meters per second, per second
@@ -557,9 +555,9 @@ function showRide() {
 // The place that the walls leave between them and the car, in meters. Below 0, it is in one.
 function room(x, y, heading) {
   const wide = CAR_WIDE_M / 2;
-  const reach = LONG_M / 2 - wide;
+  const reach = CAR_LONG_M / 2 - wide;
   let least = Infinity;
-  for (const [ax, ay, bx, by, , , keep] of wallsAround(x, y, LONG_M)) {
+  for (const [ax, ay, bx, by, , , keep] of wallsAround(x, y, CAR_LONG_M)) {
     // The middle of the car stays on the ground. All of it stays out of the obstacles.
     const obstacle = keep > EDGE_M * 2;
     for (const along of obstacle ? [-reach, -reach / 2, 0, reach / 2, reach] : [0]) {
@@ -585,14 +583,14 @@ function carsAround(now) {
 // The way from one car to another that it touches, and how deep. `null` if they are apart.
 function overlap(one, other) {
   const [east, north] = [other.x - one.x, other.y - one.y];
-  if (Math.hypot(east, north) > SHORT_M + CAR_WIDE_M) return null;
+  if (Math.hypot(east, north) > CAR_LONG_M + CAR_WIDE_M) return null;
   const axes = ({ heading }) => {
     const [cos, sin] = [Math.cos(heading), Math.sin(heading)];
     return [[cos, sin], [-sin, cos]];
   };
   const [mine, theirs] = [axes(one), axes(other)];
   const reach = ([long, wide], x, y) =>
-    (Math.abs(long[0] * x + long[1] * y) * SHORT_M + Math.abs(wide[0] * x + wide[1] * y) * CAR_WIDE_M) / 2;
+    (Math.abs(long[0] * x + long[1] * y) * CAR_LONG_M + Math.abs(wide[0] * x + wide[1] * y) * CAR_WIDE_M) / 2;
   let least = null;
   for (const [x, y] of [...mine, ...theirs]) {
     const apart = east * x + north * y;
@@ -690,11 +688,15 @@ function obey(next) {
     const [id, x, y, east, north, heading] = next.ride;
     const goes = east * Math.cos(heading) + north * Math.sin(heading);
     const follows = wheel !== null && wheel.placed === next.placed;
+    // Nobody drives on this page. It leaves a car that was hit to the server, or to the page that does.
+    const quiet = wheel !== null && wheel.stands > LETS_GO_MS;
     wheel = {
-      id, placed: next.placed, x, y, heading, steer: 0, owed: 0,
+      id, placed: next.placed, x, y, heading, steer: 0,
+      // The state is from a moment ago. The car has slid on since.
+      owed: wheel && !follows && !quiet ? Math.min(MOST_LEAD_MS, next.age ?? 0) : 0,
       // What is left of a crash is a slide. A page that takes over a moving car goes on.
-      speed: follows || wheel ? 0 : goes,
-      slide: wheel && !follows ? { east, north } : { east: 0, north: 0 },
+      speed: wheel ? 0 : goes,
+      slide: wheel && !follows && !quiet ? { east, north } : { east: 0, north: 0 },
       waits: 0,
       cars: [],
       stands: wheel ? wheel.stands : LETS_GO_MS + 1,
@@ -1042,7 +1044,7 @@ function sprite(direction, { radius, color, mark }) {
   return picture;
 }
 
-// Every car is drawn at this size, in meters: a state does not say how long one is.
+// The size of every car, in meters.
 const CAR_LONG_M = 4.3;
 const CAR_WIDE_M = 1.8;
 

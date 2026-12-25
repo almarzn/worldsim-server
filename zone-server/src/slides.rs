@@ -1,5 +1,5 @@
 //! The rides of the traffic that a crash pushed off their way. The traffic keeps the place of each on its lane. The ride
-//! slides, stands for a moment, then goes back to that place and drives on.
+//! slides, stands for a moment, then goes back the way it came to that place, and drives on.
 
 use std::collections::BTreeMap;
 
@@ -20,9 +20,25 @@ const BACK: f32 = 2.0 / TICKS_PER_SECOND as f32;
 
 struct Slide {
     at: Placed,
+    /// Where it came by, from its place on the lane. No wall is on this way, as it might be on the straight one.
+    way: Vec<RideState>,
     /// Ticks since it stands.
     stood: u64,
     slides: bool,
+}
+
+impl Slide {
+    /// Whether it goes back at last, whatever is in its way.
+    fn gives_up_waiting(&self) -> bool {
+        self.stood >= STANDS_FOR + WAITS_FOR
+    }
+
+    fn note(&mut self) {
+        let last = self.way.last().map(|state| state.position);
+        if last.is_none_or(|last| self.at.gone(last) >= BACK) {
+            self.way.push(self.at.state);
+        }
+    }
 }
 
 /// By the numbers of the rides in the traffic.
@@ -39,9 +55,10 @@ impl Slides {
         self.0.values().map(|slide| &slide.at)
     }
 
-    pub(crate) fn sliding(&self) -> impl Iterator<Item = usize> + '_ {
-        let sliding = self.0.iter().filter(|(_, slide)| slide.slides);
-        sliding.map(|(&number, _)| number)
+    /// Those that can touch others of the traffic, which keep apart by themselves on their lanes.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> + '_ {
+        let all = self.0.iter().filter(|(_, slide)| !slide.gives_up_waiting());
+        all.map(|(&number, _)| number)
     }
 
     /// `hit` is where the ride was for everyone, and `after` what the crash did to it.
@@ -53,70 +70,101 @@ impl Slides {
         hit: Placed,
         after: RideState,
     ) {
-        let mut at = hit;
-        knock(world, &mut at, after);
         traffic.hold(number, true);
-        let slide = Slide {
-            at,
+        let slide = self.0.entry(number).or_insert_with(|| Slide {
+            at: hit,
+            way: Vec::new(),
             stood: 0,
             slides: true,
-        };
-        self.0.insert(number, slide);
+        });
+        slide.note();
+        knock(world, &mut slide.at, after);
+        slide.stood = 0;
+        slide.slides = true;
     }
 
-    /// One tick. `free` says whether a ride of the traffic can be somewhere without touching anything.
+    /// One tick. `free` says whether a ride can be somewhere without touching anything but the traffic.
     pub(crate) fn step(
         &mut self,
         world: &World,
         traffic: &mut dyn Traffic,
-        free: impl Fn(&dyn Traffic, usize, &Placed) -> bool,
+        free: impl Fn(&Placed) -> bool,
     ) {
+        if self.0.is_empty() {
+            return;
+        }
+        // Where everyone sees them.
+        let mut shown: Vec<Placed> = traffic
+            .states()
+            .iter()
+            .enumerate()
+            .map(|(number, state)| Placed {
+                ride: *traffic.ride(number),
+                state: *self.shown(number, state),
+            })
+            .collect();
         self.0.retain(|&number, one| {
-            if one.slides {
-                one.slides = slide(world, &mut one.at);
-                return true;
-            }
-            one.stood += 1;
-            one.at.state.velocity = Vec3::default();
-            if one.stood < STANDS_FOR {
-                return true;
-            }
-            let home = traffic.states()[number];
-            let next = toward(&one.at.state, &home);
-            let there = Placed {
-                state: next,
-                ..one.at
-            };
-            if one.stood < STANDS_FOR + WAITS_FOR && !free(traffic, number, &there) {
-                return true;
-            }
-            // Once on its way, it waits anew for whatever comes next.
-            if one.stood < STANDS_FOR + WAITS_FOR {
-                one.stood = STANDS_FOR;
-            }
-            one.at.state = next;
-            let back = next.position == home.position;
-            if back {
+            let stays = one.step(world, |there| {
+                let mut others = shown.iter().enumerate();
+                free(there) && others.all(|(other, at)| other == number || !there.touches(at))
+            });
+            shown[number] = one.at;
+            if !stays {
                 traffic.hold(number, false);
             }
-            !back
+            stays
         });
     }
 }
 
-/// One tick of the way from `state` to `home`, turning in proportion.
-fn toward(state: &RideState, home: &RideState) -> RideState {
-    let (from, to) = (state.position, home.position);
+impl Slide {
+    /// `false` once it is back in its place.
+    fn step(&mut self, world: &World, free: impl Fn(&Placed) -> bool) -> bool {
+        if self.slides {
+            self.slides = slide(world, &mut self.at);
+            self.note();
+            return true;
+        }
+        self.stood += 1;
+        self.at.state.velocity = Vec3::default();
+        if self.stood < STANDS_FOR {
+            return true;
+        }
+        let Some(goal) = self.way.last() else {
+            return false;
+        };
+        let there = Placed {
+            state: toward(&self.at.state, goal),
+            ..self.at
+        };
+        if !self.gives_up_waiting() {
+            if !free(&there) {
+                return true;
+            }
+            // On its way, it waits anew for whatever comes next.
+            self.stood = STANDS_FOR;
+        }
+        if there.state.position == goal.position {
+            self.way.pop();
+        }
+        self.at = there;
+        !self.way.is_empty()
+    }
+}
+
+/// One tick of the way from `state` to `goal`, turning in proportion.
+fn toward(state: &RideState, goal: &RideState) -> RideState {
+    let (from, to) = (state.position, goal.position);
     let (east, north, up) = (to.x - from.x, to.y - from.y, to.z - from.z);
     let far = east.hypot(north);
     if far <= BACK {
         return RideState {
             velocity: Vec3::default(),
-            ..*home
+            ..*goal
         };
     }
     let share = BACK / far;
-    let turn = home.heading - state.heading;
+    let turn = goal.heading - state.heading;
     let turn = turn.sin().atan2(turn.cos());
     #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
     let per_second = share * TICKS_PER_SECOND as f32;

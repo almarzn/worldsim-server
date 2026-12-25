@@ -15,7 +15,7 @@ use worldsim_navigation::Lanes;
 
 use crate::{
     Blow, Body, Harm, Judge, World,
-    crash::{Placed, crash},
+    crash::{Placed, crash, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
@@ -195,7 +195,7 @@ pub struct Simulation {
     slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
-    /// Each ride in motion and whoever it touches: one that passes over someone hits once.
+    /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
     run_over: BTreeSet<(EntityId, EntityId)>,
     harms: Vec<Harm>,
     /// Who was harmed, and by whom, still to be told before the characters think.
@@ -510,19 +510,9 @@ impl Simulation {
                     .map(|(_, at)| at)
                     .collect();
             let radius = self.body.radius();
-            self.slides.step(world, traffic, |traffic, number, there| {
-                let others = traffic.states().iter().enumerate();
+            self.slides.step(world, traffic, |there| {
                 boxes.iter().all(|one| !there.touches(one))
                     && on_foot.iter().all(|&at| there.away(at) > radius)
-                    && others
-                        .filter(|&(other, _)| other != number)
-                        .all(|(other, state)| {
-                            let ride = *traffic.ride(other);
-                            !there.touches(&Placed {
-                                ride,
-                                state: *state,
-                            })
-                        })
             });
         }
         // From west to east, with the largest reach of all, so that each looks only at those near it.
@@ -532,11 +522,18 @@ impl Simulation {
             .map(|(number, one)| (one.state.position.x, number))
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let reach = boxes.iter().map(Placed::reach).fold(0.0, f32::max);
+        let longest =
+            |(number, one): (usize, &Placed)| one.reach() + one.gone(self.parked.from(number));
+        let reach = boxes.iter().enumerate().map(longest).fold(0.0, f32::max);
         for (at, &(x, one)) in order.iter().enumerate() {
             let near = order[at + 1..].iter();
             for &(_, other) in near.take_while(|&&(east, _)| east <= x + 2.0 * reach) {
-                if let Some([first, second]) = crash(&self.parked.at(one), &self.parked.at(other)) {
+                if let Some([first, second]) = meet(
+                    &self.parked.at(one),
+                    self.parked.from(one),
+                    &self.parked.at(other),
+                    self.parked.from(other),
+                ) {
                     self.parked.knock(world, one, first, self.tick);
                     self.parked.knock(world, other, second, self.tick);
                 }
@@ -545,7 +542,7 @@ impl Simulation {
         let Some(traffic) = self.traffic.as_deref_mut() else {
             return;
         };
-        let sliding: Vec<usize> = self.slides.sliding().collect();
+        let sliding: Vec<usize> = self.slides.numbers().collect();
         for number in 0..traffic.states().len() {
             let own = shown(traffic, &self.slides, number);
             let (x, reach) = (own.state.position.x, reach + own.reach());
@@ -553,7 +550,12 @@ impl Simulation {
             let near = order[first..].iter();
             for &(_, one) in near.take_while(|&&(east, _)| east <= x + reach) {
                 let hit = shown(traffic, &self.slides, number);
-                if let Some([first, second]) = crash(&self.parked.at(one), &hit) {
+                if let Some([first, second]) = meet(
+                    &self.parked.at(one),
+                    self.parked.from(one),
+                    &hit,
+                    hit.state.position,
+                ) {
                     self.parked.knock(world, one, first, self.tick);
                     self.slides.knock(world, traffic, number, hit, second);
                 }
@@ -574,18 +576,24 @@ impl Simulation {
         let radius = self.body.radius();
         let mut touching = BTreeSet::new();
         let mut blows = Vec::new();
-        for (driver, placed) in self.parked.driven() {
+        for (driver, placed, was) in self.parked.driven() {
             let velocity = placed.state.velocity;
             let speed = velocity.x.hypot(velocity.y);
-            if speed < HARMS_FROM {
-                continue;
-            }
+            let steps = steps(placed.gone(was));
             for (target, at) in on_foot(&self.players, &self.parked, self.inhabitants.as_ref()) {
-                if placed.away(at) > radius || (at.z - placed.state.position.z).abs() > LEVEL {
+                let hits = (1..=steps).any(|step| {
+                    let on = placed.on_the_way(was, share(step, steps));
+                    on.away(at) <= radius && (at.z - on.state.position.z).abs() <= LEVEL
+                });
+                if !hits {
                     continue;
                 }
-                touching.insert((driver, target));
-                if !self.run_over.contains(&(driver, target)) {
+                // Until it leaves them, whatever its speed becomes.
+                let again = self.run_over.contains(&(driver, target));
+                if again || speed >= HARMS_FROM {
+                    touching.insert((driver, target));
+                }
+                if !again && speed >= HARMS_FROM {
                     let share = (speed - HARMS_FROM) / (KILLS_FROM - HARMS_FROM);
                     #[expect(
                         clippy::cast_possible_truncation,

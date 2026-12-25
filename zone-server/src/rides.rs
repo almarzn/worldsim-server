@@ -40,6 +40,12 @@ const BESIDE: f32 = 0.2;
 /// In seconds.
 #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
 const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
+/// How much of the way to the speed of this tick the pace goes in each. It averages over about 5 ticks.
+const PACE: f32 = 0.2;
+/// How far the velocity that a driver claims may be from its pace: this much, and a share of the pace, in meters per
+/// second. Packets come late and together, and one brakes, speeds up and turns.
+const CLAIM_SLACK: f32 = 4.0;
+const CLAIM_SHARE: f32 = 0.35;
 /// What the random numbers are for.
 const PARKED: u64 = 7 << 32;
 
@@ -53,6 +59,8 @@ struct Seat {
     bank: f32,
     /// How fast the ride went by the last motion taken. A driver whose packets come late was never slower than that.
     velocity: Vec3,
+    /// How fast the ride really goes, over the last few ticks, by where its motions led.
+    pace: Vec3,
     /// The tick of its last motion, or else of boarding.
     heard: Tick,
 }
@@ -61,6 +69,8 @@ struct Parked {
     at: Placed,
     /// A crash pushed it, and its driver has not moved it since.
     slides: bool,
+    /// Where it was before the motion of this tick, if it made one.
+    from: Option<Vec3>,
     /// Where it was at the start.
     home: RideState,
     /// Since when nobody is aboard.
@@ -107,6 +117,26 @@ fn flat_speed(state: &RideState) -> f32 {
     state.velocity.x.hypot(state.velocity.y)
 }
 
+fn toward(pace: Vec3, went: Vec3) -> Vec3 {
+    Vec3::new(
+        pace.x + (went.x - pace.x) * PACE,
+        pace.y + (went.y - pace.y) * PACE,
+        pace.z + (went.z - pace.z) * PACE,
+    )
+}
+
+/// The velocity that a driver claims, or else its pace: a crash and the harm it does go by it, so a driver must not
+/// make it up.
+fn believed(claimed: Vec3, pace: Vec3, top: f32) -> Vec3 {
+    let speed = pace.x.hypot(pace.y);
+    let off = (claimed.x - pace.x).hypot(claimed.y - pace.y);
+    if off <= CLAIM_SLACK + CLAIM_SHARE * speed {
+        return claimed;
+    }
+    let share = (top / speed.max(top)).min(1.0);
+    Vec3::new(pace.x * share, pace.y * share, 0.0)
+}
+
 impl Rides {
     /// Up to `count` rides of `universe`, beside the lanes nearest the start, on the ground, clear of the walls and out
     /// of the way of every lane. One for which no place is found is left out.
@@ -144,6 +174,7 @@ impl Rides {
                 rides.all.push(Parked {
                     at: Placed { ride, state },
                     slides: false,
+                    from: None,
                     home: state,
                     left: Tick(0),
                     seat: None,
@@ -233,6 +264,12 @@ impl Rides {
         })
     }
 
+    /// Where a ride was before the motion of this tick.
+    pub(crate) fn from(&self, number: usize) -> Vec3 {
+        let parked = &self.all[number];
+        parked.from.unwrap_or(parked.at.state.position)
+    }
+
     /// Each ride where it is, in the order of the numbers that [`Self::knock`] takes.
     pub(crate) fn boxes(&self) -> impl Iterator<Item = &Placed> {
         self.all.iter().map(|parked| &parked.at)
@@ -242,23 +279,27 @@ impl Rides {
         self.all[number].at
     }
 
-    /// Those with someone at the wheel.
-    pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, &Placed)> {
+    /// Those with someone at the wheel, and where each was before the motion of this tick.
+    pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, Placed, Vec3)> {
         self.drivers
             .iter()
-            .map(|(&driver, &number)| (driver, &self.all[number].at))
+            .map(|(&driver, &number)| (driver, self.at(number), self.from(number)))
     }
 
     /// What a crash did to a ride. Its driver starts again from there, as after a correction.
     pub(crate) fn knock(&mut self, world: &World, number: usize, after: RideState, tick: Tick) {
         let parked = &mut self.all[number];
+        // One that was left already goes home when it was due, however often it is pushed.
+        if parked.at.state == parked.home {
+            parked.left = tick;
+        }
         knock(world, &mut parked.at, after);
         parked.slides = true;
+        parked.from = None;
         if let Some(seat) = &mut parked.seat {
             seat.placed = tick;
             seat.velocity = after.velocity;
-        } else {
-            parked.left = tick;
+            seat.pace = after.velocity;
         }
     }
 
@@ -309,6 +350,10 @@ impl Rides {
         }
         for parked in self.all.iter_mut().filter(|parked| parked.slides) {
             parked.slides = slide(world, &mut parked.at);
+            if let Some(seat) = &mut parked.seat {
+                seat.velocity = parked.at.state.velocity;
+                seat.pace = seat.velocity;
+            }
         }
         // In the order of their IDs: the lowest one gets a ride that two ask for.
         for (&player_id, player) in players.iter_mut() {
@@ -339,6 +384,7 @@ impl Rides {
                     placed: tick,
                     bank: 0.0,
                     velocity: Vec3::default(),
+                    pace: Vec3::default(),
                     heard: tick,
                 });
                 parked.at.state.velocity = Vec3::default();
@@ -356,7 +402,9 @@ impl Rides {
             return;
         };
         seat.bank = (seat.bank + 1.0).min(MOST_BANKED);
+        parked.from = None;
         let Some(mut motion) = motion.filter(|motion| motion.placed == seat.placed) else {
+            seat.pace = toward(seat.pace, Vec3::default());
             if tick.0 - seat.heard.0 >= STOPS_AFTER && !parked.slides {
                 parked.at.state.velocity = Vec3::default();
             }
@@ -374,12 +422,23 @@ impl Rides {
             .judge(world, &parked.at.ride, &from, &mut motion, time);
         if let Some(cost) = cost {
             seat.bank = (seat.bank - cost / TICK).max(0.0);
-            parked.at.state.position = motion.position;
-            parked.at.state.velocity = motion.velocity;
+            let was = parked.at.state.position;
+            parked.from = Some(was);
+            let to = motion.position;
+            let went = Vec3::new(
+                (to.x - was.x) / TICK,
+                (to.y - was.y) / TICK,
+                (to.z - was.z) / TICK,
+            );
+            seat.pace = toward(seat.pace, went);
+            parked.at.state.position = to;
+            parked.at.state.velocity =
+                believed(motion.velocity, seat.pace, parked.at.ride.top_speed);
             parked.at.state.heading = motion.heading;
             seat.velocity = motion.velocity;
         } else {
             seat.velocity = Vec3::default();
+            seat.pace = Vec3::default();
             parked.at.state.velocity = Vec3::default();
             seat.placed = tick;
         }

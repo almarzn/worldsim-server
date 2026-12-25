@@ -15,6 +15,11 @@
 (*    never pushed out of.                                                  *)
 (*  - Ends: every contact ends.                                             *)
 (*                                                                          *)
+(* A crash of the zone of `a` takes `a` back to before its push, while `b`  *)
+(* may have taken its own: AlsoFirst then fails. A push that such a zone    *)
+(* left on its way can also arrive during the next contact, and then `a` is *)
+(* pushed twice out of that one. Both are accepted.                         *)
+(*                                                                          *)
 (* The network loses, repeats and reorders everything. A message that is    *)
 (* never taken is lost.                                                     *)
 (*                                                                          *)
@@ -25,6 +30,7 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS
     MaxContacts, MaxMoves, MaxCrashes,
+    CanPart,        \* the two can come apart before any push
     WaitForAnswer,  \* no new decision before the answer
     LookAfter,      \* a state of `b` from before the answer decides nothing
     CheckSeen,      \* `b` ignores a push decided from a state before the last push it took
@@ -76,6 +82,11 @@ Meet ==
     /\ contacts' = contacts + 1 /\ touching' = TRUE
     /\ states' = Then(contacts + 1)
     /\ UNCHANGED <<last, pushedB, zoneA, pushes, answers, moves, crashes>>
+
+Part ==
+    /\ CanPart /\ touching /\ touching' = FALSE
+    /\ states' = Then(0)
+    /\ UNCHANGED <<contacts, last, pushedB, zoneA, pushes, answers, moves, crashes>>
 
 \* A push that `b` ignores is answered too, or it would be sent for ever.
 Take(m) ==
@@ -144,7 +155,7 @@ CrashA ==
 
 ----------------------------------------------------------------------------
 Next ==
-    \/ Meet \/ MoveB \/ Decide \/ Send \/ MoveA \/ CrashA
+    \/ Meet \/ Part \/ MoveB \/ Decide \/ Send \/ MoveA \/ CrashA
     \/ \E m \in pushes : Take(m) \/ Lose(m)
     \/ \E t \in 1..now : See(t)
     \/ \E m \in answers : Hear(m)
@@ -159,6 +170,9 @@ Spec ==
 OnceEach == \A c \in Contacts : pushedA[c] <= 1 /\ pushedB[c] <= 1
 
 NeverAlone == \A c \in Contacts : pushedA[c] > 0 ~> pushedB[c] > 0
+
+\* The other way round. A crash of the zone of `a` breaks it.
+AlsoFirst == \A c \in Contacts : pushedB[c] > 0 ~> pushedA[c] > 0
 
 Ends == touching ~> ~touching
 =============================================================================

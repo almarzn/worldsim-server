@@ -183,7 +183,7 @@ impl Game {
         }
     }
 
-    /// Takes the ride to `goal` half a meter at a time, saying that it stands.
+    /// Takes the ride to `goal` half a meter at a time, and stops there.
     fn take_to(&mut self, ride: EntityId, goal: Vec3, heading: f32) {
         loop {
             let at = self.state(ride).position;
@@ -198,8 +198,12 @@ impl Game {
                 "refused at {to:?}"
             );
             if left <= 0.5 {
-                return;
+                break;
             }
+        }
+        // Until the zone believes that it stands.
+        for _ in 0..4 {
+            self.say(ride, self.state(ride).position, Vec3::default(), heading);
         }
     }
 }

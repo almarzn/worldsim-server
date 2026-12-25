@@ -188,3 +188,165 @@ fn a_ride_pushed_against_a_wall_stops_there() {
     assert_eq!(speed(&pushed), 0.0);
     assert!((WALL_X - 3.0..WALL_X - 0.9).contains(&front), "{pushed:?}");
 }
+
+/// The driver on a road with traffic, in the way of a queue that has come to wait for it.
+fn queue(rides: usize) -> Game {
+    let mut game = Game::new(1);
+    let traffic = Following::new(&Roads, road(), rides, flat_world().start);
+    game.simulation = game.simulation.driven_by(Box::new(traffic));
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(0.0, LANE, 0.0), 0.0);
+    game.wait(Some(RIDE), 160 * SECOND);
+    game
+}
+
+/// The lane to the east.
+const LANE: f32 = -1.75;
+
+/// Backs off, then runs into the front of the queue at up to `speed`.
+fn ram(game: &mut Game, back: f32, speed: f32) {
+    let at = game.state(RIDE).position;
+    game.take_to(RIDE, Vec3::new(at.x + back, at.y, 0.0), 0.0);
+    let placed = game.placed(DRIVER);
+    let mut goes: f32 = 0.0;
+    while game.placed(DRIVER) == placed {
+        goes = (goes + 6.0 * TICK).min(speed);
+        let own = game.state(RIDE);
+        let velocity = Vec3::new(-goes, 0.0, 0.0);
+        game.say(RIDE, ahead(&own, -goes * TICK), velocity, 0.0);
+    }
+}
+
+#[test]
+fn a_long_motion_jumps_over_no_ride_and_no_person() {
+    for person in [false, true] {
+        let mut game = Game::new(2);
+        let target = game.state(SECOND_RIDE).position;
+        let spot = if person {
+            Vec3::new(target.x, -12.0, 0.0)
+        } else {
+            target
+        };
+        game.board(DRIVER, RIDE);
+        game.take_to(RIDE, Vec3::new(spot.x - 7.0, spot.y, 0.0), 0.0);
+        if person {
+            let input = game.input(OTHER, None, None);
+            game.simulation.enter(&input, spot);
+        }
+        game.wait(Some(RIDE), 9);
+        let (own, placed) = (game.state(RIDE), game.placed(DRIVER));
+        game.say(RIDE, ahead(&own, 14.0), Vec3::default(), 0.0);
+        if person {
+            assert_eq!(game.simulation.harms().len(), 1);
+        } else {
+            assert_ne!(game.placed(DRIVER), placed);
+            assert!(game.state(RIDE).position.x < spot.x);
+            assert!(speed(&game.state(SECOND_RIDE)) > 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_driver_who_lies_about_its_speed_does_the_harm_of_the_true_one() {
+    let mut harms = Vec::new();
+    for claimed in [30.0, 0.0] {
+        let mut game = Game::new(1);
+        game.board(DRIVER, RIDE);
+        let spot = Vec3::new(40.0, -12.0, 0.0);
+        game.take_to(RIDE, Vec3::new(-60.0, -12.0, 0.0), 0.0);
+        if claimed > 0.0 {
+            game.speed_up(RIDE, claimed, 6.0);
+        }
+        let input = game.input(OTHER, None, None);
+        game.simulation.enter(&input, spot);
+        while game.state(RIDE).position.x < 50.0 {
+            let own = game.state(RIDE);
+            game.say(RIDE, ahead(&own, 1.5), Vec3::new(claimed, 0.0, 0.0), 0.0);
+            harms.extend(game.simulation.harms().iter().map(|harm| harm.harm));
+        }
+    }
+    assert_eq!(harms, [100, 100]);
+
+    // And one that claims to go fast on the spot does the harm of a slow one.
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    let spot = game.state(RIDE);
+    let input = game.input(OTHER, None, None);
+    game.simulation.enter(&input, ahead(&spot, 3.5));
+    for tick in 1..60_u8 {
+        let claimed = Vec3::new(f32::from(tick) * 0.3, 0.0, 0.0);
+        game.say(RIDE, spot.position, claimed, 0.0);
+    }
+    game.say(RIDE, ahead(&spot, 1.4), Vec3::new(18.0, 0.0, 0.0), 0.0);
+    assert!(game.player(OTHER).health.percent() > 50);
+}
+
+#[test]
+fn a_ride_that_stays_on_someone_harms_them_once() {
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    let input = game.input(OTHER, None, None);
+    game.simulation.enter(&input, game.state(RIDE).position);
+    let mut harms = 0;
+    for tick in 0..100 {
+        let (goes, way) = (
+            if tick % 2 == 0 { 3.1 } else { 2.9 },
+            if tick / 4 % 2 == 0 { 1.0 } else { -1.0 },
+        );
+        let own = game.state(RIDE);
+        let velocity = Vec3::new(goes * way, 0.0, 0.0);
+        game.say(RIDE, ahead(&own, 0.15 * way), velocity, 0.0);
+        harms += game.simulation.harms().len();
+    }
+    assert_eq!(harms, 1);
+}
+
+#[test]
+fn a_ride_left_in_the_traffic_goes_home_after_two_minutes_however_often_it_is_pushed() {
+    let mut game = queue(12);
+    ram(&mut game, 30.0, 15.0);
+    game.wait(Some(RIDE), 3 * SECOND);
+    game.wait(None, 1);
+    assert_eq!(game.player(DRIVER).aboard, None);
+    assert!((game.state(RIDE).position.y - LANE).abs() < 0.5);
+    game.wait(None, 121 * SECOND);
+    assert!((game.state(RIDE).position.y - LANE).abs() > 1.0);
+}
+
+#[test]
+fn a_ride_that_goes_back_waits_for_the_one_ahead_that_was_pushed_there() {
+    let mut game = queue(12);
+    let mut waiting: Vec<EntityState> = (0..12)
+        .map(|number| game.state(EntityId(FIRST_RIDE + number)))
+        .filter(|state| state.position.x < 0.0 && (state.position.y - LANE).abs() < 0.1)
+        .collect();
+    waiting.sort_by(|a, b| b.position.x.total_cmp(&a.position.x));
+    ram(&mut game, 22.0, 16.0);
+    for _ in 0..20 * SECOND {
+        game.idle(Some(RIDE));
+        let (first, second) = (game.state(waiting[0].id), game.state(waiting[1].id));
+        assert!(clear_of(&first, &second), "{first:?} {second:?}");
+    }
+}
+
+#[test]
+fn a_driver_that_was_hit_and_stood_does_not_start_at_the_speed_of_the_crash() {
+    let mut game = Game::new(2);
+    let target = game.state(SECOND_RIDE).position;
+    game.board(DRIVER, RIDE);
+    game.board(OTHER, SECOND_RIDE);
+    run_up(&mut game, target, 20.0);
+    assert!(drive_into(&mut game));
+    let hit = game.state(SECOND_RIDE).velocity;
+    for _ in 0..6 * SECOND {
+        let input = game.input(OTHER, Some(SECOND_RIDE), None);
+        game.step(&[input]);
+    }
+    let rest = game.state(SECOND_RIDE);
+    assert_eq!(speed(&rest), 0.0);
+    let placed = game.placed(OTHER).expect("at the wheel");
+    let motion = Motion::new(placed, ahead(&rest, hit.x * TICK), hit, 0.0);
+    let input = game.input(OTHER, Some(SECOND_RIDE), motion);
+    game.step(&[input]);
+    assert_eq!(game.state(SECOND_RIDE).position, rest.position);
+}

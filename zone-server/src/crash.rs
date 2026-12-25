@@ -13,6 +13,8 @@ const BRUSH: f32 = 0.1;
 const STUCK: f32 = 0.3;
 /// Two rides this far above each other are on different levels, in meters.
 const LEVEL: f32 = 2.0;
+/// How often to look for a crash on the way of a ride, in meters.
+const STRIDE: f32 = 0.7;
 /// How fast a ride that was hit loses speed, in meters per second, per second.
 const SLIDES: f32 = 6.0;
 /// How far the ground may go up or down in one tick under a ride that slides, in meters.
@@ -101,6 +103,26 @@ impl Placed {
         least
     }
 
+    /// How far the middle is from a point, seen from above.
+    pub(crate) fn gone(&self, was: Vec3) -> f32 {
+        let at = self.state.position;
+        (at.x - was.x).hypot(at.y - was.y)
+    }
+
+    /// The same ride, `share` of the way from `was` to here.
+    pub(crate) fn on_the_way(&self, was: Vec3, share: f32) -> Self {
+        let at = self.state.position;
+        let mut placed = *self;
+        if share < 1.0 {
+            placed.state.position = Vec3::new(
+                was.x + (at.x - was.x) * share,
+                was.y + (at.y - was.y) * share,
+                was.z + (at.z - was.z) * share,
+            );
+        }
+        placed
+    }
+
     pub(crate) fn touches(&self, other: &Self) -> bool {
         self.overlap(other).is_some_and(|(_, depth)| depth > BRUSH)
     }
@@ -132,6 +154,36 @@ pub(crate) fn crash(one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
         ..*state
     };
     Some([moved(&one.state, -share), moved(&other.state, 1.0 - share)])
+}
+
+/// The first crash on the way of two rides, each going straight from where it was, or else where they are now. A motion
+/// can be longer than a ride, so its end alone does not show what it went through.
+pub(crate) fn meet(one: &Placed, was: Vec3, other: &Placed, its: Vec3) -> Option<[RideState; 2]> {
+    if one.reach() + other.reach() + one.gone(was) + other.gone(its)
+        < one.gone(other.state.position)
+    {
+        return None;
+    }
+    let steps = steps(one.gone(was).max(other.gone(its)));
+    (1..=steps).find_map(|step| {
+        let share = share(step, steps);
+        crash(&one.on_the_way(was, share), &other.on_the_way(its, share))
+    })
+}
+
+/// How many times to look on a way of `far` meters, so that nothing as wide as a person is missed.
+pub(crate) fn steps(far: f32) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a motion is a few meters long, and one that is not saturates"
+    )]
+    let steps = (far / STRIDE).ceil() as u16;
+    steps.max(1)
+}
+
+pub(crate) fn share(step: u16, steps: u16) -> f32 {
+    f32::from(step) / f32::from(steps)
 }
 
 /// Gives a ride the state that a crash left it in. It does not go into a wall for it.
