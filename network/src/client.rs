@@ -12,8 +12,12 @@ const INPUT_EVERY: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
 const HELLO_EVERY: Duration = Duration::from_millis(100);
 /// A client that hears nothing at all for this long takes another gateway.
 const SILENCE: Duration = Duration::from_secs(1);
-/// An entity not heard of for this long leaves the view.
-const FORGET_AFTER: Duration = Duration::from_millis(500);
+/// An entity leaves the view when the world went on without it for this many ticks: 500 ms.
+const FORGET_AFTER: u64 = TICKS_PER_SECOND / 2;
+/// When the newest tick goes up by more than this at once, the world had stopped in between: a new zone server starts at
+/// a much later tick than the dead one. It then counts as this many, so that the entities have the time to come back
+/// one after the other.
+const LONGEST_STEP: u64 = 5;
 /// A state this many ticks behind the newest one is not shown. It bounds what the client remembers.
 const TOO_OLD: u64 = TICKS_PER_SECOND;
 /// The most datagrams that one update reads, so that a flood cannot hold it.
@@ -36,15 +40,19 @@ pub enum Connection {
 pub struct Sighting {
     pub state: EntityState,
     pub tick: Tick,
-    heard: Duration,
+    /// [`View::age`] when the client heard of it.
+    heard: u64,
 }
 
-/// What the player sees. The state of an entity never goes back in time.
+/// What the player sees. The state of an entity never goes back in time. When the world stops, because its zone server
+/// died for example, the view stays as it is.
 #[derive(Debug)]
 pub struct View {
     own: EntityId,
     connection: Connection,
     tick: Tick,
+    /// For how many ticks the world went on in front of this client. It stands still when the world does.
+    age: u64,
     applied: Option<Sequence>,
     entities: BTreeMap<EntityId, Sighting>,
 }
@@ -64,7 +72,7 @@ impl View {
         self.applied
     }
 
-    /// The player's own entity, if a state of it was heard lately.
+    /// The player's own entity, if the world has it.
     pub fn own(&self) -> Option<&Sighting> {
         self.entities.get(&self.own)
     }
@@ -127,6 +135,7 @@ impl Client {
                 own: entity,
                 connection: Connection::Connecting,
                 tick: Tick(0),
+                age: 0,
                 applied: None,
                 entities: BTreeMap::new(),
             },
@@ -174,7 +183,7 @@ impl Client {
             self.greet(now);
         }
         self.speak(now, gateway, net);
-        self.expire(now);
+        self.expire();
     }
 
     /// Takes control of a replaced entity again: the next update says hello. It does nothing to a client that was not
@@ -252,7 +261,7 @@ impl Client {
                     applied,
                     entities,
                 },
-            ) => self.show(now, tick, applied, entities),
+            ) => self.show(tick, applied, entities),
             (Link::Connected { .. }, ToClient::Alive) => {}
             (Link::Connected { session, .. }, ToClient::Gone { session: gone })
                 if gone == *session =>
@@ -322,14 +331,9 @@ impl Client {
     }
 
     /// Takes the states that are newer than what was shown of each entity.
-    fn show(
-        &mut self,
-        now: Duration,
-        tick: Tick,
-        applied: Option<Sequence>,
-        entities: Vec<EntityState>,
-    ) {
+    fn show(&mut self, tick: Tick, applied: Option<Sequence>, entities: Vec<EntityState>) {
         let view = &mut self.view;
+        view.age += tick.0.saturating_sub(view.tick.0).min(LONGEST_STEP);
         view.tick = view.tick.max(tick);
         view.applied = view.applied.max(applied);
         if tick.0 + TOO_OLD <= view.tick.0 {
@@ -346,17 +350,17 @@ impl Client {
                 let sighting = Sighting {
                     state,
                     tick,
-                    heard: now,
+                    heard: view.age,
                 };
                 view.entities.insert(state.id, sighting);
             }
         }
     }
 
-    fn expire(&mut self, now: Duration) {
-        let left = &mut self.left;
+    fn expire(&mut self) {
+        let (left, age) = (&mut self.left, self.view.age);
         self.view.entities.retain(|&id, sighting| {
-            let stays = now < sighting.heard + FORGET_AFTER;
+            let stays = age < sighting.heard + FORGET_AFTER;
             if !stays {
                 left.insert(id, sighting.tick);
             }

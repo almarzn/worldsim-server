@@ -315,6 +315,32 @@ fn players_come_back_by_themselves_when_the_zone_restarts_empty() {
     }
 }
 
+#[test]
+fn the_world_stays_on_screen_while_the_zone_is_dead_and_when_a_new_one_starts() {
+    let mut world = World::new(Faults::NONE, 1);
+    for entity in 1..=3 {
+        world.connect(entity, 0);
+    }
+    world.run(2 * SECOND);
+    let nobody_blinks = |world: &mut World, time| {
+        let end = world.now + time;
+        while world.now < end {
+            world.run(STEP);
+            for (n, (client, _)) in world.clients.iter().enumerate() {
+                let view = client.view();
+                let seen = usize::from(view.own().is_some()) + view.others().count();
+                assert_eq!(seen, 3, "client {n}");
+            }
+        }
+    };
+    world.zone.silent = true;
+    nobody_blinks(&mut world, 6 * SECOND);
+    world.zone = Zone::start(world.net.socket(address(100)), world.now);
+    nobody_blinks(&mut world, 2 * SECOND);
+    assert_eq!(world.zone.entities.len(), 3);
+    assert!((0..3).all(|n| world.clients[n].0.view().tick() > world.zone.load));
+}
+
 /// Alone or not, a player whose phone sleeps long enough to be removed is back when it wakes.
 #[test]
 fn a_player_removed_for_silence_plays_again() {
