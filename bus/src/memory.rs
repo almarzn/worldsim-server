@@ -170,6 +170,7 @@ impl WorldBus for MemoryWorldBus {
         let mut network = self.network.0.borrow_mut();
         let held = network.stream.len();
         if let Some(desk) = network.world_desks.get_mut(&self.desk) {
+            desk.catch_ups.truncate(1);
             desk.catch_ups.push(CatchUp {
                 caught_up: CaughtUp { asked_at: now },
                 consumer: self.consumer.clone(),
@@ -288,6 +289,7 @@ struct Consumer {
 #[derive(Default)]
 struct WorldDesk {
     outbox: BTreeMap<Ticket, Sending<Publication>>,
+    /// The question that waits for an answer, then the newest one.
     catch_ups: Vec<CatchUp>,
     news: VecDeque<WorldNews>,
 }

@@ -23,6 +23,8 @@ pub trait WorldBus {
     fn acknowledge(&mut self, delivery: Delivery);
 
     /// Asks for [`WorldNews::CaughtUp`] once this reader has acknowledged everything the bus holds for it now.
+    ///
+    /// A program can ask on each turn. While one question waits, the bus only keeps the newest of the next ones.
     fn catch_up(&mut self, now: Timestamp);
 }
 

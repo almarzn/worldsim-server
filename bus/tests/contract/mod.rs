@@ -40,6 +40,7 @@ macro_rules! each_promise {
             a_module_picks_up_where_it_stopped,
             a_zone_server_reads_recent_messages_again,
             catching_up_means_that_everything_is_acknowledged,
+            a_module_can_ask_to_catch_up_on_each_turn,
             a_stored_message_survives_its_sender,
             an_invalid_message_is_refused_and_blocks_nothing,
             an_intention_from_a_wrong_clock_is_refused,
@@ -352,6 +353,39 @@ pub fn catching_up_means_that_everything_is_acknowledged(bench: &mut dyn Bench) 
         None
     });
     assert_eq!(caught_up.asked_at, asked_at);
+}
+
+pub fn a_module_can_ask_to_catch_up_on_each_turn(bench: &mut dyn Bench) {
+    let mut writer = writer(bench);
+    publish(bench, &mut *writer, &event(1, "moved", "group-1"));
+    let mut module = bench.world(Reader::Resume(name("module")), &everything());
+    let (mut unanswered, _) = next_message(bench, &mut *module);
+
+    let mut last_question = bench.now();
+    for _ in 0..bench.long() {
+        last_question = bench.now();
+        module.catch_up(last_question);
+        bench.pass();
+        while let Some(news) = module.receive() {
+            if let WorldNews::Message { delivery, .. } = news {
+                unanswered = delivery;
+            }
+        }
+    }
+    module.acknowledge(unanswered);
+    let mut answers = Vec::new();
+    for _ in 0..2 * bench.long() {
+        while let Some(news) = module.receive() {
+            match news {
+                WorldNews::Message { delivery, .. } => module.acknowledge(delivery),
+                WorldNews::CaughtUp(caught_up) => answers.push(caught_up.asked_at),
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        bench.pass();
+    }
+    assert!(answers.len() <= 2, "{answers:?}");
+    assert_eq!(answers.last(), Some(&last_question));
 }
 
 pub fn a_stored_message_survives_its_sender(bench: &mut dyn Bench) {

@@ -121,12 +121,19 @@ impl Nats {
             ));
             consumer
         });
+        let (questions, questions_receiver) = watch::channel(Timestamp::default());
+        tasks.spawn(answer_catch_ups(
+            self.context.clone(),
+            consumer,
+            questions_receiver,
+            heard_sender.clone(),
+        ));
         NatsWorldBus {
             context: self.context.clone(),
             retry_after: self.options.retry_after,
             last_ticket: 0,
             unanswered: BTreeMap::new(),
-            consumer,
+            questions,
             heard,
             heard_sender,
             tasks,
@@ -208,8 +215,8 @@ pub struct NatsWorldBus {
     last_ticket: u64,
     /// By sequence in the stream. A message that comes again replaces its older copy.
     unanswered: BTreeMap<Delivery, Acker>,
-    /// `None` for a bus that reads nothing.
-    consumer: Option<watch::Receiver<KnownConsumer>>,
+    /// When the program last asked to catch up. A newer question replaces one that the task did not take yet.
+    questions: watch::Sender<Timestamp>,
     heard: mpsc::Receiver<WorldHeard>,
     heard_sender: mpsc::Sender<WorldHeard>,
     tasks: Tasks,
@@ -294,12 +301,7 @@ impl WorldBus for NatsWorldBus {
     }
 
     fn catch_up(&mut self, now: Timestamp) {
-        self.tasks.spawn(catch_up(
-            self.context.clone(),
-            self.consumer.clone(),
-            CaughtUp { asked_at: now },
-            self.heard_sender.clone(),
-        ));
+        self.questions.send_replace(now);
     }
 }
 
@@ -353,41 +355,50 @@ async fn read(
     }
 }
 
-async fn catch_up(
+/// Takes one question at a time. `consumer` is `None` for a bus that reads nothing.
+async fn answer_catch_ups(
     context: Context,
-    consumer: Option<watch::Receiver<KnownConsumer>>,
-    caught_up: CaughtUp,
+    mut consumer: Option<watch::Receiver<KnownConsumer>>,
+    mut questions: watch::Receiver<Timestamp>,
     heard: mpsc::Sender<WorldHeard>,
 ) {
-    if let Some(mut consumer) = consumer {
-        let held = loop {
-            if let Ok(stream) = context.get_stream(STREAM).await {
-                break stream.cached_info().state.last_sequence;
-            }
-            sleep(CATCH_UP_POLL).await;
-        };
-        let Ok(consumer) = consumer
-            .wait_for(Option::is_some)
-            .await
-            .map(|consumer| consumer.clone())
-        else {
+    while questions.changed().await.is_ok() {
+        let asked_at = *questions.borrow_and_update();
+        if let Some(consumer) = &mut consumer {
+            has_read_everything(&context, consumer).await;
+        }
+        let news = WorldNews::CaughtUp(CaughtUp { asked_at });
+        if heard.send(WorldHeard::News(news)).await.is_err() {
             return;
-        };
-        while let Some(consumer) = &consumer {
-            if let Ok(info) = consumer.get_info().await {
-                let read_everything = info.num_pending == 0 && info.num_ack_pending == 0;
-                // The first is never true when messages keep coming.
-                if read_everything || info.ack_floor.stream_sequence >= held {
-                    break;
-                }
-            }
-            sleep(CATCH_UP_POLL).await;
         }
     }
-    heard
-        .send(WorldHeard::News(WorldNews::CaughtUp(caught_up)))
-        .await
-        .ok();
+}
+
+/// Waits until the reader has acknowledged everything that the stream holds for it now.
+async fn has_read_everything(context: &Context, consumer: &mut watch::Receiver<KnownConsumer>) {
+    let client = context.client();
+    let held = loop {
+        if is_connected(&client)
+            && let Ok(stream) = context.get_stream(STREAM).await
+        {
+            break stream.cached_info().state.last_sequence;
+        }
+        sleep(CATCH_UP_POLL).await;
+    };
+    loop {
+        let known = consumer.borrow_and_update().clone();
+        if is_connected(&client)
+            && let Some(known) = known
+            && let Ok(info) = known.get_info().await
+        {
+            let read_everything = info.num_pending == 0 && info.num_ack_pending == 0;
+            // The first is never true when messages keep coming.
+            if read_everything || info.ack_floor.stream_sequence >= held {
+                return;
+            }
+        }
+        sleep(CATCH_UP_POLL).await;
+    }
 }
 
 /// The server refuses a filter that another one covers.
