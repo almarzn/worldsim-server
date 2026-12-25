@@ -51,8 +51,11 @@ impl Places {
     }
 
     /// The nearest place that nobody stands on. `None` when all are taken.
-    pub(crate) fn free(&mut self, world: &World, body: Body, taken: &Taken) -> Option<Vec3> {
-        for number in 0..self.offsets.len() {
+    ///
+    /// The search starts at `taken.searched`: the places before it were already found taken.
+    pub(crate) fn free(&mut self, world: &World, body: Body, taken: &mut Taken) -> Option<Vec3> {
+        for number in taken.searched..self.offsets.len() {
+            taken.searched = number;
             if let Spot::Untried = self.known[number] {
                 let spot = self.look(world, body, self.offsets[number]);
                 self.known[number] = spot.map_or(Spot::Unusable, Spot::Free);
@@ -63,6 +66,7 @@ impl Places {
                 return Some(place);
             }
         }
+        taken.searched = self.offsets.len();
         None
     }
 
@@ -89,6 +93,8 @@ impl Places {
 pub(crate) struct Taken {
     /// Two bodies closer than this overlap, and no cell is smaller.
     apart: f32,
+    /// How many places, nearest first, are known to be of no use. Entities are only added.
+    searched: usize,
     cells: BTreeMap<(i32, i32), Vec<Vec3>>,
 }
 
@@ -96,6 +102,7 @@ impl Taken {
     pub(crate) fn new(body: Body, standing: impl Iterator<Item = Vec3>) -> Self {
         let mut taken = Self {
             apart: 2.0 * body.radius(),
+            searched: 0,
             cells: BTreeMap::new(),
         };
         standing.for_each(|position| taken.add(position));

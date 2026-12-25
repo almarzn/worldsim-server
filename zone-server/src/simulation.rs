@@ -17,6 +17,9 @@ const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 /// How long the last packet of an entity that left is remembered: 60 s.
 const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 
+/// The most entities that appear in one tick.
+const MOST_APPEARING: usize = 200;
+
 /// What a gateway passes on from a player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
@@ -202,9 +205,10 @@ impl Simulation {
         }
         let standing = self.players.values().map(|player| player.position);
         let mut taken = Taken::new(self.body, standing);
-        for input in new {
+        // The others come with their next inputs: a restart must not stall on all the players.
+        for input in new.iter().take(MOST_APPEARING) {
             // An entity with no place stays out. Its next input asks again.
-            let Some(position) = self.places.free(&self.world, self.body, &taken) else {
+            let Some(position) = self.places.free(&self.world, self.body, &mut taken) else {
                 self.turned_away += 1;
                 continue;
             };

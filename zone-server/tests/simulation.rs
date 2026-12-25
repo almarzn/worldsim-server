@@ -359,3 +359,14 @@ fn a_prepared_world_file_is_walked_as_it_was_made() {
         Err(LoadError::File(_))
     ));
 }
+
+#[test]
+fn a_crowd_appears_over_several_ticks() {
+    let mut simulation = plain(50.0, &[]);
+    let inputs: Vec<Input> = (0..500).map(|id| input(id, 1, 1, Wish::STAY)).collect();
+    for expected in [200, 400, 500] {
+        step(&mut simulation, &inputs);
+        assert_eq!(walkers(&simulation).len(), expected);
+    }
+    assert_eq!(simulation.turned_away(), 0);
+}
