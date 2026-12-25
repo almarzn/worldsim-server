@@ -125,8 +125,21 @@ The AI never sees the word “pistol”. It reads numbers and tags, and answers 
 ```rust
 /// What a universe plugs into the zone server.
 pub trait Universe {
+    // Built.
+    fn player(&self) -> KindId;
+    fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
+    fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
+    // Later, with fights and carjacking.
     fn abilities(&self, entity: &Entity) -> &[Ability];
     fn interactions(&self) -> &[Interaction];
+}
+
+/// The mind of one character. The zone server keeps its body.
+pub trait Character {
+    fn kind(&self) -> KindId;
+    fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
+    fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go, how fast, in which stance
 }
 
 pub struct Ability {
@@ -152,6 +165,14 @@ pub trait Tasks {
 ```
 
 The universe is compiled into the zone server, so these are plain function calls, with no message and no waiting.
+
+**The universe says what, the zone server says how.** A character orders “away from there, at 4 m/s”. The zone server finds the way, walks the body around the walls and decides what the character can notice. So a universe knows no wall and no path, and the zone server does not know why anyone runs.
+
+**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
+
+**Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side. Hearing goes through walls. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 

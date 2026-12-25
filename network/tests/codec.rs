@@ -33,7 +33,7 @@ impl Random {
 
     /// 0 half of the time.
     fn small(&mut self) -> u16 {
-        let value = u16::try_from(self.next() >> 48).unwrap();
+        let value = u16::try_from(self.next() >> 48).unwrap_or(0);
         if value.is_multiple_of(2) { 0 } else { value }
     }
 
@@ -42,7 +42,7 @@ impl Random {
             id: EntityId(self.next()),
             kind: KindId(self.small()),
             stance: StanceId(self.small()),
-            health: Health::new(u8::try_from(self.below(101)).unwrap()).unwrap(),
+            health: Health::new(u8::try_from(self.below(101)).unwrap_or(0)).unwrap_or_default(),
             position: Vec3::new(
                 self.within(10_000.0),
                 self.within(10_000.0),
@@ -59,6 +59,7 @@ impl Random {
 }
 
 /// The largest entity that the codec writes.
+#[expect(clippy::unwrap_used, reason = "0 is a health")]
 fn largest() -> EntityState {
     let far = -MAX_COORDINATE;
     let fast = -MAX_SPEED;
