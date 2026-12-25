@@ -62,7 +62,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `gateway`, the client: `See`, `Reconnect` and `SendAgain` | `network/src/client.rs` | `9024727` |
 | `gateway`, the zone side, without crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs` | `9024727` |
 | `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `9024727` |
-| `driving` | `Rides::drive` in `zone-server/src/rides.rs`, `View::driving`, `Client::show` and `Client::speak` in `network/src/client.rs`, `obey` in `simulator/src/play/page/app.js` | `8552b53` |
+| `driving` | `Rides::drive` in `zone-server/src/rides.rs`, `View::driving`, `Client::show` and `Client::speak` in `network/src/client.rs`, `obey` in `simulator/src/play/page/app.js` | `87d2dc5` |
 | `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
