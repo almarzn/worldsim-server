@@ -114,7 +114,8 @@ pub fn walk(world: &dyn Collisions, body: Body, from: Vec3, east: f32, north: f3
     let (east, north) = (east * share, north * share);
     let mut at = from;
     for _ in 0..moves {
-        // One look at the world around answers every question of the move.
+        // One look at the world around answers every question of the move. Whoever is pushed out
+        // of this box went too far, and is not moved.
         let side = body.radius + stride + GAP;
         let near = world.part(
             Vec3::new(at.x - side, at.y - side, at.z - STEP),
