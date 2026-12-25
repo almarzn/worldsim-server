@@ -216,7 +216,16 @@ impl<R: FnMut() -> u64> Gateway<R> {
         let Ok(FromZone::States { tick, states }) = FromZone::decode(bytes) else {
             return;
         };
-        self.heard.hear(tick, states);
+        // Noted at once and not at the next input: the zone may name another connection before that one comes.
+        self.heard.hear(tick, states, |entity, connection| {
+            let player = self
+                .playing
+                .get(&entity)
+                .and_then(|session| self.players.get_mut(session));
+            if let Some(player) = player.filter(|player| player.connection == connection) {
+                player.had = true;
+            }
+        });
         if self.heard.has_news() {
             self.news_since.get_or_insert(now);
         }
@@ -264,9 +273,10 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     player.heard_at = now;
                 }
                 let (entity, mut connection) = (player.entity, player.connection);
-                let controller = self.heard.controller(entity);
-                player.had |= controller.is_some_and(|(of, _)| of == connection);
-                let later = controller.filter(|&(of, _)| of > connection);
+                let later = self
+                    .heard
+                    .controller(entity)
+                    .filter(|&(of, _)| of > connection);
                 let standing = player.standing;
                 if standing == Standing::Replaced || (later.is_some() && player.had) {
                     self.replace(session);
@@ -281,8 +291,8 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     return;
                 }
                 if let Some((of, since)) = later {
-                    // The zone never had this connection, so the other one was there first, and a clock is wrong. An
-                    // input from before the player saw the other in control may be a late one, of a client that has
+                    // The zone never named this connection. So the other one was there first and a clock is wrong, or
+                    // both came in the same tick, and either may have the entity. An input from before the player saw the other in control may be a late one, of a client that has
                     // left through another gateway. The next ones will do.
                     if seen < since {
                         return;

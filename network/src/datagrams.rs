@@ -67,6 +67,16 @@ fn ask_for(room: usize, socket: &UdpSocket) -> io::Result<Option<SmallBuffers>> 
     Ok((given.receive < room || given.send < room).then_some(given))
 }
 
+/// Sends a datagram from a socket that waits when it reads, but never waits to send it: with no room left, the datagram
+/// is lost.
+pub fn send_at_once(socket: &UdpSocket, to: SocketAddr, payload: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    SockRef::from(socket).send_to_with_flags(payload, &to.into(), libc::MSG_DONTWAIT)?;
+    #[cfg(not(unix))]
+    socket.send_to(payload, to)?;
+    Ok(())
+}
+
 /// The real network.
 #[derive(Debug)]
 pub struct Udp {

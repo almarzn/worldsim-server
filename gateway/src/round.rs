@@ -35,7 +35,14 @@ pub(crate) struct Heards {
 }
 
 impl Heards {
-    pub(crate) fn hear(&mut self, tick: Tick, states: Vec<ZoneEntity>) {
+    /// Takes the states that are newer than what it has. Calls `taken` for each connection that did not have its
+    /// entity in the state before.
+    pub(crate) fn hear(
+        &mut self,
+        tick: Tick,
+        states: Vec<ZoneEntity>,
+        mut taken: impl FnMut(EntityId, ConnectionId),
+    ) {
         if tick.0 + LATE < self.newest.0 {
             return;
         }
@@ -53,6 +60,11 @@ impl Heards {
             let controlled_since = before
                 .filter(|heard| connection(&heard.entity) == connection(&entity))
                 .map_or(tick, |heard| heard.controlled_since);
+            if controlled_since == tick
+                && let Some(connection) = connection(&entity)
+            {
+                taken(id, connection);
+            }
             self.entities.insert(
                 id,
                 Heard {

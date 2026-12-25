@@ -477,6 +477,23 @@ fn a_takeover_through_another_gateway_is_learned_from_the_zone() {
     assert!(run.inputs().is_empty());
 }
 
+/// The player says nothing between the two states, as when its input is lost.
+#[test]
+fn a_connection_that_had_the_entity_is_remembered_without_an_input() {
+    let mut run = run();
+    let session = run.join(1, 1);
+    let (_, ours, _) = run.inputs()[0];
+    let controlled = |connection| ZoneEntity {
+        controlled: Some((connection, Sequence(1))),
+        ..entity(1, 0.0, 0.0)
+    };
+    run.tick(100, vec![controlled(ours)]);
+    run.tick(101, vec![controlled(ConnectionId(ours.0 + 1))]);
+    run.input_after(address(1), session, 2, 101);
+    assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
+    assert!(run.inputs().is_empty());
+}
+
 /// The other connection was there first, through a gateway whose clock is an hour ahead.
 #[test]
 fn a_connection_that_the_zone_never_had_takes_a_higher_number_than_the_one_it_hears_of() {

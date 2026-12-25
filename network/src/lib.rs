@@ -22,7 +22,7 @@ pub use codec::{
     DecodeError, EncodedEntity, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK,
     encode_state,
 };
-pub use datagrams::{Datagrams, SmallBuffers, Udp, ask_for_room};
+pub use datagrams::{Datagrams, SmallBuffers, Udp, ask_for_room, send_at_once};
 pub use memory::{Faults, MemoryNetwork, MemorySocket};
 pub use message::{
     ConnectionId, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone, VERSION,

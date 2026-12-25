@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room};
+use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
 const USAGE: &str =
@@ -79,8 +79,8 @@ impl Socket {
 
 impl Datagrams for Socket {
     fn send(&mut self, to: SocketAddr, payload: &[u8]) {
-        // A datagram that cannot leave is a lost datagram.
-        self.0.send_to(payload, to).ok();
+        // The reader waits on this socket, but a tick must not. A datagram that cannot leave is a lost datagram.
+        send_at_once(&self.0, to, payload).ok();
     }
 
     fn receive(&mut self) -> Option<Arrival> {

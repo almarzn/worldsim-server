@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args().skip(1);
     let mut next = |default: &str| arguments.next().unwrap_or_else(|| default.to_owned());
     let listen: SocketAddr = next("0.0.0.0:7400").parse()?;
-    let zone: SocketAddr = next("127.0.0.1:7500").parse()?;
+    let zone: SocketAddr = next("127.0.0.1:4100").parse()?;
     let most_players = next("5000").parse()?;
 
     let mut players = Udp::bind(listen)?;

@@ -14,7 +14,7 @@ use crate::{
 const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without input for this long, it leaves: 10 s.
 const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
-/// How long the last packet of an entity that left is remembered: 60 s.
+/// How long the zone remembers that an entity left: 60 s. No packet is that late.
 const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 
 /// The most entities that appear in one tick.
@@ -76,8 +76,9 @@ pub struct Simulation {
     loaded: Tick,
     tick: Tick,
     players: BTreeMap<EntityId, Player>,
-    /// The last packet of those that left, and when they did.
-    left: BTreeMap<EntityId, ((u64, u32), Tick)>,
+    /// The first tick without each of those that left. As after a load, they come back for an input sent after the
+    /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
+    left: BTreeMap<EntityId, Tick>,
     turned_away: u64,
 }
 
@@ -150,7 +151,7 @@ impl Simulation {
             } else if self
                 .left
                 .get(&input.entity)
-                .is_none_or(|&(number, _)| input.number() > number)
+                .is_none_or(|&since| input.seen >= since)
             {
                 waiting.insert(input.entity, new.len());
                 new.push(input);
@@ -168,11 +169,11 @@ impl Simulation {
         self.players.retain(|&id, player| {
             let silent = tick.0 - player.heard.0 >= LEAVES_AFTER;
             if silent {
-                left.insert(id, (player.number, tick));
+                left.insert(id, tick);
             }
             !silent
         });
-        left.retain(|_, &mut (_, when)| tick.0 - when.0 < REMEMBERED);
+        left.retain(|_, &mut since| tick.0 - since.0 < REMEMBERED);
     }
 
     fn walk_all(&mut self) {

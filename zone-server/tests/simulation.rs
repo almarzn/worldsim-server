@@ -134,7 +134,34 @@ fn without_input_an_entity_stops_after_half_a_second_and_leaves_after_ten() {
     step(&mut simulation, &[input(1, 4, 7, wish(1.0, 0.0))]);
     assert_eq!(walkers(&simulation), []);
     step(&mut simulation, &[input(1, 5, 2, Wish::STAY)]);
-    assert_eq!(walkers(&simulation).len(), 1);
+    assert_eq!(walkers(&simulation), []);
+    let gone = Tick(LOADED.0 + 201);
+    let after = |seen, connection, sequence| Input {
+        seen,
+        ..input(1, connection, sequence, Wish::STAY)
+    };
+    step(&mut simulation, &[after(Tick(gone.0 - 1), 5, 3)]);
+    assert_eq!(walkers(&simulation), [], "sent while it was still there");
+    step(&mut simulation, &[after(gone, 5, 4)]);
+    assert_eq!(only(&simulation).1, (5, 4));
+}
+
+/// The new gateway has a clock that is late, so its number is lower than that of the connection before.
+#[test]
+fn a_player_whose_entity_left_comes_back_with_any_connection() {
+    let mut simulation = plain(20.0, &[]);
+    step(&mut simulation, &[input(1, 9, 1, Wish::STAY)]);
+    while !walkers(&simulation).is_empty() {
+        step(&mut simulation, &[]);
+    }
+    let gone = simulation.tick();
+    step(&mut simulation, &[]);
+    let back = Input {
+        seen: gone,
+        ..input(1, 5, 1, Wish::STAY)
+    };
+    step(&mut simulation, &[back]);
+    assert_eq!(only(&simulation).1, (5, 1));
 }
 
 #[test]

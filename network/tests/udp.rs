@@ -2,7 +2,7 @@
 
 use worldsim_core::{EntityId, EntityState, Tick, Vec3};
 use worldsim_network::{
-    ConnectionId, Datagrams, FromZone, MAX_DATAGRAM, Sequence, Udp, ZoneEntity,
+    ConnectionId, Datagrams, FromZone, MAX_DATAGRAM, Sequence, Udp, ZoneEntity, send_at_once,
 };
 
 #[test]
@@ -81,4 +81,15 @@ fn a_burst_of_states_waits_for_a_gateway_that_does_not_read() {
         // Linux holds 92 unasked, and 184 when it is asked under its usual limit of 208 KiB.
         assert!(got.len() >= 180, "{}", got.len());
     }
+}
+
+#[test]
+fn a_socket_that_waits_to_read_sends_at_once() {
+    let mut other = Udp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let waits = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    send_at_once(&waits, other.address().unwrap(), &[5]).unwrap();
+    assert_eq!(
+        other.receive(),
+        Some((waits.local_addr().unwrap(), vec![5]))
+    );
 }
