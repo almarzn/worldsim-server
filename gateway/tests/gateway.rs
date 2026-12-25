@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -25,7 +26,7 @@ const MS: Duration = Duration::from_millis(1);
 /// Keeps what is sent, and hands out what was put in.
 #[derive(Default)]
 struct Wire {
-    sent: Vec<(SocketAddr, Vec<u8>)>,
+    sent: Sent,
     arriving: VecDeque<(SocketAddr, Vec<u8>)>,
     /// Given again and again, as a flood would.
     flood: Option<(SocketAddr, Vec<u8>)>,
@@ -97,13 +98,14 @@ struct Run<R> {
 }
 
 fn run() -> Run<impl FnMut() -> u64> {
-    run_with(100)
+    run_with(100, 1)
 }
 
-fn run_with(most_players: usize) -> Run<impl FnMut() -> u64> {
+fn run_with(most_players: usize, threads: usize) -> Run<impl FnMut() -> u64> {
     let config = Config {
         zone: zone_address(),
         most_players,
+        threads,
     };
     Run {
         gateway: Gateway::new(config, numbers(7)),
@@ -309,6 +311,7 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
         Config {
             zone: zone_address(),
             most_players: 10,
+            threads: 1,
         },
         numbers(8),
     );
@@ -656,7 +659,7 @@ fn a_datagram_that_is_a_round_late_keeps_its_tick() {
 
 #[test]
 fn what_is_forgotten_stays_so_and_nothing_grows_without_end() {
-    let mut run = run_with(3);
+    let mut run = run_with(3, 1);
     let session = run.join(1, 1);
     run.join(2, 2);
     run.join(3, 3);
@@ -725,7 +728,7 @@ fn a_flood_of_hellos_does_not_stop_the_states() {
 /// A round for many players takes longer than a socket can hold what keeps coming in.
 #[test]
 fn what_arrives_while_a_round_is_sent_is_not_lost() {
-    let mut run = run_with(200);
+    let mut run = run_with(200, 1);
     for n in 1..=200 {
         run.join(n, u64::from(n));
     }
@@ -779,4 +782,50 @@ fn the_same_calls_give_the_same_bytes() {
         run.players.sent
     };
     assert_eq!(once(), once());
+}
+
+type Sent = Vec<(SocketAddr, Vec<u8>)>;
+
+/// A wire that several threads may send on. It keeps the order in which they did.
+struct Shared(Arc<Mutex<Sent>>);
+
+impl Datagrams for Shared {
+    fn send(&mut self, to: SocketAddr, payload: &[u8]) {
+        self.0.lock().unwrap().push((to, payload.to_vec()));
+    }
+
+    fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        None
+    }
+
+    fn for_another_thread(&self) -> Option<Box<dyn Datagrams + Send>> {
+        Some(Box::new(Self(Arc::clone(&self.0))))
+    }
+}
+
+/// Rule 23: which thread ends first changes nothing for a player.
+#[test]
+fn each_player_gets_the_same_datagrams_however_many_threads_send() {
+    let rounds = |threads| {
+        let mut run = run_with(200, threads);
+        for n in 1..=200 {
+            run.join(n, u64::from(n));
+        }
+        let mut wire = Shared(Arc::default());
+        for tick in 100..110 {
+            run.states(tick, crowd(600, 25));
+            run.now += 50 * MS;
+            run.gateway.update(run.now, &mut wire, &mut run.zone);
+        }
+        let mut sent: BTreeMap<SocketAddr, Vec<Vec<u8>>> = BTreeMap::new();
+        for (to, datagram) in wire.0.lock().unwrap().drain(..) {
+            sent.entry(to).or_default().push(datagram);
+        }
+        sent
+    };
+    let one = rounds(1);
+    assert_eq!(one.len(), 200);
+    for threads in [2, 7] {
+        assert!(rounds(threads) == one, "{threads} threads");
+    }
 }

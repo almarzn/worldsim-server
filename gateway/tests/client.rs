@@ -63,6 +63,7 @@ impl World {
                 let config = Config {
                     zone: zone_address,
                     most_players: 10,
+                    threads: 1,
                 };
                 Server {
                     gateway: Gateway::new(config, random),

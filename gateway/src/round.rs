@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_core::{EntityId, EntityState, Tick};
-use worldsim_network::{ConnectionId, MAX_DATAGRAM, Sequence, ToClient, ZoneEntity};
+use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
 
 use crate::nearby::{Found, Nearby, Point};
 
@@ -78,15 +78,16 @@ impl Heards {
             .retain(|_, heard| heard.tick.0 + FORGOTTEN >= newest.0);
         let mut shares = Vec::with_capacity(self.fresh.len());
         let mut points = Vec::with_capacity(self.fresh.len());
+        // In the order of the IDs, so that the slots are too.
         for id in std::mem::take(&mut self.fresh) {
             let Some(heard) = self.entities.get_mut(&id) else {
                 continue;
             };
             heard.fresh = false;
             points.push(point(&heard.entity.state, shares.len()));
-            shares.push(Share::new(heard.entity.state, heard.tick));
+            shares.push(Share::new(&heard.entity.state, heard.tick));
         }
-        let total: usize = shares.iter().map(|share| share.size).sum();
+        let total: usize = shares.iter().map(|share| share.encoded.size()).sum();
         Round {
             newest,
             // At least 1, so that it can divide.
@@ -115,36 +116,25 @@ impl Heards {
 fn point(state: &EntityState, slot: usize) -> Point {
     Point {
         at: [state.position.x, state.position.y],
-        id: state.id.0,
         slot: slot as u32,
     }
 }
 
-#[derive(Clone, Copy)]
+/// What a round sends of one entity.
 struct Share {
-    state: EntityState,
+    id: EntityId,
     tick: Tick,
-    /// Bytes that it adds to a datagram.
-    size: usize,
+    encoded: EncodedEntity,
 }
 
 impl Share {
-    fn new(state: EntityState, tick: Tick) -> Self {
-        let size = length(tick, None, vec![state]) - length(tick, None, Vec::new());
-        Self { state, tick, size }
+    fn new(state: &EntityState, tick: Tick) -> Self {
+        Self {
+            id: state.id,
+            tick,
+            encoded: EncodedEntity::new(state),
+        }
     }
-}
-
-fn length(tick: Tick, applied: Option<Sequence>, entities: Vec<EntityState>) -> usize {
-    ToClient::State {
-        tick,
-        applied,
-        entities,
-    }
-    .encode()
-    .iter()
-    .map(Vec::len)
-    .sum()
 }
 
 pub(crate) struct Round {
@@ -158,8 +148,9 @@ pub(crate) struct Round {
 const AROUND_ENTITIES: usize = 24;
 
 impl Round {
-    /// The datagrams for the player of `entity`: its own entity first, then the nearest ones, as long as they and
-    /// their headers of `header` bytes fit in `budget` bytes.
+    /// Hands to `send` the datagrams for the player of `entity`: its own entity first, then the nearest ones, as long
+    /// as they and their headers of `header` bytes fit in `budget` bytes.
+    #[expect(clippy::too_many_arguments, reason = "all of one player")]
     pub(crate) fn datagrams(
         &self,
         heard: &Heards,
@@ -167,16 +158,13 @@ impl Round {
         connection: ConnectionId,
         budget: usize,
         header: usize,
-        found: &mut Vec<Found>,
-    ) -> Vec<Vec<u8>> {
+        space: &mut Vec<Found>,
+        mut send: impl FnMut(&[u8]),
+    ) {
         // A player with no entity still has to learn the tick: the zone ignores input from before it last loaded.
         let Some(own) = heard.own(entity) else {
-            return ToClient::State {
-                tick: self.newest,
-                applied: None,
-                entities: Vec::new(),
-            }
-            .encode();
+            encode_state(self.newest, None, [], send);
+            return;
         };
         let applied = own
             .entity
@@ -186,51 +174,46 @@ impl Round {
         let position = own.entity.state.position;
         // One more than fits, and one for the player's own entity.
         let most = budget / self.typical_size + 2;
-        self.nearby
-            .nearest([position.x, position.y], SIGHT, most, found);
+        let found = self
+            .nearby
+            .nearest([position.x, position.y], SIGHT, most, space);
 
-        let own = Share::new(own.entity.state, own.tick);
+        let own = Share::new(&own.entity.state, own.tick);
         let others = found
             .iter()
-            .map(|one| &self.shares[one.slot as usize])
-            .filter(|share| share.state.id != entity);
-        // One group per tick, the player's own first. Almost always there is only one.
-        let mut groups: Vec<(Tick, usize, Vec<EntityState>)> = Vec::new();
+            .map(|one| &self.shares[one.slot()])
+            .filter(|share| share.id != entity);
+        // For each tick, the bytes in its last datagram and its entities, the player's own first. Almost always there is
+        // only one tick.
+        let mut groups: Vec<(Tick, usize, Vec<&EncodedEntity>)> = Vec::new();
         let mut spent = 0;
         for share in std::iter::once(&own).chain(others) {
+            let size = share.encoded.size();
             let group = groups.iter().position(|(tick, ..)| *tick == share.tick);
-            let filled = group.map_or(0, |group| groups[group].1);
-            let room = MAX_DATAGRAM - AROUND_ENTITIES;
-            let opens = filled == 0 || filled % room + share.size > room;
-            let cost = share.size + if opens { header + AROUND_ENTITIES } else { 0 };
+            let used = group.map_or(MAX_DATAGRAM, |group| groups[group].1);
+            let opens = used + size > MAX_DATAGRAM;
+            let (used, cost) = if opens {
+                (AROUND_ENTITIES + size, header + AROUND_ENTITIES + size)
+            } else {
+                (used + size, size)
+            };
             if spent + cost > budget {
                 break;
             }
             spent += cost;
-            let group = group.unwrap_or_else(|| {
-                groups.push((share.tick, 0, Vec::new()));
-                groups.len() - 1
-            });
-            let (_, filled, entities) = &mut groups[group];
-            // The next datagram starts empty.
-            if opens {
-                *filled = filled.next_multiple_of(room);
+            if let Some(group) = group {
+                groups[group].1 = used;
+                groups[group].2.push(&share.encoded);
+            } else {
+                let mut entities = Vec::with_capacity(found.len() + 1);
+                entities.push(&share.encoded);
+                groups.push((share.tick, used, entities));
             }
-            *filled += share.size;
-            entities.push(share.state);
         }
 
-        groups
-            .into_iter()
-            .flat_map(|(tick, _, entities)| {
-                let has_own = entities.first().is_some_and(|first| first.id == entity);
-                ToClient::State {
-                    tick,
-                    applied: applied.filter(|_| has_own),
-                    entities,
-                }
-                .encode()
-            })
-            .collect()
+        // The player's own entity is in the first group.
+        for (n, (tick, _, entities)) in groups.into_iter().enumerate() {
+            encode_state(tick, applied.filter(|_| n == 0), entities, &mut send);
+        }
     }
 }

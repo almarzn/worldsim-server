@@ -12,6 +12,12 @@ pub trait Datagrams {
 
     /// The next datagram that has arrived, with its sender. `None` if there is none yet.
     fn receive(&mut self) -> Option<(SocketAddr, Vec<u8>)>;
+
+    /// The same socket for one more thread, so that several can send at once. `None` if only one thread may send, as on
+    /// a network where the order of all datagrams must be the same in each run (rule 23).
+    fn for_another_thread(&self) -> Option<Box<dyn Datagrams + Send>> {
+        None
+    }
 }
 
 /// The real network.
@@ -55,5 +61,10 @@ impl Datagrams for Udp {
             }
         }
         None
+    }
+
+    fn for_another_thread(&self) -> Option<Box<dyn Datagrams + Send>> {
+        let socket = self.0.try_clone().ok()?;
+        Some(Box::new(Self(socket)))
     }
 }

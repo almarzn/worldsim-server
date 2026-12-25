@@ -27,3 +27,16 @@ fn datagrams_cross_the_loopback_and_long_ones_are_dropped() {
     assert_eq!(got, Some((from, vec![3; MAX_DATAGRAM])));
     assert_eq!(other.receive(), None);
 }
+
+#[test]
+fn another_thread_sends_from_the_same_address() {
+    let any = "127.0.0.1:0".parse().unwrap();
+    let one = Udp::bind(any).unwrap();
+    let mut other = Udp::bind(any).unwrap();
+    let to = other.address().unwrap();
+    let mut second = one.for_another_thread().unwrap();
+    std::thread::spawn(move || second.send(to, &[4]))
+        .join()
+        .unwrap();
+    assert_eq!(other.receive(), Some((one.address().unwrap(), vec![4])));
+}

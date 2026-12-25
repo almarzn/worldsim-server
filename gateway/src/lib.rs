@@ -11,8 +11,10 @@ mod nearby;
 mod round;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    thread,
     time::Duration,
 };
 
@@ -22,8 +24,9 @@ use worldsim_network::{
 };
 
 use cookie::Cookies;
-use round::Heards;
+use nearby::Found;
 pub use round::SIGHT;
+use round::{Heards, Round};
 
 /// What a player may be sent in one second, in bytes, with the UDP and IP headers: 1 Mbit.
 pub const BYTES_PER_SECOND: u64 = 125_000;
@@ -42,9 +45,10 @@ const BETWEEN_ROUNDS: Duration = Duration::from_millis(40);
 const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How many datagrams of each side one [`Gateway::step`] reads before it goes on, so that a flood cannot hold it.
 const PER_STEP: usize = 4096;
-/// A round can take longer than a socket can hold what arrives. So it stops this often, in players, to empty both.
-const READ_EVERY: usize = 16;
-/// How many datagrams of each side it takes each time.
+/// The threads of a round take this many players at a time.
+const BATCH: usize = 16;
+/// A round can take longer than a socket can hold what arrives. So after each batch, it takes up to this many
+/// datagrams of each side.
 const PER_READ: usize = 256;
 /// The most that waits for the end of a round. What comes beyond is lost, as in a full socket.
 const MOST_WAITING: usize = 4 * PER_STEP;
@@ -60,6 +64,9 @@ pub struct Config {
     pub zone: SocketAddr,
     /// Nobody gets a session beyond this many.
     pub most_players: usize,
+    /// How many threads share the work of a round, if [`Datagrams::for_another_thread`] lets more than one send. What
+    /// each player gets does not depend on it.
+    pub threads: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,7 +103,7 @@ impl Player {
         self.credited_at = now;
     }
 
-    fn send(&mut self, now: Duration, datagram: &[u8], to: &mut impl Datagrams) {
+    fn send(&mut self, now: Duration, datagram: &[u8], to: &mut (impl Datagrams + ?Sized)) {
         let cost = (datagram.len() + header(self.address)) as u64;
         self.credit = self.credit.saturating_sub(cost);
         self.sent_at = now;
@@ -435,7 +442,11 @@ impl<R: FnMut() -> u64> Gateway<R> {
 
     fn round(&mut self, now: Duration, players: &mut impl Datagrams, zone: &mut impl Datagrams) {
         let round = self.heard.round();
-        let playing: BTreeSet<Session> = self.playing.values().copied().collect();
+        let mut playing: Vec<&mut Player> = self
+            .players
+            .values_mut()
+            .filter(|player| player.standing == Standing::Plays)
+            .collect();
         if playing.is_empty() {
             return;
         }
@@ -443,33 +454,58 @@ impl<R: FnMut() -> u64> Gateway<R> {
         // the same players who miss the rest.
         self.rounds += 1;
         let mixed = self.rounds.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
-        let start = playing
-            .iter()
-            .nth(usize::try_from(mixed).unwrap_or(0) % playing.len())
-            .copied()
-            .unwrap_or(Session(0));
-        let mut found = Vec::new();
-        let order = playing.range(start..).chain(playing.range(..start));
-        for (served, session) in order.enumerate() {
-            if served % READ_EVERY == READ_EVERY - 1 {
+        let start = usize::try_from(mixed).unwrap_or(0) % playing.len();
+        playing.rotate_left(start);
+
+        let threads = self.config.threads.min(playing.len().div_ceil(BATCH));
+        let batches = Mutex::new(playing.chunks_mut(BATCH));
+        let next = || {
+            batches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next()
+        };
+        let (round, heard) = (&round, &self.heard);
+        thread::scope(|scope| {
+            for _ in 1..threads {
+                let Some(mut sender) = players.for_another_thread() else {
+                    break;
+                };
+                scope.spawn(move || {
+                    let mut space = Vec::new();
+                    while let Some(batch) = next() {
+                        serve(now, batch, round, heard, &mut space, &mut *sender);
+                    }
+                });
+            }
+            let mut space = Vec::new();
+            while let Some(batch) = next() {
+                serve(now, batch, round, heard, &mut space, players);
                 read_ahead(&mut self.waiting, self.config.zone, players, zone);
             }
-            let Some(player) = self.players.get_mut(session) else {
-                continue;
-            };
-            player.refill(now);
-            let datagrams = round.datagrams(
-                &self.heard,
-                player.entity,
-                player.connection,
-                usize::try_from(player.credit).unwrap_or(0),
-                header(player.address),
-                &mut found,
-            );
-            for datagram in datagrams {
-                player.send(now, &datagram, players);
-            }
-        }
+        });
+    }
+}
+
+fn serve(
+    now: Duration,
+    batch: &mut [&mut Player],
+    round: &Round,
+    heard: &Heards,
+    space: &mut Vec<Found>,
+    to: &mut (impl Datagrams + ?Sized),
+) {
+    for player in batch {
+        player.refill(now);
+        round.datagrams(
+            heard,
+            player.entity,
+            player.connection,
+            usize::try_from(player.credit).unwrap_or(0),
+            header(player.address),
+            space,
+            |datagram| player.send(now, datagram, to),
+        );
     }
 }
 

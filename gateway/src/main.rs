@@ -41,7 +41,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         0,
     ))?;
-    let mut gateway = Gateway::new(Config { zone, most_players }, system_random()?);
+    let mut gateway = Gateway::new(
+        Config {
+            zone,
+            most_players,
+            threads: thread::available_parallelism()?.get(),
+        },
+        system_random()?,
+    );
     eprintln!("gateway: players on {listen}, zone at {zone}");
 
     // Unix time when the program starts, then a steady clock: it never goes back.

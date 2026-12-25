@@ -18,7 +18,10 @@ mod proto {
 }
 
 pub use client::{Client, Connection, Sighting, View};
-pub use codec::{DecodeError, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK};
+pub use codec::{
+    DecodeError, EncodedEntity, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK,
+    encode_state,
+};
 pub use datagrams::{Datagrams, Udp};
 pub use memory::{Faults, MemoryNetwork, MemorySocket};
 pub use message::{
