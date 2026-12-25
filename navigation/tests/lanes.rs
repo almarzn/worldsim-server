@@ -1,0 +1,276 @@
+//! Lanes made from ways: who can go where, on which side, and how fast round the bends.
+
+#![expect(
+    clippy::expect_used,
+    reason = "lanes that cannot be made are a failed test"
+)]
+
+use std::collections::BTreeSet;
+
+use worldsim_core::Vec3;
+use worldsim_navigation::{BadLane, Lane, LaneId, Lanes, Way};
+
+fn at(x: f32, y: f32) -> Vec3 {
+    Vec3::new(x, y, 0.0)
+}
+
+fn way(ends: [u64; 2], points: &[(f32, f32)], both_ways: bool) -> Way {
+    Way {
+        line: points.iter().map(|&(x, y)| at(x, y)).collect(),
+        ends,
+        speed: 14.0,
+        both_ways,
+    }
+}
+
+fn along(ways: &[Way]) -> Lanes {
+    Lanes::along(ways).expect("lanes")
+}
+
+fn start(lane: &Lane) -> Vec3 {
+    lane.shape().line[0]
+}
+
+fn end(lane: &Lane) -> Vec3 {
+    lane.shape().line[lane.shape().line.len() - 1]
+}
+
+fn near(one: Vec3, x: f32, y: f32) -> bool {
+    (one.x - x).hypot(one.y - y) < 0.01
+}
+
+/// The lane that is no turn and starts there.
+fn lane_from(lanes: &Lanes, x: f32, y: f32) -> LaneId {
+    let found = (0..).map(LaneId).zip(lanes.iter());
+    found
+        .filter(|(_, lane)| !lane.is_turn() && near(start(lane), x, y))
+        .map(|(id, _)| id)
+        .next()
+        .expect("a lane that starts there")
+}
+
+/// Where the lanes that one can take after the turns from `id` start.
+fn onward(lanes: &Lanes, id: LaneId) -> Vec<(f32, f32)> {
+    let mut reached: Vec<(f32, f32)> = lanes
+        .lane(id)
+        .shape()
+        .next
+        .iter()
+        .map(|&turn| {
+            let turn = lanes.lane(turn);
+            assert!(turn.is_turn());
+            let after = start(lanes.lane(turn.shape().next[0]));
+            (after.x, after.y)
+        })
+        .collect();
+    reached.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+    reached
+}
+
+fn assert_all_reach_all(lanes: &Lanes) {
+    for from in 0..lanes.len() {
+        let mut reached = BTreeSet::new();
+        let mut left = vec![LaneId(u32::try_from(from).expect("few"))];
+        while let Some(id) = left.pop() {
+            for &next in &lanes.lane(id).shape().next {
+                if reached.insert(next) {
+                    left.push(next);
+                }
+            }
+        }
+        assert_eq!(reached.len(), lanes.len(), "from lane {from}");
+    }
+}
+
+/// Four ways of 100 m from junction 0, to the east, north, west and south.
+fn cross() -> Vec<Way> {
+    [(100.0, 0.0), (0.0, 100.0), (-100.0, 0.0), (0.0, -100.0)]
+        .into_iter()
+        .zip(1..)
+        .map(|(far, name)| way([0, name], &[(0.0, 0.0), far], true))
+        .collect()
+}
+
+#[test]
+fn a_lane_is_on_the_right_of_its_way_and_stops_short_of_the_junctions() {
+    let lanes = along(&[way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true)]);
+    // East on the south side, west on the north side.
+    let east = lanes.lane(lane_from(&lanes, 6.0, -1.75));
+    assert!(near(end(east), 94.0, -1.75));
+    let west = lanes.lane(lane_from(&lanes, 94.0, 1.75));
+    assert!(near(end(west), 6.0, 1.75));
+}
+
+#[test]
+fn a_crossing_of_four_leads_everywhere_but_back() {
+    let lanes = along(&cross());
+    // Coming from the east, westwards on the north side of the way.
+    let from_east = lane_from(&lanes, 94.0, 1.75);
+    assert_eq!(
+        onward(&lanes, from_east),
+        [(-6.0, 1.75), (-1.75, -6.0), (1.75, 6.0)]
+    );
+    // Eight lanes, three turns from each of the four that arrive, and one turn round at each far end.
+    assert_eq!(lanes.len(), 8 + 12 + 4);
+    assert_all_reach_all(&lanes);
+}
+
+#[test]
+fn turns_that_cross_each_other_know_it() {
+    let lanes = along(&cross());
+    let turn = |from: (f32, f32), to: (f32, f32)| {
+        let id = lane_from(&lanes, from.0, from.1);
+        let mut turns = lanes.lane(id).shape().next.iter().copied();
+        turns
+            .find(|&turn| {
+                let next = lanes.lane(turn).shape().next[0];
+                near(start(lanes.lane(next)), to.0, to.1)
+            })
+            .expect("a turn")
+    };
+    let westwards = turn((94.0, 1.75), (-6.0, 1.75));
+    let eastwards = turn((-94.0, -1.75), (6.0, -1.75));
+    let northwards = turn((1.75, -94.0), (1.75, 6.0));
+    assert!(lanes.lane(northwards).crosses().contains(&westwards));
+    assert!(lanes.lane(northwards).crosses().contains(&eastwards));
+    assert!(!lanes.lane(westwards).crosses().contains(&eastwards));
+}
+
+#[test]
+fn a_t_leads_both_sides_from_its_stem() {
+    let lanes = along(&[
+        way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true),
+        way([0, 2], &[(0.0, 0.0), (-100.0, 0.0)], true),
+        way([0, 3], &[(0.0, 0.0), (0.0, -100.0)], true),
+    ]);
+    let stem = lane_from(&lanes, 1.75, -94.0);
+    assert_eq!(onward(&lanes, stem), [(-6.0, 1.75), (6.0, -1.75)]);
+    assert_all_reach_all(&lanes);
+}
+
+#[test]
+fn a_dead_end_turns_round_only_where_there_is_no_other_way() {
+    let lanes = along(&[way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true)]);
+    let east = lane_from(&lanes, 6.0, -1.75);
+    assert_eq!(onward(&lanes, east), [(94.0, 1.75)]);
+    assert_eq!(lanes.len(), 4);
+    assert_all_reach_all(&lanes);
+}
+
+/// A square that goes one way round, anticlockwise.
+fn ring() -> Vec<Way> {
+    let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    (0..4)
+        .map(|i| {
+            let ends = [i as u64, (i as u64 + 1) % 4];
+            way(ends, &[corners[i], corners[(i + 1) % 4]], false)
+        })
+        .collect()
+}
+
+#[test]
+fn a_one_way_has_one_lane_on_its_line_and_no_dead_end() {
+    let mut ways = ring();
+    // Leads out, and nowhere back.
+    ways.push(way([1, 9], &[(100.0, 0.0), (200.0, 0.0)], false));
+    // Leads in from nowhere.
+    ways.push(way([8, 2], &[(200.0, 100.0), (100.0, 100.0)], false));
+    let lanes = along(&ways);
+    assert_eq!(lanes.len(), 4 + 4);
+    let south = lanes.lane(lane_from(&lanes, 6.0, 0.0));
+    assert!(near(end(south), 94.0, 0.0));
+    assert_all_reach_all(&lanes);
+}
+
+#[test]
+fn only_the_largest_part_that_hangs_together_is_kept() {
+    let mut ways = ring();
+    ways.push(way([10, 11], &[(500.0, 0.0), (600.0, 0.0)], true));
+    let lanes = along(&ways);
+    assert!(lanes.iter().all(|lane| start(lane).x < 200.0));
+    assert_eq!(lanes.len(), 8);
+    assert!(along(&[way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], false)]).is_empty());
+    assert!(along(&[]).is_empty());
+}
+
+#[test]
+fn a_way_that_closes_on_itself_goes_round() {
+    let square = [
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (50.0, 50.0),
+        (0.0, 50.0),
+        (0.0, 0.0),
+    ];
+    let lanes = along(&[way([0, 0], &square, false)]);
+    assert_eq!(lanes.len(), 2);
+    assert_all_reach_all(&lanes);
+}
+
+#[test]
+fn turns_are_smooth_and_slow_down_only_for_bends() {
+    let lanes = along(&cross());
+    let from_east = lane_from(&lanes, 94.0, 1.75);
+    for &id in &lanes.lane(from_east).shape().next {
+        let turn = lanes.lane(id).shape();
+        let last = turn.line[turn.line.len() - 1];
+        if near(last, -6.0, 1.75) {
+            assert_eq!(turn.speed, 14.0, "straight on");
+            continue;
+        }
+        // North is a right turn of 4.25 m radius, south a left turn of 7.75 m.
+        let radius: f32 = if last.y > 0.0 { 4.25 } else { 7.75 };
+        let expected = (2.5 * radius).sqrt();
+        assert!((turn.speed - expected).abs() < 0.6, "{turn:?}");
+        assert!(turn.line.len() > 4);
+        let bends = turn.line.windows(3).map(|three| {
+            let one = (three[1].y - three[0].y).atan2(three[1].x - three[0].x);
+            let two = (three[2].y - three[1].y).atan2(three[2].x - three[1].x);
+            (two - one).sin().asin().abs()
+        });
+        assert!(bends.fold(0.0, f32::max) < 0.3, "{turn:?}");
+    }
+}
+
+#[test]
+fn a_junction_of_two_ways_in_a_line_slows_nobody() {
+    let lanes = along(&[
+        way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true),
+        way([1, 2], &[(100.0, 0.0), (200.0, 0.0)], true),
+    ]);
+    let east = lanes.lane(lane_from(&lanes, 6.0, -1.75));
+    let [turn] = east.shape().next[..] else {
+        panic!("one way on: {east:?}");
+    };
+    assert_eq!(lanes.lane(turn).shape().speed, 14.0);
+}
+
+#[test]
+fn short_and_crowded_ways_still_make_lanes() {
+    // A way of 1 m between two junctions, and one with points that nearly repeat.
+    let lanes = along(&[
+        way(
+            [0, 1],
+            &[(0.0, 0.0), (50.0, 0.0), (50.001, 0.0), (100.0, 0.0)],
+            true,
+        ),
+        way([1, 2], &[(100.0, 0.0), (101.0, 0.0)], true),
+        way([2, 3], &[(101.0, 0.0), (101.0, 0.1), (101.0, 100.0)], true),
+    ]);
+    assert_all_reach_all(&lanes);
+    for lane in lanes.iter() {
+        assert!(lane.length() > 0.05, "{lane:?}");
+    }
+}
+
+#[test]
+fn a_way_that_makes_no_sense_is_refused() {
+    let mut far = way([0, 1], &[(0.0, 0.0), (2e5, 0.0)], true);
+    assert_eq!(
+        Lanes::along(std::slice::from_ref(&far)),
+        Err(BadLane::Line { lane: 0 })
+    );
+    far = way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true);
+    far.speed = f32::NAN;
+    assert_eq!(Lanes::along(&[far]), Err(BadLane::Speed { lane: 0 }));
+}

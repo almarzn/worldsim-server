@@ -12,7 +12,7 @@ use crate::MAX_COORDINATE;
 /// Two turns of a junction whose lines come this close cross each other, in meters.
 const CLEAR: f32 = 2.5;
 /// A lane starts this close to where the one before it ends, in meters.
-const JOINED: f32 = 0.1;
+pub(crate) const JOINED: f32 = 0.1;
 
 /// The place of a lane in its [`Lanes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -163,7 +163,7 @@ impl Lanes {
     }
 }
 
-fn apart(from: Vec3, to: Vec3) -> f32 {
+pub(crate) fn apart(from: Vec3, to: Vec3) -> f32 {
     let (x, y, z) = (to.x - from.x, to.y - from.y, to.z - from.z);
     (x * x + y * y + z * z).sqrt()
 }
