@@ -12,8 +12,6 @@ pub(crate) mod codec;
 
 use std::{fmt, thread};
 
-use worldsim_core::Vec3;
-
 use crate::{
     BadMesh, Geometry, Mesh, Navmesh, RapierCollisions, Solid,
     convert::{vec3, vector},
@@ -259,28 +257,61 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) -> Result<(), WriteError> {
     Ok(())
 }
 
-fn read_mesh(input: &mut Reader) -> Result<Mesh, ReadError> {
-    let vertices: Vec<Vec3> = input
-        .records::<POINT>()?
+/// The vertices and the triangles of a mesh, as they are in the file.
+type StoredMesh<'a> = (&'a [[u8; POINT]], &'a [[u8; 12]]);
+
+fn split_mesh<'a>(input: &mut Reader<'a>) -> Result<StoredMesh<'a>, ReadError> {
+    Ok((input.records()?, input.records()?))
+}
+
+fn mesh((vertices, triangles): StoredMesh) -> Result<Mesh, BadMesh> {
+    let vertices = vertices
         .iter()
         .map(|record| vec3(point(record, 0)))
         .collect();
-    let triangles = input
-        .records::<12>()?
+    let triangles = triangles
         .iter()
         .map(|record| std::array::from_fn(|i| u32::from_le_bytes(word(record, i))))
         .collect();
-    Ok(Mesh::new(vertices, triangles)?)
+    Mesh::new(vertices, triangles)
 }
 
 fn read_geometry(input: &mut Reader) -> Result<Geometry, ReadError> {
-    let ground = read_mesh(input)?;
+    let ground = mesh(split_mesh(input)?)?;
     let count = input.length(EMPTY_MESH)?;
-    let mut obstacles = Vec::with_capacity(count);
+    let mut stored = Vec::with_capacity(count);
     for _ in 0..count {
-        obstacles.push(Solid::new(read_mesh(input)?)?);
+        stored.push(split_mesh(input)?);
     }
-    Ok(Geometry { ground, obstacles })
+    Ok(Geometry {
+        ground,
+        obstacles: solids(&stored)?,
+    })
+}
+
+/// Checking that a city of solids is closed takes a second on one core, so all of them work.
+fn solids(stored: &[StoredMesh]) -> Result<Vec<Solid>, BadMesh> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let share = stored.len().div_ceil(threads).max(1);
+    thread::scope(|scope| {
+        let workers: Vec<_> = stored
+            .chunks(share)
+            .map(|meshes| {
+                scope.spawn(move || {
+                    let solids = meshes.iter().map(|&stored| Solid::new(mesh(stored)?));
+                    solids.collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        let mut solids = Vec::with_capacity(stored.len());
+        for worker in workers {
+            match worker.join() {
+                Ok(share) => solids.extend(share?),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Ok(solids)
+    })
 }
 
 #[cfg(test)]
