@@ -398,7 +398,8 @@ impl Keeper {
                     epoch,
                     version,
                     stored: arrival.saved,
-                    due: now + phase(entity),
+                    // One that was never anywhere is saved at once: a crash must not send it back to the start.
+                    due: arrival.saved.map_or(now, |_| now + phase(entity)),
                     left: None,
                     asks: Asks::Nothing,
                 };

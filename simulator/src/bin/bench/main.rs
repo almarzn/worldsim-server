@@ -17,7 +17,8 @@ use options::Options;
 use worldsim_core::Tick;
 use worldsim_simulator::{
     bench::{
-        Limits, Pattern, Quality, Recording, Report, Scene, Watch, open_ground, probes, replay_zone,
+        Limits, Pattern, Quality, Recording, Replay, Report, Scene, Watch, open_ground, probes,
+        replay_zone,
     },
     wall::Wall,
 };
@@ -33,6 +34,9 @@ bench COMMAND [--OPTION VALUE]..., times in seconds
   netcode  look at the screens of simulated players, on a simulated clock and network
            [--recording FILE, or --speeds 0,4,30,100] [--scale 1] [--link all] [--watchers 20] [--seconds 30]
            [--seed 1] and LIMITS
+  replay   crash and cut off the zone server, the gateways and the store, on a simulated clock and network, and check
+           that no player is lost, in two places, or back too far. The same seed gives the same run
+           [--players 30] [--seconds 120] [--seed 1] the first one, and [--seeds 20] how many
   zone     play a crowd to one zone server, as fast as it can, and time its ticks
            --recording FILE [--scale 1] [--world test] [--runs 5] [--threads, all cores]
   live     play a crowd to running gateways, in real time
@@ -158,6 +162,28 @@ fn netcode(mut options: Options) -> Outcome {
     Ok(all_pass)
 }
 
+fn replay(mut options: Options) -> Outcome {
+    let players = options.or("players", 30)?;
+    let lasts = options.seconds("seconds", 120)?;
+    let first: u64 = options.or("seed", 1)?;
+    let seeds: u64 = options.or("seeds", 20)?;
+    options.done()?;
+    let mut all_pass = true;
+    for seed in first..first + seeds {
+        let replay = Replay {
+            players,
+            lasts,
+            body: body(TOP_SPEED)?,
+            seed,
+        };
+        let outcome = replay.run(open_ground)?;
+        let word = if outcome.passes() { "pass" } else { "FAIL" };
+        writeln!(io::stdout(), "seed {seed}: {word}, {outcome}")?;
+        all_pass &= outcome.passes();
+    }
+    Ok(all_pass)
+}
+
 fn zone(mut options: Options) -> Outcome {
     let recording = read(&mut options)?;
     let world: String = options.or("world", "test".to_owned())?;
@@ -219,6 +245,7 @@ fn run() -> Outcome {
         "pattern" => pattern(options),
         "record" => live::record(options),
         "netcode" => netcode(options),
+        "replay" => replay(options),
         "zone" => zone(options),
         "live" => live::play(options),
         "bus" => bus::load(options),

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick};
+use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick};
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
 use worldsim_zone_server::{Figures, Report, Server, Simulation};
 
@@ -43,7 +43,7 @@ pub fn replay_zone(
     let mut sequences: BTreeMap<u32, u32> = BTreeMap::new();
     let mut figures = Figures::default();
     let mut most_entities = 0;
-    let mut fingerprint = Fingerprint(0xcbf2_9ce4_8422_2325);
+    let mut fingerprint = Fingerprint::new();
     let mut now = Duration::ZERO;
     let mut tick = Tick(0);
     while now < recording.duration() {
@@ -68,23 +68,35 @@ pub fn replay_zone(
         figures.add(clock().saturating_sub(before));
         most_entities = most_entities.max(server.simulation().walkers().len());
         for walker in server.simulation().walkers() {
-            fingerprint.add(walker.state.id.0);
-            fingerprint.add(u64::from(walker.state.position.x.to_bits()));
-            fingerprint.add(u64::from(walker.state.position.y.to_bits()));
+            fingerprint.add_place(&walker.state);
         }
     }
     Some(Replayed {
         times: figures.take()?,
         most_entities,
-        fingerprint: fingerprint.0,
+        fingerprint: fingerprint.value(),
     })
 }
 
 /// FNV-1a.
-struct Fingerprint(u64);
+pub(crate) struct Fingerprint(u64);
 
 impl Fingerprint {
-    fn add(&mut self, value: u64) {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(crate) fn value(&self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn add_place(&mut self, state: &EntityState) {
+        self.add(state.id.0);
+        self.add(u64::from(state.position.x.to_bits()));
+        self.add(u64::from(state.position.y.to_bits()));
+    }
+
+    pub(crate) fn add(&mut self, value: u64) {
         for byte in value.to_le_bytes() {
             self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
