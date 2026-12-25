@@ -56,6 +56,7 @@ It starts a zone server, a gateway, 40 bots and a web page on <http://127.0.0.1:
 
 - `mise run play montpellier.world` plays on the real city. The next section says how to prepare it.
 - `--bots 200` changes the number of bots.
+- You come back where you left, also the next time. Delete `target/play` to start from scratch.
 - `--listen 0.0.0.0:8080` lets a phone on the same network open the page. Anyone else on that network can too.
 
 ## The real map

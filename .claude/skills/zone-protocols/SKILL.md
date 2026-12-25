@@ -18,7 +18,8 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
-| `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
+| `proofs/lease/Lease.tla` | Two servers never run one zone at the same time | "When a zone server dies" |
+| `proofs/connection/Connection.tla` | Only another client puts a player out, and an old connection never comes back | "Gateways" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 
 ## Run
@@ -36,7 +37,7 @@ proofs/check.sh handover   # one
 2. If you add a precaution, add a switch for it and a `broken-*.cfg` that turns it off. Its first line names the promise it breaks, such as `\* expect: NeverLost`.
 3. Change `docs/architecture.md` so that it says the same thing as the model.
 4. Change the code. One step in the model is one indivisible step in the code.
-5. Prove the code on the replay bench. The model does not cover it.
+5. Prove the code on the replay bench: `mise run bench replay`. The model does not cover it.
 
 ## When a design fails
 
@@ -53,14 +54,17 @@ Never remove a promise, a message loss or a zone to make a run pass.
 |---|---|---|
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
 | `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
-| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The zone server has no characters yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 | `intention`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
 | `intention`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
-| `gateway`, the gateway side, without shots, crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `62ee8e5` |
+| `lease` | `snapshots/src/lease.rs`. `snapshots/tests/store.rs` runs two servers on a bad store | `@COMMIT@` |
+| `handover`: `Load`, `Save`, `GoAway`, `StoreLastSave`, `ComeBack` and the stop of a server that is cut off. One zone, so no handover, no frozen copy and no marker of a removed entity | `zone-server/src/keeper.rs` | `@COMMIT@` |
+| `group`: the epoch of a group and the version of an entity when a server loads them. Every entity is a group of one, so nobody joins or leaves, and the record of the group has no state of its members | `take_group` and `take_entity` in `zone-server/src/keeper.rs`, `snapshots/src/record.rs` | `@COMMIT@` |
+| `gateway`, the gateway side, without shots nor crossings: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `@COMMIT@` |
 | `gateway`, the client: `See`, `Reconnect` and `SendAgain`, without shots | `network/src/client.rs` | `62ee8e5` |
-| `gateway`, the zone side, without shots, crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then | `zone-server/src/simulation.rs` | `62ee8e5` |
-| `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `62ee8e5` |
+| `gateway`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs`, `zone-server/src/keeper.rs` | `@COMMIT@` |
+| `connection` | `gateway/src/numbers.rs`, `from_player`, `take_over` and `forget` in `gateway/src/lib.rs`, `controller` in `gateway/src/round.rs`, `step`, `remove_silent` and `arrive` in `zone-server/src/simulation.rs` | `@COMMIT@` |
 | `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

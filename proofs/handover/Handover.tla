@@ -47,11 +47,11 @@ VARIABLES
     removed,        \* the universe took the entity out of the world
     away,           \* the player went away, and the zone dropped its entity
     storedAway,     \* what the record says of it
-    aways,
+    timesAway,
     net,            \* messages in flight
     handovers, faults
 
-player == <<away, storedAway, aways>>
+player == <<away, storedAway, timesAway>>
 vars == <<server, role, epoch, target, leftover, store, removed, net, handovers, faults, player>>
 
 Epochs    == 0..(1 + MaxHandovers + 2 * MaxFaults + 2 * MaxAway)
@@ -71,7 +71,7 @@ TypeOK ==
     /\ net \subseteq (Handovers \cup Acks \cup Snapshots \cup LastSaves)
     /\ handovers \in 0..MaxHandovers
     /\ faults \in 0..MaxFaults
-    /\ away \in BOOLEAN /\ storedAway \in BOOLEAN /\ aways \in 0..MaxAway
+    /\ away \in BOOLEAN /\ storedAway \in BOOLEAN /\ timesAway \in 0..MaxAway
 
 Init ==
     \E home \in Zones, record \in {0, 1} :
@@ -85,7 +85,7 @@ Init ==
         /\ net = {}
         /\ handovers = 0
         /\ faults = 0
-        /\ away = FALSE /\ storedAway = FALSE /\ aways = 0
+        /\ away = FALSE /\ storedAway = FALSE /\ timesAway = 0
 
 Handover(a, b, e) == [kind |-> "handover", from |-> a, to |-> b, epoch |-> e]
 Ack(b, a, e)      == [kind |-> "ack", from |-> b, to |-> a, epoch |-> e]
@@ -181,22 +181,22 @@ Load(z) ==
         /\ epoch' = [epoch EXCEPT ![z] = e]
     /\ role' = [role EXCEPT ![z] = "simulates"]
     /\ away' = FALSE
-    /\ UNCHANGED <<server, target, leftover, net, handovers, faults, removed, storedAway, aways>>
+    /\ UNCHANGED <<server, target, leftover, net, handovers, faults, removed, storedAway, timesAway>>
 
 \* The player says nothing for a while. The zone drops the entity, and sends its last save until the store has it.
 GoAway(z) ==
-    /\ aways < MaxAway
+    /\ timesAway < MaxAway
     /\ server[z] = "up" /\ role[z] = "simulates" /\ store.epoch = epoch[z]
     /\ role' = [role EXCEPT ![z] = "none"]
     /\ net' = net \cup {[kind |-> "last save", from |-> z, epoch |-> epoch[z]]}
-    /\ away' = TRUE /\ aways' = aways + 1
+    /\ away' = TRUE /\ timesAway' = timesAway + 1
     /\ UNCHANGED <<server, epoch, target, leftover, store, removed, handovers, faults, storedAway>>
 
 StoreLastSave(m) ==
     /\ m \in net /\ m.kind = "last save"
     /\ m.epoch = store.epoch \/ ~CheckAway
     /\ storedAway' = TRUE
-    /\ UNCHANGED <<server, role, epoch, target, leftover, store, removed, net, handovers, faults, away, aways>>
+    /\ UNCHANGED <<server, role, epoch, target, leftover, store, removed, net, handovers, faults, away, timesAway>>
 
 \* The player is back. The zone loads the entity as after a crash, whether the last save has arrived or not.
 ComeBack(z) ==
@@ -205,7 +205,7 @@ ComeBack(z) ==
     /\ epoch' = [epoch EXCEPT ![z] = store.epoch + 1]
     /\ role' = [role EXCEPT ![z] = "simulates"]
     /\ away' = FALSE /\ storedAway' = FALSE
-    /\ UNCHANGED <<server, target, leftover, removed, net, handovers, faults, aways>>
+    /\ UNCHANGED <<server, target, leftover, removed, net, handovers, faults, timesAway>>
 
 \* The universe removes an entity, such as a passer-by nobody looks at. The
 \* record stays for a while, marked as removed, with its epoch.

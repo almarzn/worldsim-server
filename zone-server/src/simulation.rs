@@ -89,7 +89,7 @@ pub struct Simulation {
     tick: Tick,
     players: BTreeMap<EntityId, Player>,
     /// The first tick without each of those that left. As after a load, they come back for an input sent after the
-    /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
+    /// player saw it.
     left: BTreeMap<EntityId, Tick>,
     /// Those that left in the last tick, as they were.
     departures: Vec<(EntityId, Saved)>,

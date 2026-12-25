@@ -43,6 +43,7 @@ CONSTANTS
     MaxTicks,       \* with two clients, how long the run goes on. The zone ticks when its answer changes
     CheckWrite,     \* the store refuses a number if another came since the read
     WaitForClient,  \* the gateway writes once the client has seen a tick from after the read
+    NotAhead,       \* the gateway reads once it has heard all that the client has seen
     ReadNumber      \* a zone that loads an entity reads the number in the store
 
 VARIABLES
@@ -144,7 +145,10 @@ HearReplaced(c) ==
 Hear(g, state) ==
     /\ g \in {GatewayOf[s] : s \in Open} /\ state \in states /\ state.tick > heard[g].tick
     /\ heard' = [heard EXCEPT ![g] = state]
-    /\ UNCHANGED <<clients, opened, owner, number, read, plays, replaced, forgotten, stored, zone, network, checks>>
+    \* The model forgets what no gateway can hear any more.
+    /\ states' = {one \in states : \E any \in Gateways : one.tick > heard'[any].tick}
+    /\ UNCHANGED <<clients, opened, owner, number, read, plays, replaced, forgotten, stored, zone, inputs, forwards,
+                   news, writes, checks>>
 
 \* The other connections on the same gateway that have the entity there.
 Rivals(s) == {r \in plays : r # s /\ GatewayOf[r] = GatewayOf[s]}
@@ -177,6 +181,8 @@ Take(input) ==
 
 Read(s) ==
     /\ s \in plays /\ number[s] = 0 /\ ~read[s].done
+    \* The client may come from a gateway that was ahead of this one. Once here, it only sees what this one hears.
+    /\ \E input \in inputs : input.from = s /\ (input.seen <= At(s).tick \/ ~NotAhead)
     /\ read' = [read EXCEPT ![s] = [number |-> stored, tick |-> At(s).tick, done |-> TRUE]]
     /\ UNCHANGED <<clients, opened, owner, number, heard, plays, replaced, forgotten, stored, zone, network, checks>>
 
@@ -188,7 +194,8 @@ Store(w) ==
         \/ /\ takes
            /\ stored' = w.number
            /\ number' = [number EXCEPT ![w.from] = w.number]
-           /\ UNCHANGED <<read, lostAnswers>>
+           /\ read' = [read EXCEPT ![w.from] = NotRead]
+           /\ UNCHANGED lostAnswers
         \/ /\ ~takes \/ lostAnswers < MaxLostAnswers
            /\ lostAnswers' = IF takes THEN lostAnswers + 1 ELSE lostAnswers
            /\ stored' = IF takes THEN w.number ELSE stored

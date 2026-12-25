@@ -39,10 +39,13 @@ impl Numbers {
         }
     }
 
-    /// An input of a session without a number, from a player who had seen this tick.
-    pub(crate) fn ask(&mut self, session: Session, entity: EntityId, seen: Tick) {
+    /// An input of a session without a number, from a player who had seen this tick. `newest` is the newest tick from
+    /// the zone.
+    pub(crate) fn ask(&mut self, session: Session, entity: EntityId, seen: Tick, newest: Tick) {
         let key = Key::Connection(entity);
         let (question, step) = match self.waiting.get(&session) {
+            // The player comes from a gateway that is ahead of this one. What it saw there would prove nothing here.
+            None if seen > newest => return,
             None => (Question::Read(key), Step::Asked),
             Some(&Step::Read { over, next, heard }) if seen > heard => {
                 let value = Connection(next.0).encode();

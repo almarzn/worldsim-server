@@ -312,7 +312,7 @@ Planes are the worst case. They use the same zones as everyone else for now, bec
 | Record | What it holds |
 | --- | --- |
 | Group | Its zone, its epoch, and the state of each member when it arrived |
-| Entity | Its group, its state, and a version that goes up by one with each write |
+| Entity | Its group and the epoch it was loaded with, its state, whether its player is away, and a version that goes up with each write |
 
 An entity’s record never names a zone. If each one did, a server that dies in the middle of a handover would leave half of the group on each side.
 
@@ -348,7 +348,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 
 Each zone server saves what matters to the players every 5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
-1. The dead server stops renewing its lease, a key that expires after 5 s.
+1. The dead server stops renewing its lease, a key of the store. A server that waits for the zone takes the lease once the key has not changed for 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. The universe fills the streets with new passers-by.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
@@ -361,7 +361,9 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 | Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they come close to a border, or join a group |
 
-A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
+A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick. An entity that was never saved is saved at once: a crash in its first seconds must not send it back to the start.
+
+**A player who leaves** gets a last save, marked “away”. A server that takes over a zone does not load those who are away. The player who comes back is where they were, unless the world has changed there: then they appear near the start.
 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
@@ -377,6 +379,7 @@ In the rest of this section, an entity moves with its group, and the epoch is th
 | The store refuses a save from a former owner | A late save gives the entity back to a zone that no longer has it |
 | Loading an entity gives it a new epoch | A handover sent by the dead server arrives late and creates a second copy |
 | A server that cannot reach the store stops by itself after 3 s, before its lease ends | The old server was only cut off, and it simulates the same entities as the new one |
+| The last save of a player who leaves is based on the last version of the record | It arrives after the player has come back, and marks them away |
 | A server also loads an entity when it holds an older, frozen copy | The answer to a save gets lost, and the entity stays frozen for good |
 | An entity that is removed leaves a marker in the store for an hour | A late handover brings it back |
 
@@ -396,25 +399,30 @@ The model in `proofs/ai-save` does the same for what the record holds:
 
 **After a crash, a shot can count twice, or not at all.** The shooter and the target each have their own record, saved at different ticks. If the target was saved after the hit and the shooter before it, the shooter can fire again: that is a new shot, with a new number. If the target was saved before the hit, the hit is gone. So is a hit that the shooter’s zone was still sending when it died. This is accepted: it only concerns the last few seconds before a crash, and saving everyone at the same tick would send all the saves at once. Money and items are kept by the database, and never go back.
 
-In the first table, the fourth precaution needs clocks that run at the same speed, not clocks that show the same time.
+In the first table, the fourth precaution needs clocks that run at the same speed, not clocks that show the same time. The model in `proofs/lease` breaks as soon as one of these is removed:
+
+| Precaution | Without it |
+| --- | --- |
+| The store refuses to renew or to take a lease that changed since it was read | Two servers get the zone |
+| The 3 s count from when the last accepted renewal left, not from its answer | An answer that is late gives time that the server does not have |
+| The holder stops before the others may take the lease | Both run the zone for a moment |
+
+A server whose name is still in the lease can take it back at once: nobody else can have the zone.
 
 ```rust
-// A sketch. The final signatures are settled before the code.
 pub trait SnapshotStore {
-    /// One write gives a whole group to a zone. Refused unless the epoch is higher than the stored one.
-    fn take(&self, group: GroupId, zone: ZoneId, epoch: Epoch, members: &[(EntityId, Snapshot)]) -> Result<(), Refused>;
-    /// Refused if the record changed since `version`. Also how an entity joins or leaves a group.
-    fn save(&self, entity: EntityId, group: GroupId, version: Version, snapshot: &Snapshot) -> Result<Version, Refused>;
-    fn groups_of(&self, zone: ZoneId) -> Vec<(GroupId, Epoch)>;
-    fn members_of(&self, group: GroupId) -> Vec<(EntityId, Version, Snapshot)>;
-    /// Who simulates an entity, through its group. `None` without a record, or with the marker of a removed entity.
-    fn owner_of(&self, entity: EntityId) -> Option<ZoneId>;
+    /// Read a record, write one over a known version, or list the entities. Never waits.
+    fn ask(&mut self, question: Question) -> Ticket;
+    /// The next answer: found, written, refused because the record changed, or silence.
+    fn answer(&mut self) -> Option<(Ticket, Answer)>;
 }
 ```
 
+The store knows nothing of groups or epochs. `Keeper` in the zone server follows the precautions above, one record at a time. After a silence, it reads the record again: its own epoch there means that its write arrived.
+
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
-- **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
+- **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own. With 1,000 players, saving adds about 0.2 ms to a tick.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
@@ -526,15 +534,18 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
 
-**Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
+**Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection. The gateway asks for the number at the first input, and the input counts once it has one, a few ticks later. The model in `proofs/connection` breaks as soon as one of these is removed:
 
-Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
-
-Until then too, a new zone server does not know the last connection. After a crash, a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
+| Precaution | Without it |
+| --- | --- |
+| The store refuses a number if another one came since the read | Two connections get the same number, or an old one a higher number |
+| The gateway writes only after an input that shows a tick from after the read | A late packet of a connection that the player has left takes the next number, and puts the player out |
+| It reads only once it has heard of all that the player has seen | The same, when the player comes from a gateway that is ahead |
+| A new zone server reads the number | An old connection takes the entity back after a crash |
 
 **One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
 
-**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back for an input sent after the player saw it gone, whatever the number of the connection, as after a crash. Until positions are saved, it comes back near the start of the map, not where it was.
+**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back where it was, for an input sent after the player saw it gone, as after a crash.
 
 **Too many at once.** A zone lets in at most 200 entities per tick, and the others come in the next ones. A gateway refuses players above a limit, 5,000 unless told otherwise. These are starting values.
 
@@ -549,8 +560,6 @@ Until then too, a new zone server does not know the last connection. After a cra
 | A handover carries the connection, the last packet, the last shot and the tick of the last load | The next zone applies an old packet again |
 | A new server reads the number of the connection in the store | An old connection takes control back after a crash |
 | Each packet and each shot carries the tick that was on screen. After a crash, the zone ignores an older packet, and answers an older shot without firing it | The new server applies them a second time |
-| A gateway notes which connection has the entity as soon as the zone says so, not at the next input | The earlier of two devices takes the entity back |
-| A zone forgets the number of an entity that left | A player who comes back through a gateway whose clock is late is ignored for a minute |
 | A shot keeps its number when the player changes connection | It is fired twice |
 | A frozen entity takes no input | A shot is answered but never fired |
 | A zone sends gateways only the entities that it simulates, never a ghost or a frozen copy | The screen goes back in time |
@@ -648,7 +657,9 @@ Two test benches, because one cannot do both jobs: replaying a bug exactly, and 
 | Replay | All zones in one program, simulated clock and network, injected failures. Same seed, same run | No entity lost or duplicated |
 | Load | The real programs, the real NATS, 10,000 bots | Tick time, memory, network |
 
-Across several machines, a fixed seed replays the bots’ decisions, not the exact order of messages. Hence the first bench, with [turmoil](https://docs.rs/crate/turmoil/latest) or [madsim](https://docs.rs/crate/madsim/latest).
+Across several machines, a fixed seed replays the bots’ decisions, not the exact order of messages. Hence the first bench. The programs never read a clock nor open a socket by themselves, so it needs no other tool: it gives them the time and a network in memory.
+
+**What the replay bench covers today:** one zone, its server, two gateways, the store and the players. It crashes them, cuts the zone server off from the store beside its successor, and stalls it. The coordinator, borders and intentions join it when they exist in the code.
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
 
@@ -694,6 +705,7 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 | Command | What runs | What it measures |
 | --- | --- | --- |
 | `bench netcode` | The code of the zone and of the gateway, on a simulated clock and bad connections | What each player sees |
+| `bench replay` | The code of the zone, the gateways, the clients and the store in memory, while everything crashes in turn | Nobody lost, in two places or back too far, and a fingerprint of the run |
 | `bench zone` | One zone alone, as fast as it can | Tick time, and a fingerprint that shows that an optimization changed nothing |
 | `bench live` | Running programs, in real time | The same as `netcode`, with real sockets |
 | `bench bus` | A real NATS server, loaded as zones do | Time to arrive, and what is lost |
@@ -724,7 +736,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Eleven designs are already checked:
+Twelve designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -732,7 +744,8 @@ Eleven designs are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
+| Lease | Two servers never run one zone at the same time, even when writes and answers are late or lost, and servers die or stall | 2 servers, 4 writes, 6 units of time |
+| Connection | A player is only put out by another client that plays, even when packets and writes are late, an answer of the store gets lost, the gateway forgets the session, or the entity leaves and comes back. After a crash, an old connection never takes the entity back | One client: 2 connections and 1 crash, or 1 departure and 1 forgotten session, or 1 lost answer; or 3 connections on two gateways. Two clients: 2 connections, on two gateways with 1 crash, or on one with 1 departure |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
@@ -753,8 +766,8 @@ They live in [rules.md](rules.md).
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
 - [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
-- [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
-- [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.
+- [ ] **Going back more than 6 s.** After a crash, the world goes back 5 s at most. But a server that is cut off from the store plays on for up to 3 s without saving, so its players can go back 8 s. Either the target counts from the cut, or entities are saved every 2.5 s, which doubles the writes.
+- [ ] **A gateway cut off from the store** should close its connections after 3 s. It does not yet: its players go on, and only new connections wait.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.

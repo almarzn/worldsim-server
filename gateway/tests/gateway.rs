@@ -212,8 +212,8 @@ impl<R: FnMut() -> u64> Run<R> {
 
     /// Sends inputs until the gateway passes one on: the store has to give the connection its number.
     fn play(&mut self, from: SocketAddr, session: Session) {
-        for _ in 0..3 {
-            self.input_after(from, session, 1, self.newest + 1);
+        for seen in [self.newest, self.newest + 1, self.newest + 1] {
+            self.input_after(from, session, 1, seen);
             self.gateway
                 .update(self.now, &mut self.players, &mut self.zone);
         }
@@ -552,6 +552,22 @@ fn a_connection_takes_the_next_number_once_its_client_is_known_to_be_there() {
     let expected = (EntityId(1), ConnectionId(42), Sequence(6));
     assert_eq!(run.inputs(), [expected]);
     assert_eq!(run.heard_by(address(1)), []);
+}
+
+/// The player saw tick 100 through another gateway, then left this one too: its packets are still on their way.
+#[test]
+fn a_gateway_that_is_behind_takes_no_number_for_a_player_who_may_have_left() {
+    let mut run = run();
+    run.tick(98, vec![entity(1, 0.0, 0.0)]);
+    let session = run.welcome(address(1), 1, 1);
+    for sequence in 1..5 {
+        run.input_after(address(1), session, sequence, 100);
+        run.pass(10 * MS);
+    }
+    assert_eq!(run.store.record(Key::Connection(EntityId(1))), None);
+    run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    run.play(address(1), session);
+    assert_eq!(run.inputs().len(), 1);
 }
 
 #[test]

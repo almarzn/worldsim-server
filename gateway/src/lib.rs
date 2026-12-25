@@ -282,7 +282,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 }
                 // The input is lost. The next ones come 50 ms apart.
                 let Some(connection) = connection else {
-                    self.numbers.ask(session, entity, seen);
+                    self.numbers.ask(session, entity, seen, self.heard.newest());
                     return;
                 };
                 let input = ToZone::Input {

@@ -10,7 +10,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 
 | Model | In plain words | Explored |
 |---|---|---|
-| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
+| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store. A player who leaves is kept there until they come back | 3 zones, 2 handovers, 2 failures. With a player who leaves: 1 handover |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `hit/` | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | `state-tree/` | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. The same tree with four conditions, while nothing changes. 11 sets of closed states, one event or condition at a time |
@@ -19,7 +19,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
+| `lease/` | Two servers never run one zone at the same time, whatever is late or lost, and whoever dies or stalls | 2 servers, 4 writes, 6 units of time |
+| `connection/` | The store numbers the connections. A player is never put out by a connection of its own, and a connection that had the entity never takes it back from another client, even after a crash. A client alone ends up in control | One client: 2 connections and 1 crash, or 1 departure of the entity and 1 forgotten session, or 1 lost answer; or 3 connections, back to the first gateway. Two clients: 2 connections, on two gateways with 1 crash, or on one gateway with 1 departure and 1 forgotten session |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
@@ -34,6 +35,7 @@ Each variant removes one precaution:
 | `broken-save-later` | A zone saves an entity before it simulates it | The replacement loads what another zone already has |
 | `broken-late-snapshot` | The store refuses a save from a former owner | The entity goes back to a zone that no longer has it |
 | `broken-same-epoch` | Loading an entity gives it a new epoch | A late handover creates a second copy |
+| `broken-late-last-save` | The store refuses a last save if the player came back since | The player is marked away while playing |
 | `broken-no-stop` | A server that is cut off stops by itself | The old and the new server both simulate |
 | `broken-load-only-missing` | A server also loads over an older, frozen copy | One lost answer freezes the entity for good |
 | `broken-no-marker` | A removed entity leaves a marker in the store | A late handover brings it back |
@@ -129,11 +131,13 @@ Each variant removes one precaution:
 | `broken-show-last-arrived` | The client only shows a later tick | The screen goes back |
 | `broken-look-once` | A gateway that hears nothing reads the store again | The player never gets control back |
 | `broken-dead-gateway` | A client that hears nothing changes gateway | The player never gets control back |
-| `broken-only-clocks` | A connection that the zone never had takes a higher number | The player is put out for no reason |
-| `broken-raise-again` | A connection that the zone had does not | Two devices take the entity from each other |
-| `broken-raise-for-late` | It only does so for an input sent after the player saw the other in control | A late packet puts the player out |
-| `broken-note-at-input` | A gateway notes who has the entity as soon as the zone says so, not at the next input | The earlier device takes the entity back |
-| `broken-keep-number` | A zone forgets the number of an entity that left | The player who comes back is ignored |
+| `lease/broken-no-check` | The store refuses a lease that changed since it was read | Two servers run the zone |
+| `lease/broken-count-from-answer` | The time to stop counts from when the renewal left | The same |
+| `lease/broken-stop-too-late` | The holder stops before another may take the lease | The same |
+| `connection/broken-no-check` | The store refuses a number if another came since the read | An old connection puts the player out |
+| `broken-late-write` | A gateway writes once the client has seen a tick from after the read | The same |
+| `broken-gateway-behind` | It reads once it has heard all that the client has seen | The same |
+| `broken-old-device-after-crash` | A new server reads the number in the store | An old connection takes the entity back |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
 | `broken-second-counts` | Only the first outcome counts | The module acts twice |
 | `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |
@@ -170,18 +174,18 @@ Two larger runs of `group/` also pass, but they are too slow for the check. They
 The handover model takes two things for granted, and the code must provide them:
 
 - The store never forgets a save it accepted. That takes three copies on three machines.
-- A zone is given to one new server at a time, and only once the old one has stopped. That takes the assignment key and the lease described in the architecture.
+- A zone is given to one new server at a time, and only once the old one has stopped. `lease/` checks the lease. The assignment key of the coordinator comes with the coordinator.
 
 The gateway model takes for granted what `handover/` and `group/` check. The code must also provide two things:
 
-- The store gives each connection a higher number than the one before, and a new server reads the latest one, never an old copy.
+- The store gives each connection a higher number than the one before: `connection/` checks how. A new server reads the latest one, never an old copy.
 - A new server starts at a later tick than the last one of the server it replaces.
 
 After a crash, expired does not always mean that nothing happened. The design accepts it, because an intention names a goal, and carrying it out twice changes nothing. `accepted-expired-but-done` shows the case: like a broken variant, it must fail. With 3 zones, the intention model does not check that an intention always ends.
 
 The gateway model leaves out what a zone does with the last wish of a player who went silent. Two devices are in the `connection` model, up to one change of hands: not two players who keep taking control back.
 
-Until the store exists, the clock of the gateway gives the numbers. The `connection` model covers that time. A larger run with two devices on two gateways, where the entity also leaves once, passes too: 20 million states in 15 minutes on two cores. It is not part of the check. Change `MaxLeaves` in `design-two-clients.cfg` to repeat it.
+`lease/accepted-takes-over` shows that a second server does get the zone: like a broken variant, it must fail.
 
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
