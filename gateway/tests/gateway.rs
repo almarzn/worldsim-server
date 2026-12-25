@@ -181,10 +181,15 @@ impl<R: FnMut() -> u64> Run<R> {
     }
 
     fn input(&mut self, from: SocketAddr, session: Session, sequence: u32) {
+        self.input_after(from, session, sequence, 1);
+    }
+
+    /// Sent when the newest tick on screen was `seen`.
+    fn input_after(&mut self, from: SocketAddr, session: Session, sequence: u32, seen: u64) {
         let input = FromClient::Input {
             session,
             sequence: Sequence(sequence),
-            seen: Tick(1),
+            seen: Tick(seen),
             wish: Wish::STAY,
         };
         self.send(from, &input.encode());
@@ -470,6 +475,50 @@ fn a_takeover_through_another_gateway_is_learned_from_the_zone() {
     run.input(address(1), session, 3);
     assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
     assert!(run.inputs().is_empty());
+}
+
+/// The other connection was there first, through a gateway whose clock is an hour ahead.
+#[test]
+fn a_connection_that_the_zone_never_had_takes_a_higher_number_than_the_one_it_hears_of() {
+    let mut run = run();
+    let ahead = run.now + Duration::from_secs(3600);
+    let other = ConnectionId(u64::try_from(ahead.as_millis()).unwrap());
+    let controlled = |connection| {
+        vec![ZoneEntity {
+            controlled: Some((connection, Sequence(1))),
+            ..entity(1, 0.0, 0.0)
+        }]
+    };
+    run.tick(100, controlled(other));
+    run.tick(101, controlled(other));
+    let session = run.welcome(address(1), 1, 1);
+
+    // It may have left long ago, by the time this one arrives.
+    run.input_after(address(1), session, 1, 99);
+    assert_eq!(run.inputs(), []);
+    assert_eq!(run.heard_by(address(1)), []);
+    let round = run.tick(102, controlled(other));
+    assert_eq!(seen(&round, address(1)), [(1, 102)]);
+
+    run.input_after(address(1), session, 2, 100);
+    let inputs = run.inputs();
+    let [(_, ours, Sequence(2))] = inputs[..] else {
+        panic!("{inputs:?}")
+    };
+    assert!(ours > other, "{ours:?}");
+    // It keeps this number, also while the zone has not heard of it yet.
+    run.tick(103, controlled(other));
+    run.input_after(address(1), session, 3, 103);
+    assert_eq!(run.inputs(), [(EntityId(1), ours, Sequence(3))]);
+
+    // Once the zone has had it, a higher number is a later connection.
+    run.tick(104, controlled(ours));
+    run.input_after(address(1), session, 4, 104);
+    assert_eq!(run.inputs().len(), 1);
+    run.tick(105, controlled(ConnectionId(ours.0 + 1)));
+    run.input_after(address(1), session, 5, 105);
+    assert_eq!(run.inputs(), []);
+    assert_eq!(run.heard_by(address(1)), [ToClient::Replaced { session }]);
 }
 
 #[test]

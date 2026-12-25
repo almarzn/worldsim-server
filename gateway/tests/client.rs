@@ -21,6 +21,8 @@ struct Server {
     players: MemorySocket,
     zone_side: MemorySocket,
     address: SocketAddr,
+    /// How far its clock is behind the right time.
+    behind: Duration,
 }
 
 /// A zone that only knows who sent input, and stands each entity one meter from the one before. It does two things
@@ -49,7 +51,11 @@ struct World {
 
 impl World {
     fn new(faults: Faults, gateways: u8) -> Self {
-        let net = MemoryNetwork::new(3, faults);
+        Self::with_seed(3, faults, gateways)
+    }
+
+    fn with_seed(seed: u64, faults: Faults, gateways: u8) -> Self {
+        let net = MemoryNetwork::new(seed, faults);
         let now = Duration::from_secs(1_700_000_000);
         net.advance(now);
         let zone_address = address(100);
@@ -70,6 +76,7 @@ impl World {
                     players: net.socket(address(200 + n)),
                     zone_side: net.socket(address(150 + n)),
                     address: address(200 + n),
+                    behind: Duration::ZERO,
                 }
             })
             .collect();
@@ -99,9 +106,11 @@ impl World {
             self.net.advance(self.now);
             self.zone.step(self.now);
             for server in &mut self.servers {
-                server
-                    .gateway
-                    .step(self.now, &mut server.players, &mut server.zone_side);
+                server.gateway.step(
+                    self.now.saturating_sub(server.behind),
+                    &mut server.players,
+                    &mut server.zone_side,
+                );
             }
             for (client, socket) in &mut self.clients {
                 client.update(self.now, socket);
@@ -258,6 +267,81 @@ fn a_second_device_takes_over_and_the_first_stays_out() {
         assert_eq!(world.connection(phone), Connection::Replaced);
         assert_eq!(world.connection(computer), Connection::Connected);
         assert!(world.clients[computer].0.view().applied().is_some());
+    }
+}
+
+/// Until the snapshot store numbers the connections, each gateway does so from its own clock.
+#[test]
+fn with_one_gateway_an_hour_behind_a_player_still_changes_gateway() {
+    for seed in 0..50 {
+        for late_gateway in [0, 1] {
+            let mut world = World::with_seed(seed, bad_network(), 2);
+            world.servers[late_gateway].behind = 3600 * SECOND;
+            let n = world.connect(1, 0);
+            world.run(2 * SECOND);
+            let before = world.clients[n].0.view().applied();
+            assert!(before.is_some(), "seed {seed}");
+            world.servers.remove(0);
+            let end = world.now + 4 * SECOND;
+            while world.now < end {
+                world.run(STEP);
+                assert_ne!(world.connection(n), Connection::Replaced, "seed {seed}");
+            }
+            let view = world.clients[n].0.view();
+            assert_eq!(view.connection(), Connection::Connected, "seed {seed}");
+            assert!(view.applied() > before, "seed {seed}");
+            // The zone applies what it sends now.
+            let applied = view.applied();
+            world.run(SECOND);
+            assert!(world.clients[n].0.view().applied() > applied, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn with_one_gateway_an_hour_behind_a_second_device_still_takes_over() {
+    for seed in 0..50 {
+        for late_gateway in [0, 1] {
+            let mut world = World::with_seed(seed, bad_network(), 2);
+            world.servers[late_gateway].behind = 3600 * SECOND;
+            let phone = world.connect(1, 0);
+            world.run(2 * SECOND);
+            let computer = world.connect(1, 1);
+            world.run(2 * SECOND);
+            for _ in 0..100 {
+                world.run(5 * STEP);
+                assert_eq!(world.connection(phone), Connection::Replaced, "seed {seed}");
+                assert_eq!(
+                    world.connection(computer),
+                    Connection::Connected,
+                    "seed {seed}"
+                );
+            }
+            let before = world.clients[computer].0.view().applied();
+            assert!(before.is_some(), "seed {seed}");
+            world.run(SECOND);
+            assert!(
+                world.clients[computer].0.view().applied() > before,
+                "seed {seed}"
+            );
+        }
+    }
+}
+
+/// A gateway that restarts with an earlier clock knows nothing yet when its players come back.
+#[test]
+fn a_gateway_that_restarts_with_an_earlier_clock_keeps_its_players() {
+    for seed in 0..50 {
+        let mut world = World::with_seed(seed, bad_network(), 1);
+        let n = world.connect(1, 0);
+        world.run(2 * SECOND);
+        let mut fresh = World::new(bad_network(), 2).servers.remove(1);
+        std::mem::swap(&mut world.servers[0].gateway, &mut fresh.gateway);
+        world.servers[0].behind = 3600 * SECOND;
+        let before = world.clients[n].0.view().applied();
+        world.run(2 * SECOND);
+        assert_eq!(world.connection(n), Connection::Connected, "seed {seed}");
+        assert!(world.clients[n].0.view().applied() > before, "seed {seed}");
     }
 }
 

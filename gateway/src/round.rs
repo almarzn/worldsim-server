@@ -18,6 +18,8 @@ const FORGOTTEN: u64 = 20;
 struct Heard {
     entity: ZoneEntity,
     tick: Tick,
+    /// The first tick heard with the same connection in control.
+    controlled_since: Tick,
     /// Came since the last round.
     fresh: bool,
 }
@@ -43,18 +45,20 @@ impl Heards {
         }
         for entity in states {
             let id = entity.state.id;
-            if self
-                .entities
-                .get(&id)
-                .is_some_and(|heard| heard.tick >= tick)
-            {
+            let before = self.entities.get(&id);
+            if before.is_some_and(|heard| heard.tick >= tick) {
                 continue;
             }
+            let connection = |one: &ZoneEntity| one.controlled.map(|(of, _)| of);
+            let controlled_since = before
+                .filter(|heard| connection(&heard.entity) == connection(&entity))
+                .map_or(tick, |heard| heard.controlled_since);
             self.entities.insert(
                 id,
                 Heard {
                     entity,
                     tick,
+                    controlled_since,
                     fresh: true,
                 },
             );
@@ -97,11 +101,12 @@ impl Heards {
         }
     }
 
-    /// Whether the zone has had input from a connection later than this one, which may be through another gateway.
-    pub(crate) fn later_than(&self, id: EntityId, connection: ConnectionId) -> bool {
-        self.own(id)
-            .and_then(|heard| heard.entity.controlled)
-            .is_some_and(|(of, _)| of > connection)
+    /// The connection that has the entity, as the zone says, and the first tick heard that says so. It may be through
+    /// another gateway.
+    pub(crate) fn controller(&self, id: EntityId) -> Option<(ConnectionId, Tick)> {
+        let heard = self.own(id)?;
+        let (connection, _) = heard.entity.controlled?;
+        Some((connection, heard.controlled_since))
     }
 
     fn own(&self, id: EntityId) -> Option<&Heard> {

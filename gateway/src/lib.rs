@@ -5,6 +5,9 @@
 //! server, so that a player can never pass for the zone.
 //!
 //! It holds nothing about the world that the zone cannot say again: who is connected, and the newest states heard.
+//!
+//! It numbers its connections from its own clock until the snapshot store does. That clock can be wrong: see
+//! `proofs/connection`.
 
 mod cookie;
 mod nearby;
@@ -50,6 +53,9 @@ const BATCH: usize = 16;
 /// A round can take longer than a socket can hold what arrives. So after each batch, it takes up to this many
 /// datagrams of each side.
 const PER_READ: usize = 256;
+/// A raised connection number gets a random part up to this much, so that two gateways that raise one at the same time
+/// hardly ever give the same. In milliseconds, as the numbers are, it stays close to the clock.
+const APART: u64 = 1000;
 /// The most that waits for the end of a round. What comes beyond is lost, as in a full socket.
 const MOST_WAITING: usize = 4 * PER_STEP;
 
@@ -85,6 +91,8 @@ struct Player {
     nonce: u64,
     entity: EntityId,
     connection: ConnectionId,
+    /// The zone has said that this connection has the entity.
+    had: bool,
     standing: Standing,
     heard_at: Duration,
     sent_at: Duration,
@@ -255,23 +263,40 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 if !moved {
                     player.heard_at = now;
                 }
-                let (entity, connection) = (player.entity, player.connection);
+                let (entity, mut connection) = (player.entity, player.connection);
+                let controller = self.heard.controller(entity);
+                player.had |= controller.is_some_and(|(of, _)| of == connection);
+                let later = controller.filter(|&(of, _)| of > connection);
                 let standing = player.standing;
-                if standing == Standing::Replaced || self.heard.later_than(entity, connection) {
+                if standing == Standing::Replaced || (later.is_some() && player.had) {
                     self.replace(session);
                     answer(ToClient::Replaced { session }, players);
-                } else if moved {
-                    answer(ToClient::Gone { session }, players);
-                } else if standing == Standing::Plays || self.take_over(session, players) {
-                    let input = ToZone::Input {
-                        entity,
-                        connection,
-                        sequence,
-                        seen,
-                        wish,
-                    };
-                    zone.send(self.config.zone, &input.encode());
+                    return;
                 }
+                if moved {
+                    answer(ToClient::Gone { session }, players);
+                    return;
+                }
+                if standing != Standing::Plays && !self.take_over(session, players) {
+                    return;
+                }
+                if let Some((of, since)) = later {
+                    // The zone never had this connection, so the other one was there first, and a clock is wrong. An
+                    // input from before the player saw the other in control may be a late one, of a client that has
+                    // left through another gateway. The next ones will do.
+                    if seen < since {
+                        return;
+                    }
+                    connection = self.raise(session, of);
+                }
+                let input = ToZone::Input {
+                    entity,
+                    connection,
+                    sequence,
+                    seen,
+                    wish,
+                };
+                zone.send(self.config.zone, &input.encode());
             }
             FromClient::Bye { session } => {
                 if self
@@ -336,6 +361,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 nonce,
                 entity,
                 connection: ConnectionId(self.last_connection),
+                had: false,
                 standing: Standing::Waits,
                 heard_at: now,
                 sent_at: now,
@@ -374,6 +400,17 @@ impl<R: FnMut() -> u64> Gateway<R> {
             }
         }
         wins
+    }
+
+    /// Gives `session` a connection number above `other`, as if it had just connected.
+    fn raise(&mut self, session: Session, other: ConnectionId) -> ConnectionId {
+        let above = 1 + (self.random)() % APART;
+        self.last_connection = self.last_connection.max(other.0).saturating_add(above);
+        let connection = ConnectionId(self.last_connection);
+        if let Some(player) = self.players.get_mut(&session) {
+            player.connection = connection;
+        }
+        connection
     }
 
     fn replace(&mut self, session: Session) {
