@@ -1,7 +1,8 @@
-//! The simulation of one zone: players walk, and nothing here knows about clocks, sockets or
-//! threads. The same inputs in the same order give the same states. [`Server`] puts the messages
-//! of the gateways around [`Simulation`].
+//! The simulation of one zone: players walk, and nothing here knows about clocks or sockets. The
+//! same inputs in the same order give the same states, on any number of threads. [`Server`] puts
+//! the messages of the gateways around [`Simulation`].
 
+mod crew;
 mod figures;
 mod pace;
 mod places;

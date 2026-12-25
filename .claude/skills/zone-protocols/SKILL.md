@@ -50,7 +50,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `Intention.tla`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
 | `Gateway.tla`, the gateway side, without shots nor crossings | `gateway/src/lib.rs`, `gateway/src/round.rs` | `6c6c4d3` |
 | `Connection.tla` | `from_player` and `raise` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs` | `6c6c4d3` |
-| `Gateway.tla`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs` | `43700a1` |
+| `Gateway.tla`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs` | `01d1f21` |
 
 `Gateway.tla` does not know yet that a connection takes over with its first input, nor that the gateway tells the earlier one it was replaced. Only the tests in `gateway/tests` cover that.
 

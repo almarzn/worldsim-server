@@ -11,3 +11,6 @@ worldsim-network = { version = "0.1.0", path = "../network" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+shuttle = "0.9.12"
