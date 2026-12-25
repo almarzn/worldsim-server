@@ -175,6 +175,12 @@ impl Simulation {
             .map(|inhabitants| inhabitants.universe.as_ref())
     }
 
+    pub(crate) fn has_character(&self, character: EntityId) -> bool {
+        self.inhabitants
+            .as_ref()
+            .is_some_and(|inhabitants| inhabitants.lives_here(character))
+    }
+
     /// Sends a character on an errand. False if there is no such character, or if it refuses.
     pub fn ask(&mut self, character: EntityId, errand: &Errand) -> bool {
         let now = self.tick;

@@ -5,6 +5,7 @@
 mod crew;
 mod figures;
 mod inhabitants;
+mod link;
 mod notice;
 mod pace;
 mod places;
@@ -17,6 +18,7 @@ mod world;
 
 pub use figures::{Figures, Report};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK, Said};
+pub use link::Link;
 pub use pace::Pace;
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};

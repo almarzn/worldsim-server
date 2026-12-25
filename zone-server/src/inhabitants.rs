@@ -146,6 +146,10 @@ impl Inhabitants {
         (number < self.residents.len()).then_some(number)
     }
 
+    pub(crate) fn lives_here(&self, character: EntityId) -> bool {
+        self.number(character).is_some()
+    }
+
     pub(crate) fn ask(&mut self, now: Tick, character: EntityId, errand: &Errand) -> bool {
         self.number(character)
             .is_some_and(|number| self.residents[number].mind.ask(now, errand))
