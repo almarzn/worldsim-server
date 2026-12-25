@@ -459,12 +459,15 @@ function hear(next) {
     const other = others.get(id);
     const { samples } = other;
     const at = tick * TICK_MS;
-    if (samples.length === 0 || samples[samples.length - 1].at < at) {
-      const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
+    const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
+    const fresh = samples.length === 0 || samples[samples.length - 1].at < at;
+    if (fresh) {
       samples.push({ at, x, y, east, north, heading });
       if (samples.length > 8) samples.shift();
-      if (drawn && clock !== null) keep(other, now, now + clock - BEHIND_MS, drawn);
     }
+    // A change of the clock moves those without a new state too.
+    const shows = clock === null ? null : now + clock - BEHIND_MS;
+    if (drawn && shows !== null && (fresh || shows !== shown)) keep(other, now, shows, drawn);
   }
   for (const id of others.keys()) if (!present.has(id)) others.delete(id);
 }
@@ -479,9 +482,10 @@ function place(other, now, at) {
 // A new state can put it elsewhere than where it was drawn. The gap between the two fades.
 function keep(other, now, at, drawn) {
   const to = between(other.samples, at);
-  const newest = other.samples[other.samples.length - 1];
   const gap = { x: drawn.x - to.x, y: drawn.y - to.y, heading: turn(to.heading, drawn.heading) };
-  const covers = (Math.hypot(newest.east, newest.north) * EXTRAPOLATE_MS) / 1000;
+  // The guess used the velocity of the state before. After a crash, the newest one is 0.
+  const speeds = other.samples.slice(-2).map((sample) => Math.hypot(sample.east, sample.north));
+  const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;
   other.since = now;
   other.gap = Math.hypot(gap.x, gap.y) <= SNAP_M + covers ? gap : NO_GAP;
 }

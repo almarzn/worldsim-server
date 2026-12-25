@@ -60,9 +60,13 @@ impl Other {
     fn keep(&mut self, now: f64, at: f64, drawn: [f64; 2]) {
         self.since = now;
         self.gap = [0.0; 2];
-        if let (Some(place), Some(newest)) = (between(&self.samples, at), self.samples.last()) {
+        if let Some(place) = between(&self.samples, at) {
             let gap = [drawn[0] - place[0], drawn[1] - place[1]];
-            let speed = newest.velocity[0].hypot(newest.velocity[1]);
+            // The guess used the velocity of the state before. After a crash, the newest one is 0.
+            let speeds = self.samples.iter().rev().take(2);
+            let speed = speeds
+                .map(|sample| sample.velocity[0].hypot(sample.velocity[1]))
+                .fold(0.0, f64::max);
             if gap[0].hypot(gap[1]) <= SNAP_M + speed * EXTRAPOLATE_MS / 1000.0 {
                 self.gap = gap;
             }
@@ -110,17 +114,21 @@ impl Screen {
         for sighting in view.others() {
             let state = sighting.state;
             let mut other = self.others.remove(&state.id).unwrap_or_default();
+            let drawn = shown.and_then(|shown| other.drawn(now, shown));
             let at = world_time(sighting.tick.0);
-            if other.samples.last().is_none_or(|last| last.at < at) {
-                let drawn = shown.and_then(|shown| other.drawn(now, shown));
+            let newer = other.samples.last().is_none_or(|last| last.at < at);
+            if newer {
                 other.hear(Sample {
                     at,
                     position: [state.position.x, state.position.y].map(f64::from),
                     velocity: [state.velocity.x, state.velocity.y].map(f64::from),
                 });
-                if let (Some(drawn), Some(next)) = (drawn, next) {
-                    other.keep(now, next, drawn);
-                }
+            }
+            // A change of the clock moves those without a new state too.
+            if let (Some(drawn), Some(next)) = (drawn, next)
+                && (newer || shown != Some(next))
+            {
+                other.keep(now, next, drawn);
             }
             others.insert(state.id, other);
         }
@@ -240,6 +248,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The guess goes 6 m into the wall. The newest state says 0 m/s, but the guess did not know.
+    #[test]
+    fn who_hits_a_wall_at_full_speed_does_not_jump_when_a_state_is_lost() {
+        let crash = |time: f64| {
+            if time < 1.625 {
+                ([20.0 * time, 0.0], [20.0, 0.0])
+            } else {
+                ([32.5, 0.0], [0.0; 2])
+            }
+        };
+        let (_, worst_step) = follow(180, crash);
+        assert!(worst_step < 0.7, "a step of {worst_step} m");
     }
 
     #[test]

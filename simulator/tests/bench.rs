@@ -505,7 +505,8 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
         "const at = time + clock - BEHIND_MS;",
         // The gap that fades.
         "const left = Math.exp(-(now - other.since) / FADE_MS);",
-        "const covers = (Math.hypot(newest.east, newest.north) * EXTRAPOLATE_MS) / 1000;",
+        "const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;",
+        "if (drawn && shows !== null && (fresh || shows !== shown)) keep(other, now, shows, drawn);",
         "other.gap = Math.hypot(gap.x, gap.y) <= SNAP_M + covers ? gap : NO_GAP;",
     ] {
         assert!(page.contains(rule), "the page no longer has: {rule}");
