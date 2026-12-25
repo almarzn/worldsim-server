@@ -64,6 +64,53 @@ pub fn block(low: [f32; 3], high: [f32; 3]) -> Solid {
     Solid::new(mesh(vertices, triangles)).expect("a closed box")
 }
 
+/// The cubes of a grid of 6 by 6 by 6 that `filled` picks, as one solid. `place` moves its corners.
+///
+/// Two cubes that only share an edge make no solid.
+pub fn cubes(filled: impl Fn([i8; 3]) -> bool, place: impl Fn([f32; 3]) -> Vec3) -> Solid {
+    const SIDE: i8 = 6;
+    let cells =
+        || (0..SIDE).flat_map(|x| (0..SIDE).flat_map(move |y| (0..SIDE).map(move |z| [x, y, z])));
+    let is_filled = |cell: [i8; 3]| cell.iter().all(|i| (0..SIDE).contains(i)) && filled(cell);
+    let mut corners: Vec<[i8; 3]> = Vec::new();
+    let mut triangles = Vec::new();
+    for cell in cells().filter(|&cell| is_filled(cell)) {
+        for axis in 0..3 {
+            for forward in [0, 1] {
+                let mut next = cell;
+                next[axis] += 2 * forward - 1;
+                if is_filled(next) {
+                    continue;
+                }
+                // Counterclockwise when seen from `next`.
+                let turn = if forward == 1 {
+                    [(0, 0), (1, 0), (1, 1), (0, 1)]
+                } else {
+                    [(0, 0), (0, 1), (1, 1), (1, 0)]
+                };
+                let [a, b, c, d] = turn.map(|(u, v)| {
+                    let mut corner = cell;
+                    corner[axis] += forward;
+                    corner[(axis + 1) % 3] += u;
+                    corner[(axis + 2) % 3] += v;
+                    let known = corners.iter().position(|&known| known == corner);
+                    let index = known.unwrap_or_else(|| {
+                        corners.push(corner);
+                        corners.len() - 1
+                    });
+                    u32::try_from(index).expect("few corners")
+                });
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+    }
+    let vertices = corners
+        .into_iter()
+        .map(|corner| place(corner.map(f32::from)))
+        .collect();
+    Solid::new(mesh(vertices, triangles)).expect("closed cubes")
+}
+
 pub fn plain(half_side: f32, obstacles: Vec<Solid>) -> Geometry {
     Geometry {
         ground: ground(&[flat(-half_side, -half_side, half_side, half_side, 0.0)]),

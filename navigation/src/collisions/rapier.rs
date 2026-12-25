@@ -1,9 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use rapier3d::{
     geometry::{PointQuery, Ray, RayCast, TriMesh, Triangle},
     math::Vector,
-    parry::bounding_volume::Aabb,
+    parry::partitioning::BvhNode,
 };
 use worldsim_core::Vec3;
 
@@ -89,48 +87,165 @@ impl Collisions for RapierCollisions {
             return Vec::new();
         }
         let center = vector(ball.center);
+        let radius = Vector::splat(ball.radius);
+        let (low, high) = (center - radius, center + radius);
 
-        let mut nearest: BTreeMap<usize, Nearest> = BTreeMap::new();
-        let mut consider = |obstacle, triangle| {
-            let candidate = Nearest::on(&world.triangle(triangle), center);
-            let best = nearest.entry(obstacle).or_insert(candidate);
-            if candidate.distance < best.distance {
-                *best = candidate;
-            }
+        // One walk down the tree finds the triangles near the ball and those right above its
+        // center. A solid that holds the center has some of the latter.
+        let is_near = |low_corner: Vector, high_corner: Vector| {
+            low_corner.cmple(high).all() && low.cmple(high_corner).all()
         };
-        let around = Aabb::from_half_extents(center, Vector::splat(ball.radius));
-        for triangle in world.bvh().intersect_aabb(&around) {
-            if let Some(obstacle) = self.owner(triangle) {
-                consider(obstacle, triangle);
+        let is_above = |low_corner: Vector, high_corner: Vector| {
+            low_corner.x <= center.x
+                && center.x <= high_corner.x
+                && low_corner.y <= center.y
+                && center.y <= high_corner.y
+                && center.z <= high_corner.z
+        };
+        let wanted = |node: &BvhNode| {
+            let (low_corner, high_corner) = (node.mins(), node.maxs());
+            is_near(low_corner, high_corner) || is_above(low_corner, high_corner)
+        };
+        // In the order of the geometry. Most balls have nothing around them.
+        let mut around: Vec<Around> = Vec::new();
+        for triangle in world.bvh().leaves(wanted) {
+            let shape = world.triangle(triangle);
+            let nearest = Nearest::on(&shape, center);
+            let nearest = (nearest.distance < ball.radius).then_some(nearest);
+            let crossing = Crossing::above(&shape, center);
+            if nearest.is_none() && crossing == Crossing::None {
+                continue;
             }
+            let Some(obstacle) = self.owner(triangle) else {
+                continue;
+            };
+            let at = around
+                .binary_search_by_key(&obstacle, |a| a.obstacle)
+                .unwrap_or_else(|at| {
+                    around.insert(at, Around::new(obstacle));
+                    at
+                });
+            around[at].add(nearest, crossing);
         }
 
-        // A solid that holds the center has a triangle right above it.
-        let above = Aabb::new(
-            center,
-            center.with_z(world.local_aabb().maxs.z.max(center.z)),
-        );
-        let holding: BTreeSet<usize> = world
-            .bvh()
-            .intersect_aabb(&above)
-            .filter_map(|triangle| self.owner(triangle))
-            .filter(|&obstacle| {
-                let triangles = self.triangles_of(obstacle);
-                holds(triangles.map(|t| corners(&world.triangle(t))), center)
-            })
-            .collect();
-        for &obstacle in &holding {
-            for triangle in self.triangles_of(obstacle) {
-                consider(obstacle, triangle);
-            }
-        }
-
-        nearest
+        around
             .into_iter()
-            .filter_map(|(obstacle, nearest)| {
-                nearest.contact(obstacle, ball, holding.contains(&obstacle))
+            .filter_map(|around| {
+                let triangles = || {
+                    self.triangles_of(around.obstacle)
+                        .map(|triangle| world.triangle(triangle))
+                };
+                let inside = around
+                    .holds_center()
+                    .unwrap_or_else(|| holds(triangles().map(|t| corners(&t)), center));
+                let nearest = if inside {
+                    triangles()
+                        .map(|triangle| Nearest::on(&triangle, center))
+                        .fold(around.nearest, |best, next| {
+                            Some(Nearest::closest(best, next))
+                        })
+                } else {
+                    around.nearest
+                };
+                Some(nearest?.contact(around.obstacle, ball, inside))
             })
             .collect()
+    }
+}
+
+/// What a walk down the tree finds of one obstacle.
+struct Around {
+    obstacle: usize,
+    /// Closer than the radius of the ball.
+    nearest: Option<Nearest>,
+    /// How many of its surfaces above the center face up, less those that face down.
+    leaves: i32,
+    /// Whether an edge right above the center, or a surface at the center, hides the count.
+    unsure: bool,
+}
+
+impl Around {
+    fn new(obstacle: usize) -> Self {
+        Self {
+            obstacle,
+            nearest: None,
+            leaves: 0,
+            unsure: false,
+        }
+    }
+
+    fn add(&mut self, nearest: Option<Nearest>, crossing: Crossing) {
+        if let Some(nearest) = nearest {
+            self.nearest = Some(Nearest::closest(self.nearest, nearest));
+        }
+        match crossing {
+            Crossing::None => {}
+            Crossing::Out => self.leaves += 1,
+            Crossing::In => self.leaves -= 1,
+            Crossing::Unsure => self.unsure = true,
+        }
+    }
+
+    /// Going up from inside a closed surface leaves it once more than it enters it. `None` if
+    /// the way up says nothing.
+    fn holds_center(&self) -> Option<bool> {
+        (!self.unsure).then_some(self.leaves > 0)
+    }
+}
+
+/// What the way straight up from a point does at a triangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crossing {
+    None,
+    /// It goes out of the solid, through a triangle that faces up.
+    Out,
+    In,
+    /// Rounding decides whether it goes through.
+    Unsure,
+}
+
+impl Crossing {
+    /// Closer to the point than this, in meters, a surface is neither above nor below.
+    const TOUCH: f64 = 1e-4;
+
+    fn above(triangle: &Triangle, point: Vector) -> Self {
+        // In `f64`, where the difference of two `f32` loses next to nothing.
+        let [a, b, c] = corners(triangle).map(|corner| {
+            [
+                f64::from(corner.x) - f64::from(point.x),
+                f64::from(corner.y) - f64::from(point.y),
+                f64::from(corner.z) - f64::from(point.z),
+            ]
+        });
+        // On which side of each edge the point is, seen from above. Zero if rounding could decide.
+        let side = |from: [f64; 3], to: [f64; 3]| {
+            let (left, right) = (from[0] * to[1], from[1] * to[0]);
+            let side = left - right;
+            let sure = side.abs() > 1e-15 * (left.abs() + right.abs());
+            if sure { side } else { 0.0 }
+        };
+        let sides = [side(b, c), side(c, a), side(a, b)];
+        let (left, right) = (
+            sides.iter().any(|&side| side > 0.0),
+            sides.iter().any(|&side| side < 0.0),
+        );
+        if left && right {
+            return Self::None;
+        }
+        if sides.contains(&0.0) {
+            return Self::Unsure;
+        }
+        let height =
+            (sides[0] * a[2] + sides[1] * b[2] + sides[2] * c[2]) / sides.iter().sum::<f64>();
+        if height.abs() < Self::TOUCH {
+            Self::Unsure
+        } else if height < 0.0 {
+            Self::None
+        } else if left {
+            Self::Out
+        } else {
+            Self::In
+        }
     }
 }
 
@@ -155,22 +270,26 @@ impl Nearest {
         }
     }
 
-    fn contact(self, obstacle: usize, ball: Ball, inside: bool) -> Option<Contact> {
-        if !inside && self.distance >= ball.radius {
-            return None;
-        }
+    /// The one of the two that is closer, the first if they are as close.
+    fn closest(first: Option<Self>, second: Self) -> Self {
+        first
+            .filter(|first| first.distance.total_cmp(&second.distance).is_le())
+            .unwrap_or(second)
+    }
+
+    fn contact(self, obstacle: usize, ball: Ball, inside: bool) -> Contact {
         let from_surface = vector(ball.center) - self.point;
         let (way_out, depth) = if inside {
             (-from_surface, ball.radius + self.distance)
         } else {
             (from_surface, ball.radius - self.distance)
         };
-        Some(Contact {
+        Contact {
             obstacle,
             point: vec3(self.point),
             normal: vec3(way_out.normalize_or(self.outward)),
             depth,
-        })
+        }
     }
 }
 

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Random, block, flat, ground, plain, town};
+use common::{Random, block, cubes, flat, ground, plain, town};
 use worldsim_core::Vec3;
 use worldsim_navigation::{
     Ball, BruteForceCollisions, Collisions, Contact, Geometry, Hit, RapierCollisions,
@@ -42,6 +42,12 @@ contract! {
     a_ball_touches_a_wall
     a_ball_touches_a_corner
     a_ball_inside_an_obstacle_is_pushed_out
+    a_ball_deep_inside_a_tower_is_pushed_out
+    a_ball_under_a_bridge_touches_nothing
+    a_ball_in_a_courtyard_touches_nothing
+    a_ball_above_a_roof_touches_nothing
+    a_ball_in_a_hollow_touches_nothing
+    a_ball_inside_two_obstacles_is_pushed_out_of_both
     every_triangle_belongs_to_its_obstacle
     contacts_follow_the_order_of_the_geometry
     a_ball_that_makes_no_sense_touches_nothing
@@ -215,6 +221,94 @@ fn a_ball_inside_an_obstacle_is_pushed_out(build: Build) {
     assert_contact(contacts[0], 0, Vec3::new(10.0, 15.0, 0.0), WEST, 0.5);
 }
 
+/// 6 m wide and 60 m high, with its south-west corner at the origin.
+fn tall([x, y, z]: [f32; 3]) -> Vec3 {
+    Vec3::new(x, y, z * 10.0)
+}
+
+fn metric([x, y, z]: [f32; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn a_ball_deep_inside_a_tower_is_pushed_out(build: Build) {
+    let world = build(plain(50.0, vec![cubes(|_| true, tall)]));
+    // Under the inside of a triangle, under an edge, under a corner of the roof, and next to it.
+    for (x, y) in [(2.3, 2.6), (2.5, 2.5), (2.0, 2.4), (2.0, 3.0), (2.0, 3.001)] {
+        for z in [5.0, 20.0, 31.7, 50.0] {
+            let contacts = world.contacts(ball(x, y, z));
+            assert_eq!(contacts.len(), 1, "{x} {y} {z}");
+            assert_contact(contacts[0], 0, Vec3::new(0.0, y, z), WEST, 0.5 + x);
+        }
+    }
+}
+
+fn a_ball_under_a_bridge_touches_nothing(build: Build) {
+    // Two pillars, one cube wide, and a deck on top.
+    let bridge = cubes(|[x, _, z]| x == 0 || x == 5 || z == 5, metric);
+    let world = build(plain(50.0, vec![bridge]));
+    for (x, y) in [(2.3, 2.6), (2.5, 2.5), (3.0, 3.0), (3.0, 2.2)] {
+        assert_eq!(world.contacts(ball(x, y, 1.0)), [], "{x} {y}");
+        assert_eq!(world.contacts(ball(x, y, 6.6)), [], "{x} {y}");
+        let contacts = world.contacts(ball(x, y, 4.7));
+        assert_eq!(contacts.len(), 1, "{x} {y}");
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        assert_contact(contacts[0], 0, Vec3::new(x, y, 5.0), down, 0.2);
+    }
+    // In a pillar, with the deck above.
+    let contacts = world.contacts(ball(0.3, 2.6, 2.4));
+    assert_eq!(contacts.len(), 1);
+    assert_contact(contacts[0], 0, Vec3::new(0.0, 2.6, 2.4), WEST, 0.8);
+}
+
+fn a_ball_in_a_courtyard_touches_nothing(build: Build) {
+    let yard = |[x, y, _]: [i8; 3]| !((1..5).contains(&x) && (1..5).contains(&y));
+    let world = build(plain(50.0, vec![cubes(yard, tall)]));
+    for (x, y) in [(2.3, 2.6), (3.0, 3.0), (4.0, 2.0)] {
+        assert_eq!(world.contacts(ball(x, y, 1.0)), [], "{x} {y}");
+    }
+    let contacts = world.contacts(ball(1.3, 2.6, 25.0));
+    assert_eq!(contacts.len(), 1);
+    assert_contact(contacts[0], 0, Vec3::new(1.0, 2.6, 25.0), EAST, 0.2);
+    let contacts = world.contacts(ball(0.8, 2.6, 25.0));
+    assert_eq!(contacts.len(), 1);
+    assert_contact(contacts[0], 0, Vec3::new(1.0, 2.6, 25.0), EAST, 0.7);
+}
+
+fn a_ball_above_a_roof_touches_nothing(build: Build) {
+    let world = build(plain(50.0, vec![cubes(|_| true, metric)]));
+    for (x, y) in [(2.3, 2.6), (2.5, 2.5), (3.0, 3.0)] {
+        assert_eq!(world.contacts(ball(x, y, 6.6)), [], "{x} {y}");
+        let contacts = world.contacts(ball(x, y, 6.4));
+        assert_eq!(contacts.len(), 1, "{x} {y}");
+        assert_contact(contacts[0], 0, Vec3::new(x, y, 6.0), UP, 0.1);
+    }
+}
+
+fn a_ball_in_a_hollow_touches_nothing(build: Build) {
+    let shell = |cell: [i8; 3]| cell.iter().any(|&i| i == 0 || i == 5);
+    let world = build(plain(50.0, vec![cubes(shell, metric)]));
+    for (x, y) in [(2.3, 2.6), (3.0, 3.0)] {
+        assert_eq!(world.contacts(ball(x, y, 3.0)), [], "{x} {y}");
+        let contacts = world.contacts(ball(x, y, 0.8));
+        assert_eq!(contacts.len(), 1, "{x} {y}");
+        assert_contact(contacts[0], 0, Vec3::new(x, y, 1.0), UP, 0.7);
+    }
+}
+
+fn a_ball_inside_two_obstacles_is_pushed_out_of_both(build: Build) {
+    let world = build(plain(
+        50.0,
+        vec![
+            block([0.0, 0.0, 0.0], [9.0, 9.0, 40.0]),
+            block([2.0, -20.0, 0.0], [20.0, 20.0, 9.0]),
+        ],
+    ));
+    let contacts = world.contacts(ball(3.0, 4.3, 4.5));
+    assert_eq!(contacts.len(), 2);
+    assert_contact(contacts[0], 0, Vec3::new(0.0, 4.3, 4.5), WEST, 3.5);
+    assert_contact(contacts[1], 1, Vec3::new(2.0, 4.3, 4.5), WEST, 1.5);
+}
+
 fn every_triangle_belongs_to_its_obstacle(build: Build) {
     let geometry = plain(
         50.0,
@@ -337,6 +431,71 @@ fn both_implementations_agree_on_random_towns() {
     assert!(
         hits > 500 && touches > 500,
         "{hits} hits, {touches} touches"
+    );
+}
+
+/// Shapes that are over a place without holding it, turned, leaning, and far from the origin.
+#[test]
+fn both_implementations_agree_around_bridges_courtyards_and_towers() {
+    let shapes: [fn([i8; 3]) -> bool; 5] = [
+        |_| true,
+        |[x, _, z]| x == 0 || x == 5 || z == 5,
+        |[x, y, _]| !((1..5).contains(&x) && (1..5).contains(&y)),
+        |cell| cell.iter().any(|&i| i == 0 || i == 5),
+        // Floors around a column, each one above the next.
+        |[x, y, z]| z % 2 == 0 || (x == 2 && y == 2),
+    ];
+    let mut random = Random(23);
+    // Center in the solid, center out of it but touching, nothing near.
+    let (mut held, mut touched, mut clear) = (0, 0, 0);
+    for round in 0..12 {
+        let (west, south) = if round % 2 == 0 {
+            (0.0, 0.0)
+        } else {
+            (7700.0, -7700.0)
+        };
+        let (sin, cos) = random.between(0.0, std::f32::consts::TAU).sin_cos();
+        let (width, height) = (random.between(0.5, 4.0), random.between(0.5, 12.0));
+        let lean = random.between(-0.3, 0.3);
+        let place = |[x, y, z]: [f32; 3]| {
+            let (x, y) = ((x - 3.0) * width + z * lean, (y - 3.0) * width);
+            Vec3::new(
+                west + x * cos - y * sin,
+                south + x * sin + y * cos,
+                z * height,
+            )
+        };
+        let obstacles = shapes.map(|shape| cubes(shape, place)).to_vec();
+        for solid in obstacles {
+            let geometry = Geometry {
+                ground: ground(&[]),
+                obstacles: vec![solid],
+            };
+            let rapier = RapierCollisions::new(&geometry);
+            let brute_force = BruteForceCollisions::new(geometry);
+            for _ in 0..60 {
+                let mut along = || random.between(-0.5, 6.5);
+                let center = place([along(), along(), along()]);
+                let radius = 0.4;
+                let ball = Ball { center, radius };
+                let (fast, slow) = (rapier.contacts(ball), brute_force.contacts(ball));
+                assert_eq!(fast.len(), slow.len(), "{ball:?} {fast:?} {slow:?}");
+                let (Some(fast), Some(slow)) = (fast.first(), slow.first()) else {
+                    clear += 1;
+                    continue;
+                };
+                assert!((fast.depth - slow.depth).abs() < 5e-3, "{fast:?} {slow:?}");
+                if slow.depth > radius {
+                    held += 1;
+                } else {
+                    touched += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        held > 300 && touched > 60 && clear > 300,
+        "{held} held, {touched} touched, {clear} clear"
     );
 }
 
