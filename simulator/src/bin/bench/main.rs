@@ -9,17 +9,19 @@ use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Write},
     process::ExitCode,
+    thread,
     time::Duration,
 };
 
 use options::Options;
+use worldsim_core::Tick;
 use worldsim_simulator::{
     bench::{
         Limits, Pattern, Quality, Recording, Report, Scene, Watch, open_ground, probes, replay_zone,
     },
     wall::Wall,
 };
-use worldsim_zone_server::{Body, load_world};
+use worldsim_zone_server::{Body, Simulation, load_world};
 
 const USAGE: &str = "\
 bench COMMAND [--OPTION VALUE]..., times in seconds
@@ -32,7 +34,7 @@ bench COMMAND [--OPTION VALUE]..., times in seconds
            [--recording FILE, or --speeds 0,4,30,100] [--scale 1] [--link all] [--watchers 20] [--seconds 30]
            [--seed 1] and LIMITS
   zone     play a crowd to one zone server, as fast as it can, and time its ticks
-           --recording FILE [--scale 1] [--world test] [--runs 5]
+           --recording FILE [--scale 1] [--world test] [--runs 5] [--threads, all cores]
   live     play a crowd to running gateways, in real time
            --recording FILE [--scale 1] [--gateway 127.0.0.1:7400] [--link perfect] [--watchers 20]
            [--seconds 60] [--threads 2] and LIMITS
@@ -151,13 +153,15 @@ fn zone(mut options: Options) -> Outcome {
     let recording = read(&mut options)?;
     let world: String = options.or("world", "test".to_owned())?;
     let runs: usize = options.or("runs", 5)?;
+    let threads = options.or("threads", thread::available_parallelism()?)?;
     options.done()?;
     let wall = Wall::start();
     let mut replays = Vec::new();
     for run in 1..=runs.max(1) {
         let world = load_world(&world, body(TOP_SPEED)?)?;
-        let replayed = replay_zone(&recording, world, body(TOP_SPEED)?, || wall.now())
-            .ok_or("the recording is empty")?;
+        let simulation = Simulation::new(world, body(TOP_SPEED)?, Tick(0)).on_threads(threads)?;
+        let replayed =
+            replay_zone(&recording, simulation, || wall.now()).ok_or("the recording is empty")?;
         writeln!(
             io::stdout(),
             "run {run}: {}, {} entities at most, fingerprint {:016x}",

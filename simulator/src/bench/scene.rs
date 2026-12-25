@@ -120,6 +120,10 @@ impl Collisions for OpenGround {
         })
     }
 
+    fn part(&self, _: Vec3, _: Vec3) -> Box<dyn Collisions> {
+        Box::new(Self)
+    }
+
     fn contacts(&self, _: Ball) -> Vec<Contact> {
         Vec::new()
     }

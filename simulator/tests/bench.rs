@@ -16,7 +16,7 @@ use worldsim_simulator::bench::{
     Report, Scene, Spread, Traffic, Truth, Watch, ZoneTraffic, open_ground, probes, replay_zone,
 };
 use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::Body;
+use worldsim_zone_server::{Body, Simulation};
 
 const VISIBLE: f64 = 0.25;
 const LIMITS: Limits = Limits {
@@ -451,7 +451,8 @@ fn a_zone_does_the_same_with_the_same_recording() {
             time
         };
         let body = Body::new(0.4, 1.8, 4.0).unwrap();
-        replay_zone(recording, open_ground(), body, clock).unwrap()
+        let simulation = Simulation::new(open_ground(), body, Tick(0));
+        replay_zone(recording, simulation, clock).unwrap()
     };
     let recording = pattern(30, 10);
     let first = replay(&recording);
