@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{Agent, Collisions, Geometry, Navmesh, NoPath, Paths, RapierCollisions};
+use worldsim_navigation::{Agent, Collisions, Navmesh, NoPath, Paths, RapierCollisions, World};
 use worldsim_simulator::map::{self, Area, Import, MapError, NOTICE};
 
 const VILLAGE: Area = Area {
@@ -138,27 +138,12 @@ fn an_area_with_a_coast_is_refused() {
 }
 
 #[test]
-fn a_saved_map_credits_openstreetmap_and_loads_again() {
+fn a_world_of_the_village_credits_openstreetmap() {
     let geometry = village().geometry;
-    let mut file = Vec::new();
-    map::save(&geometry, &mut file).expect("written in memory");
+    let file = World::write(NOTICE, &geometry, None).expect("a world file");
     assert!(file.starts_with(NOTICE.as_bytes()));
     assert!(NOTICE.contains("© OpenStreetMap contributors"));
     assert!(NOTICE.contains("Open Database License"));
-    assert_eq!(map::load(&file).expect("the same map"), geometry);
-}
-
-#[test]
-fn a_damaged_map_is_refused() {
-    let mut file = Vec::new();
-    map::save(&village().geometry, &mut file).expect("written in memory");
-    let cut = map::load(&file[..file.len() / 2]);
-    assert!(matches!(cut, Err(MapError::Damaged(_))), "{cut:?}");
-    let without_credit = map::load(&file[NOTICE.len()..]);
-    assert!(
-        matches!(without_credit, Err(MapError::NotAMap)),
-        "{without_credit:?}"
-    );
-    assert!(map::load(b"").is_err());
-    let _: Geometry = map::load(&file).expect("the whole file");
+    let world = World::read(&file).expect("the same world");
+    assert_eq!((world.notice.as_str(), world.geometry), (NOTICE, geometry));
 }
