@@ -81,7 +81,7 @@ if [ "${usage_patrol:-8}" -gt 0 ]; then
   "$programs/police" --nats 127.0.0.1:4334 &
   bus=(--nats 127.0.0.1:4334)
 fi
-"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" --characters "${usage_characters:-150}" --patrol "${usage_patrol:-8}" "${bus[@]}" &
+"$programs/worldsim-zone-server" --listen 127.0.0.1:4100 --world "${usage_world:-test}" --characters "${usage_characters:-150}" --patrol "${usage_patrol:-8}" ${bus[@]+"${bus[@]}"} &
 "$programs/worldsim-gateway" 127.0.0.1:7400 127.0.0.1:4100 &
 if [ "${usage_bots:-40}" -gt 0 ]; then
   "$programs/bots" --gateway 127.0.0.1:7400 --count "${usage_bots:-40}" --every 30 &
