@@ -1,9 +1,47 @@
 //! A tiny medieval universe, with horses and bows. No final behavior.
 
+mod mind;
+
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
+
 use worldsim_core::ai::{
-    Condition, Consideration, Curve, FactId, Facts, Pick, Score, StateDef, Tree, TreeBuilder,
-    TreeError, Utility, Vocabulary,
+    Condition, Consideration, Curve, FactId, Facts, Pick, Retention, Score, StateDef, TaskId, Tree,
+    TreeBuilder, TreeError, Utility, Vocabulary,
 };
+use worldsim_core::{KindId, StanceId, TICKS_PER_SECOND};
+
+/// The name of each [`KindId`], in order.
+pub const KINDS: [&str; 4] = ["unknown", "player", "villager", "guard"];
+
+/// The name of each [`StanceId`], in order.
+pub const STANCES: [&str; 4] = ["usual", "blade_drawn", "fleeing", "confronting"];
+
+const PLAYER: KindId = KindId(number(&KINDS, "player"));
+const VILLAGER: KindId = KindId(number(&KINDS, "villager"));
+const GUARD: KindId = KindId(number(&KINDS, "guard"));
+
+const USUAL: StanceId = StanceId(number(&STANCES, "usual"));
+const BLADE_DRAWN: StanceId = StanceId(number(&STANCES, "blade_drawn"));
+const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
+const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
+
+/// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
+const fn number(names: &[&str], wanted: &str) -> u16 {
+    let wanted = wanted.as_bytes();
+    let mut number = 0;
+    loop {
+        let name = names[number as usize].as_bytes();
+        let mut same = 0;
+        while same < name.len() && same < wanted.len() && name[same] == wanted[same] {
+            same += 1;
+        }
+        if same == name.len() && same == wanted.len() {
+            return number;
+        }
+        number += 1;
+    }
+}
 
 /// One character's situation and character.
 #[derive(Clone, Copy, Debug)]
@@ -29,11 +67,32 @@ struct Ids {
     arrows: FactId,
 }
 
+struct Tasked {
+    walk: TaskId,
+    sit: TaskId,
+    gallop_away: TaskId,
+    loose_arrows: TaskId,
+}
+
 pub struct Medieval {
+    world: Arc<World>,
+}
+
+/// What the universe shares with each of its characters.
+struct World {
     names: Vocabulary,
     ids: Ids,
+    tasks: Tasked,
     tree: Tree,
+    memory: Retention,
 }
+
+/// A blade is half forgotten after 8 seconds.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the ticks of a second are a few"
+)]
+const HALF_LIFE: NonZeroU32 = NonZeroU32::MIN.saturating_add(8 * TICKS_PER_SECOND as u32 - 1);
 
 struct Knows<'a> {
     ids: &'a Ids,
@@ -73,24 +132,43 @@ impl Medieval {
             has_horse: fact("has_horse")?,
             arrows: fact("arrows")?,
         };
-        for task in ["walk", "sit", "gallop_away", "loose_arrows"] {
-            names.tasks.declare(task)?;
-        }
+        let mut task = |name| names.tasks.declare(name);
+        let tasks = Tasked {
+            walk: task("walk")?,
+            sit: task("sit")?,
+            gallop_away: task("gallop_away")?,
+            loose_arrows: task("loose_arrows")?,
+        };
         let tree = TreeBuilder::new(&names, tree()).build()?;
-        Ok(Self { names, ids, tree })
+        let capacity = NonZeroUsize::MIN.saturating_add(3);
+        let memory = Retention::new(HALF_LIFE, Score::new(0.1), capacity).map_err(|_| {
+            TreeError::BadNumber {
+                state: "memory".to_owned(),
+                fact: "half_life".to_owned(),
+            }
+        })?;
+        Ok(Self {
+            world: Arc::new(World {
+                names,
+                ids,
+                tasks,
+                tree,
+                memory,
+            }),
+        })
     }
 
     pub fn names(&self) -> &Vocabulary {
-        &self.names
+        &self.world.names
     }
 
     pub fn tree(&self) -> &Tree {
-        &self.tree
+        &self.world.tree
     }
 
     pub fn facts<'a>(&'a self, villager: &'a Villager) -> impl Facts + 'a {
         Knows {
-            ids: &self.ids,
+            ids: &self.world.ids,
             villager,
         }
     }
