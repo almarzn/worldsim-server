@@ -208,7 +208,8 @@ fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
 
     let [mut receive, mut step, mut encode, mut send, mut tick] =
         std::array::from_fn(|_| Figures::default());
-    let mut appearing = Duration::ZERO;
+    // The ticks while the walkers come in, 200 at a time.
+    let mut arriving = Figures::default();
     let mut cpu = Figures::default();
     for number in 1..=WARM_UP + MEASURED {
         let now = Duration::from_millis(u64::from(number) * 50);
@@ -249,8 +250,8 @@ fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
         let ran = running().saturating_sub(ran);
         let first = wire.first.expect("states sent").duration_since(began);
 
-        if number == 1 {
-            appearing = whole;
+        if number <= walkers.div_ceil(200) {
+            arriving.add(received + whole);
         }
         if number > WARM_UP {
             receive.add(received);
@@ -280,7 +281,11 @@ fn measure(world: &Shared, body: Body, walkers: u32, gateways: u16) {
         wire.datagrams / ticks,
         wire.bytes / ticks / 1000
     );
-    println!("  all appearing at once: {appearing:.1?}");
+    println!(
+        "  {:<40} {}",
+        "while they appear",
+        arriving.take().expect("ticks")
+    );
     for (what, figures) in [
         ("tick (receive + step + encode + send)", &mut tick),
         ("  CPU time of step + encode + send", &mut cpu),
