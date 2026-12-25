@@ -49,6 +49,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         system_random()?,
     );
+    if let Some(small) = players.small_buffers().or(zone_side.small_buffers()) {
+        eprintln!("gateway: warning: {small}");
+    }
     eprintln!("gateway: players on {listen}, zone at {zone}");
 
     // Unix time when the program starts, then a steady clock: it never goes back.

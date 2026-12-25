@@ -2349,6 +2349,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protox",
+ "socket2",
  "worldsim-core",
 ]
 
