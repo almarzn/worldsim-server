@@ -26,7 +26,8 @@ jobs:
       - run: sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
       - run: mise run check
 
-  # Each folder of proofs/ is one model, checked in a job of its own.
+  # Each folder of proofs/ is one model, checked in a job of its own. The slowest one is cut into
+  # several: one for each design, and one for all the other files.
   models:
     runs-on: ubuntu-latest
     outputs:
@@ -34,9 +35,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - id: list
-        run: echo "list=$(cd proofs && ls -d */ | tr -d / | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+        run: |
+          cd proofs
+          for folder in */; do
+            folder=${folder%/}
+            if [ "$folder" = state-tree ]; then
+              for design in "$folder"/design*.cfg; do echo "$folder ${design%.cfg}"; done
+              echo "$folder $folder/[!d]*"
+            else
+              echo "$folder $folder"
+            fi
+          done | jq -Rnc '[inputs / " " | {folder: .[0], files: .[1]}]' | sed 's/^/list=/' >> "$GITHUB_OUTPUT"
 
   proofs:
+    name: proofs (${{ matrix.model.files }})
     needs: models
     runs-on: ubuntu-latest
     strategy:
@@ -44,7 +56,20 @@ jobs:
       matrix:
         model: ${{ fromJSON(needs.models.outputs.list) }}
     env:
-      MODEL: ${{ matrix.model }}
+      FOLDER: ${{ matrix.model.folder }}
+      FILES: ${{ matrix.model.files }}
     steps:
       - uses: actions/checkout@v6
-      - run: proofs/check.sh "$MODEL"
+      # A proof that passed is not done again until its model or the script changes. The marker is
+      # only kept when the job succeeds. Git hashes the names of the files too, hashFiles does not.
+      - id: version
+        run: echo "hash=$(git rev-parse "HEAD:proofs/$FOLDER" HEAD:proofs/check.sh | paste -sd-)" >> "$GITHUB_OUTPUT"
+      - id: proved
+        uses: actions/cache@v5
+        with:
+          path: .proved
+          key: proved-${{ matrix.model.files }}-${{ steps.version.outputs.hash }}
+      - if: steps.proved.outputs.cache-hit != 'true'
+        run: |
+          proofs/check.sh "$FILES"
+          touch .proved
