@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick, Universe, Vec3,
+    Ability, Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
+    Universe, Vec3,
 };
 
 use crate::{
@@ -38,6 +39,10 @@ impl Universe for Urban {
 
     fn player_stance(&self, wished: StanceId) -> StanceId {
         if wished == ARMED { ARMED } else { USUAL }
+    }
+
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {

@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
+    EntityId, EntityState, Health, KindId, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick,
+    Universe, Vec3, Wish,
 };
 
 use crate::{
@@ -34,6 +35,7 @@ pub struct Input {
     /// The tick on screen when the packet left.
     pub seen: Tick,
     pub wish: Wish,
+    pub shots: Shots,
 }
 
 impl Input {
@@ -43,11 +45,13 @@ impl Input {
     }
 }
 
-/// The last input that moved a player.
+/// What was last taken from a player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controlled {
     pub connection: u64,
     pub sequence: u32,
+    /// The last shot answered.
+    pub shot: ShotNumber,
 }
 
 /// An entity, and what controls it if it is a player.
@@ -199,6 +203,7 @@ impl Simulation {
             controlled: Some(Controlled {
                 connection: player.number.0,
                 sequence: player.number.1,
+                shot: ShotNumber::default(),
             }),
         });
         let characters = self

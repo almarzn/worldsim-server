@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
-    Universe, Vec3,
+    Ability, Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId,
+    Tick, Universe, Vec3,
 };
 
 use crate::{
@@ -70,6 +70,10 @@ impl Universe for Medieval {
         } else {
             USUAL
         }
+    }
+
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {

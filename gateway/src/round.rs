@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use worldsim_core::{EntityId, EntityState, Tick};
+use worldsim_core::{EntityId, EntityState, ShotNumber, Tick};
 use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
 
 use crate::nearby::{Found, Nearby, Point};
@@ -56,7 +56,7 @@ impl Heards {
             if before.is_some_and(|heard| heard.tick >= tick) {
                 continue;
             }
-            let connection = |one: &ZoneEntity| one.controlled.map(|(of, _)| of);
+            let connection = |one: &ZoneEntity| one.controlled.map(|by| by.connection);
             let controlled_since = before
                 .filter(|heard| connection(&heard.entity) == connection(&entity))
                 .map_or(tick, |heard| heard.controlled_since);
@@ -117,7 +117,7 @@ impl Heards {
     /// another gateway.
     pub(crate) fn controller(&self, id: EntityId) -> Option<(ConnectionId, Tick)> {
         let heard = self.own(id)?;
-        let (connection, _) = heard.entity.controlled?;
+        let connection = heard.entity.controlled?.connection;
         Some((connection, heard.controlled_since))
     }
 
@@ -161,7 +161,7 @@ pub(crate) struct Round {
     typical_size: usize,
 }
 
-/// The bytes of a datagram that are not entities, at most.
+/// The bytes of a datagram that are not entities, at most: 3 around the state, 9 of tick, 6 of input and 6 of shot.
 const AROUND_ENTITIES: usize = 24;
 
 impl Round {
@@ -180,14 +180,15 @@ impl Round {
     ) {
         // A player with no entity still has to learn the tick: the zone ignores input from before it last loaded.
         let Some(own) = heard.own(entity) else {
-            encode_state(self.newest, None, [], send);
+            encode_state(self.newest, None, ShotNumber(0), [], send);
             return;
         };
-        let applied = own
-            .entity
-            .controlled
-            .filter(|&(of, _)| of == connection)
-            .map(|(_, sequence)| sequence);
+        let controlled = own.entity.controlled;
+        let applied = controlled
+            .filter(|by| by.connection == connection)
+            .map(|by| by.sequence);
+        // Shots keep their numbers from one connection to the next.
+        let shot = controlled.map_or(ShotNumber(0), |by| by.shot);
         let position = own.entity.state.position;
         // One more than fits, and one for the player's own entity.
         let most = budget / self.typical_size + 2;
@@ -230,7 +231,9 @@ impl Round {
 
         // The player's own entity is in the first group.
         for (n, (tick, _, entities)) in groups.into_iter().enumerate() {
-            encode_state(tick, applied.filter(|_| n == 0), entities, &mut send);
+            let applied = applied.filter(|_| n == 0);
+            let shot = if n == 0 { shot } else { ShotNumber(0) };
+            encode_state(tick, applied, shot, entities, &mut send);
         }
     }
 }

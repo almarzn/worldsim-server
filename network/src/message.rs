@@ -1,7 +1,7 @@
-use worldsim_core::{EntityId, EntityState, Tick, Wish};
+use worldsim_core::{EntityId, EntityState, ShotNumber, Shots, Tick, Wish};
 
 /// The version that a [`FromClient::Hello`] carries. A gateway refuses any other.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// One connection of one entity. Each new connection has a higher number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,6 +33,8 @@ pub enum FromClient {
         /// The newest tick on screen when the packet left.
         seen: Tick,
         wish: Wish,
+        /// Every shot without an answer.
+        shots: Shots,
     },
     Bye {
         session: Session,
@@ -60,6 +62,9 @@ pub enum ToClient {
         tick: Tick,
         /// The newest input of this client that the zone has applied.
         applied: Option<Sequence>,
+        /// The last shot of the player's entity that the zone has answered, whatever connection it came through. A shot
+        /// that the rules forbid is answered too.
+        shot: ShotNumber,
         entities: Vec<EntityState>,
     },
     /// Nothing to show, but the gateway lives.
@@ -82,6 +87,10 @@ pub enum Refusal {
 }
 
 /// A gateway to a zone server.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "almost all are inputs, and each one lives for a moment"
+)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToZone {
     /// Asks for the states. Repeated: the zone server forgets a gateway after a few seconds without it.
@@ -92,6 +101,7 @@ pub enum ToZone {
         sequence: Sequence,
         seen: Tick,
         wish: Wish,
+        shots: Shots,
     },
 }
 
@@ -105,6 +115,16 @@ pub enum FromZone {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoneEntity {
     pub state: EntityState,
-    /// The connection that controls the entity, and its newest input applied. `None` for an entity with no player.
-    pub controlled: Option<(ConnectionId, Sequence)>,
+    /// `None` for an entity with no player.
+    pub controlled: Option<Controlled>,
+}
+
+/// What the zone has taken from the player of an entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controlled {
+    pub connection: ConnectionId,
+    /// The newest input applied.
+    pub sequence: Sequence,
+    /// The last shot answered.
+    pub shot: ShotNumber,
 }

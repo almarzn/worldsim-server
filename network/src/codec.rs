@@ -3,17 +3,20 @@
 //! Decoding gives a value or an error, whatever the bytes. An input longer than [`MAX_DATAGRAM`] is refused before
 //! anything is read, which bounds what decoding allocates.
 //!
-//! Positions and velocities are rounded to 1 cm and 1 cm/s, headings to 1/16384 of a turn, wishes to 1/1000.
+//! Positions and velocities are rounded to 1 cm and 1 cm/s, headings to 1/16384 of a turn, wishes to 1/1000,
+//! points aimed at to 1 cm.
 //! Encoding brings a value outside the limits back to the limit, and a value that is not a number to 0.
 
 use std::{error::Error, f32::consts::TAU, fmt};
 
 use prost::Message;
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Shot, ShotNumber, Shots, StanceId, Tick, Vec3, Wish,
+};
 
 use crate::{
-    ConnectionId, FromClient, FromZone, MAX_DATAGRAM, Refusal, Sequence, Session, ToClient, ToZone,
-    ZoneEntity, proto,
+    ConnectionId, Controlled, FromClient, FromZone, MAX_DATAGRAM, Refusal, Sequence, Session,
+    ToClient, ToZone, ZoneEntity, proto,
 };
 
 /// A coordinate is at most this far from the origin, in meters.
@@ -71,6 +74,7 @@ impl FromClient {
                 sequence,
                 seen,
                 wish,
+                shots,
             } => {
                 let (east, north) = encode_wish(wish);
                 M::Input(proto::Input {
@@ -80,6 +84,7 @@ impl FromClient {
                     east,
                     north,
                     stance: wish.stance().0.into(),
+                    shots: encode_shots(&shots),
                 })
             }
             Self::Bye { session } => M::Bye(proto::Bye { session: session.0 }),
@@ -112,6 +117,7 @@ impl FromClient {
                 sequence: Sequence(input.sequence),
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
+                shots: decode_shots(&input.shots)?,
             },
             M::Bye(bye) => Self::Bye {
                 session: Session(bye.session),
@@ -151,12 +157,14 @@ impl ToClient {
             Self::State {
                 tick,
                 applied,
+                shot,
                 entities,
             } => {
                 let empty = proto::State {
                     tick: tick.0.min(MAX_TICK.0),
                     applied: applied.map(|sequence| sequence.0),
                     entities: Vec::new(),
+                    shot: shot.0,
                 };
                 return split(empty.encoded_len(), entities.iter().map(encode_entity))
                     .into_iter()
@@ -213,6 +221,7 @@ impl ToClient {
             M::State(state) => Self::State {
                 tick: decode_tick(state.tick)?,
                 applied: state.applied.map(Sequence),
+                shot: ShotNumber(state.shot),
                 entities: state
                     .entities
                     .iter()
@@ -266,6 +275,7 @@ impl EncodedEntity {
 pub fn encode_state<'a>(
     tick: Tick,
     applied: Option<Sequence>,
+    shot: ShotNumber,
     entities: impl IntoIterator<Item = &'a EncodedEntity>,
     mut send: impl FnMut(&[u8]),
 ) {
@@ -274,6 +284,7 @@ pub fn encode_state<'a>(
             tick: tick.0.min(MAX_TICK.0),
             applied: applied.map(|sequence| sequence.0),
             entities: Vec::new(),
+            shot: shot.0,
         })),
     }
     .encode_to_vec();
@@ -318,6 +329,7 @@ impl ToZone {
                 sequence,
                 seen,
                 wish,
+                shots,
             } => {
                 let (east, north) = encode_wish(wish);
                 M::Input(proto::ZoneInput {
@@ -328,6 +340,7 @@ impl ToZone {
                     east,
                     north,
                     stance: wish.stance().0.into(),
+                    shots: encode_shots(&shots),
                 })
             }
         };
@@ -350,6 +363,7 @@ impl ToZone {
                 sequence: Sequence(input.sequence),
                 seen: decode_tick(input.seen)?,
                 wish: decode_wish(input.east, input.north, input.stance)?,
+                shots: decode_shots(&input.shots)?,
             },
         })
     }
@@ -365,12 +379,11 @@ impl FromZone {
         };
         let entities = states.iter().map(|entity| proto::ZoneEntity {
             state: Some(encode_entity(&entity.state)),
-            controlled: entity
-                .controlled
-                .map(|(connection, sequence)| proto::Controlled {
-                    connection: connection.0,
-                    sequence: sequence.0,
-                }),
+            controlled: entity.controlled.map(|controlled| proto::Controlled {
+                connection: controlled.connection.0,
+                sequence: controlled.sequence.0,
+                shot: controlled.shot.0,
+            }),
         });
         split(empty.encoded_len(), entities)
             .into_iter()
@@ -398,11 +411,10 @@ impl FromZone {
                 .map(|entity| {
                     Ok(ZoneEntity {
                         state: decode_entity(entity.state.as_ref().ok_or(DecodeError::Invalid)?)?,
-                        controlled: entity.controlled.map(|controlled| {
-                            (
-                                ConnectionId(controlled.connection),
-                                Sequence(controlled.sequence),
-                            )
+                        controlled: entity.controlled.map(|controlled| Controlled {
+                            connection: ConnectionId(controlled.connection),
+                            sequence: Sequence(controlled.sequence),
+                            shot: ShotNumber(controlled.shot),
                         }),
                     })
                 })
@@ -482,6 +494,40 @@ fn decode_wish(east: i32, north: i32, stance: u32) -> Result<Wish, DecodeError> 
     )
     .ok_or(DecodeError::Invalid)?;
     Ok(wish.with_stance(StanceId(small(stance)?)))
+}
+
+fn encode_shots(shots: &Shots) -> Vec<proto::Shot> {
+    let position = |value| whole(value, CENTIMETERS, MAX_COORDINATE);
+    shots
+        .as_slice()
+        .iter()
+        .map(|shot| proto::Shot {
+            number: shot.number.0,
+            seen: shot.seen.0.min(MAX_TICK.0),
+            x_cm: position(shot.at.x),
+            y_cm: position(shot.at.y),
+            z_cm: position(shot.at.z),
+        })
+        .collect()
+}
+
+fn decode_shots(shots: &[proto::Shot]) -> Result<Shots, DecodeError> {
+    let position = |value| real(value, CENTIMETERS, MAX_COORDINATE);
+    let shots = shots
+        .iter()
+        .map(|shot| {
+            Ok(Shot {
+                number: ShotNumber(shot.number),
+                seen: decode_tick(shot.seen)?,
+                at: Vec3::new(
+                    position(shot.x_cm)?,
+                    position(shot.y_cm)?,
+                    position(shot.z_cm)?,
+                ),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Shots::new(shots).ok_or(DecodeError::Invalid)
 }
 
 fn small<T: TryFrom<u32>>(value: u32) -> Result<T, DecodeError> {

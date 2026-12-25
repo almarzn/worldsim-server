@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Shot, ShotNumber, StanceId, Tick, Vec3, Wish,
+};
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromClient, MemoryNetwork, MemorySocket, Refusal,
     Sequence, Session, ToClient,
@@ -56,6 +58,9 @@ struct Gateway {
     world: fn(Tick) -> Option<Vec<u64>>,
     hellos: usize,
     inputs: Vec<(Sequence, Tick, Wish)>,
+    /// What the zone would have fired, and the last number that it says so of.
+    fired: Vec<Shot>,
+    shot: ShotNumber,
 }
 
 impl Gateway {
@@ -69,6 +74,8 @@ impl Gateway {
             world: |_| Some(vec![1, 2]),
             hellos: 0,
             inputs: Vec::new(),
+            fired: Vec::new(),
+            shot: ShotNumber(0),
         }
     }
 
@@ -102,6 +109,7 @@ impl Gateway {
                     sequence,
                     seen,
                     wish,
+                    shots,
                 } => match self.sessions.get_mut(&from) {
                     Some(known) if known.1 == session => {
                         if self.control.is_some_and(|latest| latest.0 > session.0) {
@@ -111,6 +119,12 @@ impl Gateway {
                         self.control = Some(session);
                         known.2 = known.2.max(Some(sequence));
                         self.inputs.push((sequence, seen, wish));
+                        for &shot in shots.as_slice() {
+                            if shot.number > self.shot {
+                                self.shot = shot.number;
+                                self.fired.push(shot);
+                            }
+                        }
                     }
                     Some(_) | None => self.send(from, &ToClient::Gone { session }),
                 },
@@ -132,6 +146,7 @@ impl Gateway {
                     Some(ids) => ToClient::State {
                         tick,
                         applied,
+                        shot: self.shot,
                         entities: ids.into_iter().map(|id| entity(id, tick)).collect(),
                     },
                     None => ToClient::Alive,
@@ -306,6 +321,63 @@ fn a_client_says_hello_again_after_gone() {
     assert_eq!(run.gateways[1].hellos, 0);
 }
 
+/// Where the test aims with its shot `n`.
+#[expect(clippy::cast_precision_loss, reason = "small test values")]
+fn target(n: u32) -> Vec3 {
+    Vec3::new(n as f32, 0.0, 1.0)
+}
+
+#[test]
+fn every_shot_arrives_once_and_in_order_on_a_bad_network() {
+    for seed in 0..100 {
+        let mut run = Run::new(seed, BAD);
+        run.run_for(Duration::from_secs(3));
+        let gateway = usize::from(run.client.gateway() == Some(address(B)));
+        let mut seen = Vec::new();
+        for n in 1..=20 {
+            let tick = run.client.view().tick();
+            seen.push(tick);
+            let number = run.client.shoot(tick, target(n));
+            assert_eq!(number, Some(ShotNumber(n)), "seed {seed}");
+            run.run_for(Duration::from_millis(250));
+        }
+        run.run_for(Duration::from_secs(1));
+        let fired = &run.gateways[gateway].fired;
+        let got: Vec<_> = fired.iter().map(|shot| (shot.at, shot.seen)).collect();
+        let sent: Vec<_> = (1..=20).map(target).zip(seen).collect();
+        assert_eq!(got, sent, "seed {seed}");
+        assert_eq!(run.client.view().shot(), ShotNumber(20));
+    }
+}
+
+#[test]
+fn a_client_numbers_its_shots_above_those_of_another_device() {
+    let mut run = Run::new(1, Faults::NONE);
+    assert_eq!(run.client.shoot(Tick(0), target(1)), None, "not connected");
+    run.gateways[0].shot = ShotNumber(41);
+    run.run_for(Duration::from_secs(1));
+    // Nobody aims at a tick that is still to come.
+    let shot = run.client.shoot(Tick(u64::MAX), target(1));
+    assert_eq!(shot, Some(ShotNumber(42)));
+    let newest = run.client.view().tick();
+    run.run_for(Duration::from_millis(200));
+    assert_eq!(run.gateways[0].fired[0].seen, newest);
+}
+
+#[test]
+fn shots_wait_for_an_answer_up_to_a_limit() {
+    let mut run = Run::new(1, Faults::NONE);
+    run.run_for(Duration::from_secs(1));
+    let shots: Vec<_> = (1..=10)
+        .map(|n| run.client.shoot(Tick(1), target(n)))
+        .collect();
+    assert_eq!(shots.iter().flatten().count(), 8);
+    assert_eq!(shots[8..], [None, None]);
+    run.run_for(Duration::from_millis(200));
+    // The refused ones took no number.
+    assert_eq!(run.client.shoot(Tick(1), target(11)), Some(ShotNumber(9)));
+}
+
 #[test]
 fn a_client_that_leaves_says_goodbye() {
     let mut run = Run::new(1, Faults::NONE);
@@ -314,6 +386,23 @@ fn a_client_that_leaves_says_goodbye() {
     run.network.advance(run.now + STEP);
     run.gateways[0].step(run.now);
     assert!(run.gateways[0].sessions.is_empty());
+}
+
+#[test]
+fn a_replaced_client_forgets_the_shots_that_wait() {
+    let mut run = Run::new(1, Faults::NONE);
+    run.run_for(Duration::from_secs(1));
+    let ours = run.gateways[0].control;
+    run.gateways[0].control = Some(Session(u64::MAX));
+    run.client.shoot(Tick(1), target(1));
+    run.run_for(Duration::from_millis(200));
+    assert_eq!(run.client.view().connection(), Connection::Replaced);
+    assert_eq!(run.client.shoot(Tick(1), target(2)), None);
+    run.gateways[0].control = ours;
+    run.client.take_back();
+    run.run_for(Duration::from_secs(1));
+    assert_eq!(run.client.view().connection(), Connection::Connected);
+    assert_eq!(run.gateways[0].fired, []);
 }
 
 /// Two devices of one player. `run.client` is the first one.

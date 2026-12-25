@@ -3,7 +3,9 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::Tick;
-use worldsim_network::{ConnectionId, Datagrams, FromZone, Sequence, ToZone, ZoneEntity};
+use worldsim_network::{
+    ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
+};
 
 use crate::{Input, Simulation};
 
@@ -48,6 +50,7 @@ impl Server {
                 sequence: Sequence(sequence),
                 seen,
                 wish,
+                shots,
             }) => {
                 if self.inputs.len() < MOST_INPUTS {
                     self.inputs.push(Input {
@@ -56,6 +59,7 @@ impl Server {
                         sequence,
                         seen,
                         wish,
+                        shots,
                     });
                 }
             }
@@ -81,11 +85,10 @@ impl Server {
                 .walkers()
                 .map(|walker| ZoneEntity {
                     state: walker.state,
-                    controlled: walker.controlled.map(|controlled| {
-                        (
-                            ConnectionId(controlled.connection),
-                            Sequence(controlled.sequence),
-                        )
+                    controlled: walker.controlled.map(|by| Controlled {
+                        connection: ConnectionId(by.connection),
+                        sequence: Sequence(by.sequence),
+                        shot: by.shot,
                     }),
                 })
                 .collect(),

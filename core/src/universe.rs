@@ -12,11 +12,27 @@ pub trait Universe: Send {
     /// The stance that a player gets when it asks for `wished`. The usual one if a player cannot have it.
     fn player_stance(&self, wished: StanceId) -> StanceId;
 
+    /// What an entity that looks like this can fire. `None` if it has nothing to fire.
+    fn ability(&self, own: &EntityState) -> Option<Ability>;
+
     /// A new character. The same `seed` gives the same one (rule 23).
     fn character(&self, seed: u64) -> Box<dyn Character>;
 
     /// How others notice an entity that looks like this. Asked for every entity, at every tick.
     fn signs(&self, state: &EntityState) -> Signs;
+}
+
+/// What an entity fires: a straight line that harms the first body on its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ability {
+    /// Meters.
+    pub range: f32,
+    /// The health that it takes, in percent of a whole one.
+    pub harm: u8,
+    /// Ticks from one shot to the next.
+    pub cooldown: u64,
+    /// How the entity holds itself from a shot until it could fire again.
+    pub stance: StanceId,
 }
 
 /// How far an entity is noticed, in meters. At 0, nobody pays attention to it.
@@ -43,6 +59,8 @@ pub trait Character: Send {
 pub enum Sense {
     Sight,
     Hearing,
+    /// It has just been harmed by it, wherever it is.
+    Pain,
 }
 
 /// What a character wants its body to do. It holds until the next one.

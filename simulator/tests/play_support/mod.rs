@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, Shot, ShotNumber, Tick, Vec3, Wish};
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
 pub const TOP_SPEED: f32 = 5.0;
@@ -20,6 +20,9 @@ struct Player {
     wish: Wish,
     applied: Option<Sequence>,
     replaced: bool,
+    /// The last shot answered, and all of them.
+    shot: ShotNumber,
+    fired: Vec<Shot>,
 }
 
 pub struct Server<D> {
@@ -54,6 +57,13 @@ impl<D: Datagrams> Server<D> {
             .values()
             .find(|player| player.entity == entity && !player.replaced)
             .map(|player| player.wish)
+    }
+
+    pub fn fired_by(&self, entity: EntityId) -> &[Shot] {
+        self.players
+            .values()
+            .find(|player| player.entity == entity && !player.replaced)
+            .map_or(&[], |player| &player.fired)
     }
 
     pub fn update(&mut self, now: Duration) {
@@ -103,6 +113,8 @@ impl<D: Datagrams> Server<D> {
                         entity,
                         position,
                         wish: Wish::STAY,
+                        shot: ShotNumber(0),
+                        fired: Vec::new(),
                         applied: None,
                         replaced: false,
                     };
@@ -115,6 +127,7 @@ impl<D: Datagrams> Server<D> {
                 session,
                 sequence,
                 wish,
+                shots,
                 ..
             } => match self.players.get_mut(&session.0) {
                 Some(player) if player.replaced => {
@@ -124,6 +137,12 @@ impl<D: Datagrams> Server<D> {
                     if Some(sequence) > player.applied {
                         player.wish = wish;
                         player.applied = Some(sequence);
+                        for &shot in shots.as_slice() {
+                            if shot.number > player.shot {
+                                player.shot = shot.number;
+                                player.fired.push(shot);
+                            }
+                        }
                     }
                 }
                 None => self.send(from, &ToClient::Gone { session }),
@@ -168,6 +187,7 @@ impl<D: Datagrams> Server<D> {
                 let state = ToClient::State {
                     tick: self.tick,
                     applied: player.applied,
+                    shot: player.shot,
                     entities: states.clone(),
                 };
                 (player.address, state)

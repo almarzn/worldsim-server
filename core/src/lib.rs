@@ -2,12 +2,14 @@
 
 pub mod ai;
 mod entity;
+mod shot;
 mod space;
 mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
+pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
-pub use universe::{Character, Go, Order, Places, Sense, Signs, Universe};
+pub use universe::{Ability, Character, Go, Order, Places, Sense, Signs, Universe};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 
