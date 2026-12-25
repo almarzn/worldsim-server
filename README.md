@@ -46,6 +46,16 @@ To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
 
 `CLAUDE.md`, the rules and `zone-protocols` come with the clone. Java is already installed there. mise is not: the agent runs steps 1 and 2 of the set-up above before its first check.
 
+## The real map
+
+Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes that `navigation` reads:
+
+```bash
+cargo run --release --bin map -- import Montpellier.osm.pbf montpellier.map
+```
+
+Never commit either file. The data is © OpenStreetMap contributors, under the [ODbL](https://www.openstreetmap.org/copyright), and so is the map made from it.
+
 ## Playbooks
 
 Playbooks are step lists that the agent follows. Type `/pstack:poteto-mode` and your request, and it picks one. To force one, name it in the request.

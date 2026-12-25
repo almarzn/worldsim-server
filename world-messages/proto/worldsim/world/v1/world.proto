@@ -1,0 +1,52 @@
+// What zone servers and slow modules say to each other, on the `world` branch of the bus.
+//
+// The subject of a message says its type and what it is about: `world.<type>.<about>`. The message does not repeat it.
+// A released message can gain a field. It never loses one and never changes one (rule 15).
+syntax = "proto3";
+
+package worldsim.world.v1;
+
+message Position {
+  // Meters. x goes east, y goes north, z goes up.
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+// A gameplay fact. The module that publishes it declares its type and owns the message in `body`.
+message Event {
+  // 16 bytes. The same event sent twice has the same ID.
+  bytes id = 1;
+  Position position = 2;
+  bytes body = 3;
+}
+
+// What a module wants a character to do, for a short time.
+message Intention {
+  // 16 bytes. The same intention sent twice has the same ID.
+  bytes id = 1;
+  // Who asks. The server ranks the modules by this name.
+  string module = 2;
+  string type = 3;
+  // How long an intention of this type lives. The deadline is `sent_at_ms + lifetime_ms`.
+  uint64 lifetime_ms = 4;
+  // Milliseconds since the Unix epoch.
+  uint64 sent_at_ms = 5;
+  optional uint64 character = 6;
+  // The message that the module declares for this type.
+  bytes body = 7;
+}
+
+enum Ending {
+  ENDING_UNSPECIFIED = 0;
+  ENDING_DONE = 1;
+  ENDING_FAILED = 2;
+  ENDING_EXPIRED = 3;
+}
+
+// How an intention ended.
+message Outcome {
+  // The ID of the intention.
+  bytes intention = 1;
+  Ending ending = 2;
+}

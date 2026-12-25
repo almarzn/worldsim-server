@@ -7,6 +7,8 @@ cargo-deny = "0.22.3"
 "github:Boshen/cargo-shear" = "1.14.1"
 typos = "1.53.0"
 taplo = "0.10.0"
+# The bus runs its tests against it.
+nats-server = "2.15.4"
 
 [tasks.check]
 description = "Check everything"

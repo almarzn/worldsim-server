@@ -1,0 +1,225 @@
+//! The bus on NATS keeps the promises, against a real server. `mise` provides `nats-server`.
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a test stops at the first surprise"
+)]
+
+mod contract;
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Child, Command, Stdio, id},
+    time::{Duration, SystemTime},
+};
+
+use contract::{Bench, TICK, name};
+use worldsim_bus::{
+    Edge, MustArrive, Nats, NatsOptions, Place, Reader, WorldBus, ZoneBus, ZoneNews,
+};
+use worldsim_core::ZoneId;
+use worldsim_world_messages::{
+    Ending, Filter, IntentionId, Outcome, Timestamp, WorldMessage, WorldNews,
+};
+
+const OPTIONS: NatsOptions = NatsOptions {
+    copies: 1,
+    keep_for: Duration::from_hours(1),
+    retry_after: Duration::from_millis(100),
+};
+
+#[expect(clippy::disallowed_methods, reason = "a real server needs real time")]
+fn wait(time: Duration) {
+    std::thread::sleep(time);
+}
+
+struct Server {
+    process: Child,
+    dir: PathBuf,
+    address: String,
+}
+
+impl Server {
+    fn start() -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("nats-{}", id()));
+        fs::create_dir_all(&dir).unwrap();
+        let process = Self::spawn(&dir, "-1");
+        let ports = dir.join(format!("nats-server_{}.ports", process.id()));
+        let address = (0..500)
+            .find_map(|_| {
+                wait(TICK);
+                let ports = fs::read_to_string(&ports).ok()?;
+                let (_, address) = ports.split_once("nats://")?;
+                Some(address.split_once('"')?.0.to_owned())
+            })
+            .unwrap();
+        Self {
+            process,
+            dir,
+            address,
+        }
+    }
+
+    fn spawn(dir: &PathBuf, port: &str) -> Child {
+        Command::new("nats-server")
+            .args(["--jetstream", "--addr", "127.0.0.1", "--port", port])
+            .arg("--store_dir")
+            .arg(dir)
+            .arg("--ports_file_dir")
+            .arg(dir)
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("`nats-server` is missing. Run the tests with `mise run check:test`.")
+    }
+
+    fn kill(&mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+
+    /// Comes back at the same address, with what it had stored.
+    fn restart(&mut self) {
+        let port = self.address.rsplit_once(':').unwrap().1;
+        self.process = Self::spawn(&self.dir, port);
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.process.kill().ok();
+        self.process.wait().ok();
+        fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+struct NatsBench {
+    nats: Nats,
+    server: Server,
+}
+
+impl NatsBench {
+    fn new() -> Self {
+        let server = Server::start();
+        let nats = Nats::connect(&[&server.address], OPTIONS).unwrap();
+        Self { nats, server }
+    }
+}
+
+impl Bench for NatsBench {
+    fn world(&mut self, reader: Reader, filters: &[Filter]) -> Box<dyn WorldBus> {
+        Box::new(self.nats.world(reader, filters))
+    }
+
+    fn zone(&mut self, place: Place) -> Box<dyn ZoneBus> {
+        Box::new(self.nats.zone(place))
+    }
+
+    fn inject(&mut self, subject: &str, payload: &[u8]) {
+        let (subject, payload) = (subject.to_owned(), payload.to_vec());
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = async_nats::connect(&self.server.address).await.unwrap();
+            client.publish(subject, payload.into()).await.unwrap();
+            client.flush().await.unwrap();
+        });
+    }
+
+    #[expect(clippy::disallowed_methods, reason = "a real server has a real clock")]
+    fn now(&self) -> Timestamp {
+        let since_epoch = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        Timestamp(u64::try_from(since_epoch.as_millis()).unwrap())
+    }
+
+    fn pass(&mut self) {
+        wait(TICK);
+    }
+
+    fn long(&self) -> usize {
+        50
+    }
+}
+
+macro_rules! on_nats {
+    ($($promise:ident,)*) => {
+        $(
+            #[test]
+            fn $promise() {
+                contract::$promise(&mut NatsBench::new());
+            }
+        )*
+    };
+}
+contract::each_promise!(on_nats);
+
+/// Lets time pass until `step` returns true.
+fn wait_until(bench: &mut NatsBench, what: &str, mut step: impl FnMut() -> bool) {
+    for _ in 0..20 * bench.long() {
+        if step() {
+            return;
+        }
+        bench.pass();
+    }
+    panic!("waited too long for {what}");
+}
+
+#[test]
+fn a_server_that_dies_loses_nothing_that_must_be_kept() {
+    let outcome = |id| {
+        WorldMessage::Outcome(Outcome {
+            intention: IntentionId(id),
+            about: name("group-1"),
+            ending: Ending::Done,
+        })
+    };
+    let handover = MustArrive::Handover(Edge {
+        from: ZoneId(1),
+        to: ZoneId(2),
+        payload: vec![1],
+    });
+    let mut bench = NatsBench::new();
+    let mut writer = bench.world(Reader::Resume(name("writer")), &[]);
+    let mut reader = bench.world(Reader::Resume(name("reader")), &[Filter::outcomes()]);
+    let mut sender = bench.zone(Place::Zone(ZoneId(1)));
+    let mut receiver = bench.zone(Place::Zone(ZoneId(2)));
+
+    let before = writer.publish(&outcome(1)).unwrap();
+    wait_until(&mut bench, "the first outcome to be stored", || {
+        writer.receive() == Some(WorldNews::Stored(before))
+    });
+    bench.server.kill();
+    let while_down = writer.publish(&outcome(2)).unwrap();
+    let ticket = sender.send_until_acknowledged(handover.clone()).unwrap();
+    for _ in 0..bench.long() {
+        bench.pass();
+    }
+    assert_eq!(writer.receive(), None);
+    assert_eq!(sender.receive(), None);
+    bench.server.restart();
+
+    wait_until(&mut bench, "the second outcome to be stored", || {
+        writer.receive() == Some(WorldNews::Stored(while_down))
+    });
+    let mut missing = vec![outcome(1), outcome(2)];
+    wait_until(&mut bench, "both outcomes", || {
+        while let Some(news) = reader.receive() {
+            if let WorldNews::Message { delivery, message } = news {
+                missing.retain(|other| *other != message);
+                reader.acknowledge(delivery);
+            }
+        }
+        missing.is_empty()
+    });
+    wait_until(&mut bench, "the handover", || {
+        while let Some(news) = receiver.receive() {
+            if let ZoneNews::MustArrive { delivery, message } = news {
+                assert_eq!(message, handover);
+                receiver.acknowledge(delivery);
+            }
+        }
+        sender.receive() == Some(ZoneNews::Acknowledged(ticket))
+    });
+}

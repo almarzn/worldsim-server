@@ -55,6 +55,7 @@ flowchart TB
   coordinator <-- load, zone map --> bus
   neighbor <-- ghosts, handovers --> bus
   zone <-- snapshots --> store
+  store -- which zone has this player --> gateways
   universe_slow <-- money, items, grudges --> database
   zone -- entity states --> gateways
   gateways -- moves, shots --> zone
@@ -73,7 +74,7 @@ Each part of the core is behind an interface and can be replaced alone.
 | --- | --- | --- |
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
-| Navigation and collisions | Paths, rays, contacts | rerecast and Rapier |
+| Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
 | AI | Picks what a character does next. The universe carries it out | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -95,12 +96,12 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 A universe contains three things:
 
 - **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees.
-- **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis.
+- **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis. Each one has a small program of its own that connects it to the bus, so a module that crashes stops alone.
 - **A game mapping**, which says how long actions take and how they look.
 
 ```
 worldsim-server/
-  world-messages/     events, intentions, outcomes
+  world-messages/     events, intentions, outcomes, and the bus as a slow module sees it
   core/               entities, ticks, AI, traits
   zones/              ZoneLayout trait, single zone, fixed grid
   navigation/  bus/  network/  snapshots/
@@ -355,7 +356,7 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 | Entity | When |
 | --- | --- |
 | Players, and the vehicle they use | Every 5 s, if something changed |
-| Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed |
+| Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they come close to a border, or join a group |
 
 A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
@@ -412,7 +413,7 @@ pub trait SnapshotStore {
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins and the leaves. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
 
@@ -421,9 +422,9 @@ If the whole of NATS goes down, every zone stops, then loads its entities again 
 | Data | Where | After a crash |
 | --- | --- | --- |
 | Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
-| Events and intentions | JetStream | Nothing lost |
+| Events and intentions | JetStream, for a limited time, see [To decide](#to-decide) | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
-| Zone map, leases, verdicts | Key-value store of NATS | Nothing lost |
+| Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
 - A sale is one transaction: the money and the item change hands together.
@@ -439,7 +440,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
 
@@ -455,7 +456,26 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge. What a character itself remembers lasts 10 minutes at most.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. Once the deadline has passed, the module counts the intention as expired. If two outcomes come, the first one counts.
+- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
+
+- **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
+- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs must agree to within a few seconds, well under the 15 s.
+
+An intention reaches every zone server. The one that has the character carries it out.
+
+| Precaution | Without it |
+| --- | --- |
+| A module records an intention before it sends it | A restart forgets it |
+| A module acts on an outcome and records it in one transaction, then acknowledges it | A restart acts twice, or loses the outcome |
+| A module waits a while after the zones have stopped, then reads what the bus holds | A zone carries out what the module gave up on, or an outcome is ignored |
+| A zone keeps every intention until it stops carrying it out, and a new server reads the recent ones again | Nobody carries it out |
+| A zone carries nothing out in the last 15 s | The character does what the module gave up on |
+| The saved state of the character says how the intention ended, until the deadline | It is carried out twice |
+| A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
+
+The model in `proofs/intention` breaks as soon as one is removed.
+
+**One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
 
@@ -490,6 +510,29 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - It sends each player only what that player can see.
 - Zones talk to gateways directly. Positions for players never go through the bus.
 
+**To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
+
+**To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. A gateway that cannot reach the store for 3 s closes its connections, so that its players go elsewhere. These delays are starting values.
+
+**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
+
+**Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
+
+| Precaution | Without it |
+| --- | --- |
+| The zone ignores a packet that is not newer than the last one | A repeated packet counts twice |
+| The zone ignores an earlier connection | An old connection still moves the entity |
+| A handover carries the connection, the last packet, the last shot and the tick of the last load | The next zone applies an old packet again |
+| A new server reads the number of the connection in the store | An old connection takes control back after a crash |
+| Each packet and each shot carries the tick that was on screen. After a crash, the zone ignores an older packet, and answers an older shot without firing it | The new server applies them a second time |
+| A shot keeps its number when the player changes connection | It is fired twice |
+| A frozen entity takes no input | A shot is answered but never fired |
+| A zone sends gateways only the entities that it simulates, never a ghost or a frozen copy | The screen goes back in time |
+| The receiver of a handover starts after the tick of the freeze | The screen goes back in time |
+| The client only shows a state with a later tick | The screen goes back in time |
+
+After a crash, the new server must start at a later tick than the last one of the dead server. The model in `proofs/gateway` breaks as soon as one precaution is removed.
+
 ## Game mapping
 
 The core says what an entity is and what it does. The mapping is a versioned data table, without code, in two parts.
@@ -523,9 +566,11 @@ The server decides when something starts, who wins and where everyone ends up. C
 **Long interactions are split into phases.** The part that depends on the situation, such as running to the car, is movement and takes as long as it takes. Only the short gestures are actions.
 
 ```toml
+version = 1
+
 [[interaction.carjack.phase]]
 movement = "driver_door"
-give_up_after = 5.0       # seconds
+give_up_after = 100       # ticks, so 5 s
 
 [[interaction.carjack.phase]]
 action = "pull_driver_out"
@@ -534,10 +579,15 @@ action = "pull_driver_out"
 action = "get_in"
 
 [action.pull_driver_out]
-duration = 1.8            # seconds
+duration = 36             # ticks, so 1.8 s
 ends_at = [1.2, 0.0]      # meters from the door
-moments = { door_open = 0.6, driver_out = 1.4 }
+moments = { door_open = 12, driver_out = 28 }
 ```
+
+- **Every time is a whole number of ticks.** The server and the clients have nothing to round, so they cannot disagree.
+- **`ends_at` turns with the car, not with the map.** The first number goes away from the door, so it is negative for someone who gets in. The second one goes to the left, with one's back to the car.
+- **The version goes up with every change.** A server and a client with the same version read the same sheet. An action ID only means something within one version.
+- **A mistake stops the start-up.** The zone server reports every mistake of a sheet at once.
 
 ### Reusing a game’s own animations
 
@@ -558,6 +608,11 @@ The game’s version rarely lasts exactly as long as the server’s. Starting va
 - **Interrupted**, by a shot for example: the server sends the new state, and the client stops the animation wherever it is.
 - **No equivalent in the game:** the client falls back to playing each ID.
 
+Two habits make these cases rare:
+
+- **The sheet starts from the real animation.** Measure it, and write its length in ticks. When two games differ, the sheet follows the one that matters most.
+- **The client adjusts the speed, up to 15%.** An animation of 2.0 s played 11% faster fits in 1.8 s. It does so between two key moments, so that the door opens on the right tick. Beyond 15%, the cases above apply. The limit is a starting value, to correct by eye.
+
 ## Simulation and performance
 
 Two test benches, because one cannot do both jobs: replaying a bug exactly, and measuring a real load.
@@ -570,6 +625,8 @@ Two test benches, because one cannot do both jobs: replaying a bug exactly, and 
 Across several machines, a fixed seed replays the bots’ decisions, not the exact order of messages. Hence the first bench, with [turmoil](https://docs.rs/crate/turmoil/latest) or [madsim](https://docs.rs/crate/madsim/latest).
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
+
+The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So a zone server must load one built ahead, or it would not be back within 10 s of a crash.
 
 **The bots.** Starting shares, to adjust per scenario:
 
@@ -619,13 +676,15 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Seven designs are already checked:
+Ten designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
+| Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
+| Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
@@ -644,4 +703,7 @@ They live in [rules.md](rules.md).
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
+- [ ] **Long paths.** A path over 300 m takes about 0.1 ms, but one over 7 km takes about 25 ms, half a tick, and up to 240 ms. Leading option: follow the road graph from far away, and the navigation mesh for the last few hundred meters.
+- [ ] **How long the bus keeps events.** A module that is down for longer misses some. The time must be far above the longest lifetime of an intention.
+- [ ] **Intentions reach every zone server.** Adding a server does not share that work. The load bench says whether it matters. If it does, the bus can send each intention only to the zones that need it.
 - [ ] **Name of the universe.** “Modern urban” is provisional.

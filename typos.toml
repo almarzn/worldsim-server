@@ -1,3 +1,7 @@
 [files]
-# Its captions are in French.
-extend-exclude = ["prototypes/zoning/tools/video.py"]
+extend-exclude = [
+  # Its captions are in French.
+  "prototypes/zoning/tools/video.py",
+  # OpenStreetMap calls a tag `nd`.
+  "simulator/tests/data/sample.osm",
+]
