@@ -14,9 +14,9 @@ pub mod schema;
 pub use bus::{CaughtUp, Delivery, MAX_MESSAGE, Ticket, TooLarge, WorldBus, WorldNews};
 pub use filter::Filter;
 pub use message::{
-    CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType, Invalid,
-    Outcome, WorldMessage,
+    CharacterId, Duty, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType,
+    Invalid, Outcome, WorldMessage,
 };
 pub use name::{InvalidName, Name};
 pub use open_intentions::OpenIntentions;
-pub use quantity::{InvalidLifetime, Lifetime, MARGIN, NotFinite, Position, Timestamp};
+pub use quantity::{CLOCK_GAP, InvalidLifetime, Lifetime, MARGIN, NotFinite, Position, Timestamp};

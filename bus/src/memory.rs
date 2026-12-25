@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     rc::Rc,
 };
 
@@ -9,7 +9,7 @@ use worldsim_world_messages::{
     WorldNews,
 };
 
-use crate::{MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size};
+use crate::{KNOWS_COPIES_FOR, MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size};
 
 /// What goes wrong between two programs. It applies to every message, acknowledgments included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl MemoryNetwork {
             last_id: 0,
             flying: BTreeMap::new(),
             stream: Vec::new(),
-            stored_keys: BTreeSet::new(),
+            stored_keys: BTreeMap::new(),
             consumers: BTreeMap::new(),
             world_desks: BTreeMap::new(),
             zone_desks: BTreeMap::new(),
@@ -67,6 +67,7 @@ impl MemoryNetwork {
     pub fn world(&self, reader: Reader, filters: &[Filter]) -> MemoryWorldBus {
         let mut network = self.0.borrow_mut();
         let desk = network.new_id();
+        let most_unanswered = reader.most_unanswered();
         let (key, start) = match reader {
             Reader::Resume(name) => (ConsumerKey::Named(name), 0),
             Reader::Since(time) => (
@@ -81,6 +82,7 @@ impl MemoryNetwork {
                 desk,
                 filters: Vec::new(),
                 next: start,
+                most_unanswered,
                 unanswered: BTreeMap::new(),
             });
         consumer.desk = desk;
@@ -168,6 +170,7 @@ impl WorldBus for MemoryWorldBus {
         let mut network = self.network.0.borrow_mut();
         let held = network.stream.len();
         if let Some(desk) = network.world_desks.get_mut(&self.desk) {
+            desk.catch_ups.truncate(1);
             desk.catch_ups.push(CatchUp {
                 caught_up: CaughtUp { asked_at: now },
                 consumer: self.consumer.clone(),
@@ -252,7 +255,8 @@ struct Network {
     /// By the round of arrival, then by order of departure.
     flying: BTreeMap<(u64, u64), Packet>,
     stream: Vec<Stored>,
-    stored_keys: BTreeSet<String>,
+    /// When the last message of each key was stored.
+    stored_keys: BTreeMap<String, Timestamp>,
     consumers: BTreeMap<ConsumerKey, Consumer>,
     /// What each running program holds. A program that dies takes it away.
     world_desks: BTreeMap<u64, WorldDesk>,
@@ -277,6 +281,7 @@ struct Consumer {
     filters: Vec<Filter>,
     /// The first index of the stream that it did not look at yet.
     next: usize,
+    most_unanswered: usize,
     /// Indexes without an acknowledgment, with the round to send them again.
     unanswered: BTreeMap<usize, u64>,
 }
@@ -284,6 +289,7 @@ struct Consumer {
 #[derive(Default)]
 struct WorldDesk {
     outbox: BTreeMap<Ticket, Sending<Publication>>,
+    /// The question that waits for an answer, then the newest one.
     catch_ups: Vec<CatchUp>,
     news: VecDeque<WorldNews>,
 }
@@ -384,7 +390,12 @@ impl Network {
                 ticket,
                 publication,
             } => {
-                if self.stored_keys.insert(publication.key) {
+                let known = self
+                    .stored_keys
+                    .get(&publication.key)
+                    .is_some_and(|stored_at| self.now < stored_at.after(KNOWS_COPIES_FOR));
+                if !known {
+                    self.stored_keys.insert(publication.key, self.now);
                     self.stream.push(Stored {
                         at: self.now,
                         subject: publication.subject,
@@ -439,7 +450,7 @@ impl Network {
             return;
         };
         desk.news.push_back(
-            match WorldMessage::decode(&stored.subject, &stored.payload) {
+            match WorldMessage::decode(&stored.subject, &stored.payload, stored.at) {
                 Ok(message) => WorldNews::Message {
                     delivery: Delivery(index as u64),
                     message,
@@ -490,16 +501,18 @@ impl Network {
             }
         }
         for (key, consumer) in &mut self.consumers {
-            for (index, stored) in self.stream.iter().enumerate().skip(consumer.next) {
+            while consumer.unanswered.len() < consumer.most_unanswered
+                && let Some(stored) = self.stream.get(consumer.next)
+            {
                 if consumer
                     .filters
                     .iter()
                     .any(|filter| filter.matches(&stored.subject))
                 {
-                    consumer.unanswered.insert(index, round);
+                    consumer.unanswered.insert(consumer.next, round);
                 }
+                consumer.next += 1;
             }
-            consumer.next = self.stream.len();
             if !self.world_desks.contains_key(&consumer.desk) {
                 continue;
             }

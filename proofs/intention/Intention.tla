@@ -43,6 +43,8 @@ CONSTANTS
     CheckDeadline,  \* it stops a margin before the deadline, and carries nothing out after that
     Remember,       \* the character's state says how the intention ended
     RememberLong,   \* ... until the deadline
+    RememberLonger, \* ... and a margin more, when the deadline has passed on every clock
+    SilentAfter,    \* it no longer says that an intention expired once the deadline has passed
     SaveFirst,      \* it saves the character before it publishes the outcome
     KeepSending,    \* it publishes the outcome again until the stream has it
     SendInherited   \* it also publishes the outcome it finds in a character it receives or loads
@@ -63,7 +65,8 @@ VARIABLES
     crashedOwing,   \* a server crashed after the end, before the stream had the outcome
     \* Time
     late,           \* late[z]: zone z has stopped, by its own clock
-    marginOver,     \* the deadline has passed, on every clock
+    marginOver,     \* the margin after that is over: the deadline has passed on the fastest clock
+    over,           \* over[z]: it has passed on the clock of zone z
     timeUp,         \* the module stopped waiting
     inTime,         \* the outcomes that the stream had at that moment
     \* The module
@@ -80,7 +83,7 @@ VARIABLES
 
 bus    == <<wire, intentStored, outcomes>>
 zone   == <<up, known, owner, live, saved, sentOnce, inherited, crashedOwing>>
-time   == <<late, marginOver, timeUp, inTime>>
+time   == <<late, marginOver, over, timeUp, inTime>>
 module == <<moduleUp, plans, book, heard, acked, bySilence, acts>>
 counts == <<afterEnd, moves, crashes, restarts>>
 vars   == <<bus, zone, time, module, counts>>
@@ -102,6 +105,7 @@ TypeOK ==
     /\ sentOnce \in BOOLEAN /\ inherited \in BOOLEAN /\ crashedOwing \in BOOLEAN
     /\ late \in [Zones -> BOOLEAN]
     /\ marginOver \in BOOLEAN /\ timeUp \in BOOLEAN
+    /\ over \in [Zones -> BOOLEAN]
     /\ inTime \subseteq Results
     /\ moduleUp \in BOOLEAN /\ plans \in BOOLEAN
     /\ book \in {"none", "open"} \cup Results
@@ -122,7 +126,7 @@ Init ==
     /\ saved = live
     /\ sentOnce = FALSE /\ inherited = FALSE /\ crashedOwing = FALSE
     /\ late = [z \in Zones |-> FALSE]
-    /\ marginOver = FALSE /\ timeUp = FALSE /\ inTime = {}
+    /\ marginOver = FALSE /\ over = late /\ timeUp = FALSE /\ inTime = {}
     /\ moduleUp = TRUE /\ plans = TRUE
     /\ book = "none" /\ heard = "none" /\ acked = {} /\ bySilence = FALSE
     /\ acts = 0 /\ afterEnd = FALSE
@@ -181,9 +185,11 @@ Finish(z, result) ==
     /\ afterEnd' = (afterEnd \/ acts > 0)
     /\ End(z, result)
 
+\* A zone cannot tell an end that it forgot from one that never came.
 Expire(z) ==
     /\ CheckDeadline /\ Simulates(z) /\ late[z]
-    /\ live.is = "running" \/ (live.is = "idle" /\ known[z] = "kept")
+    /\ SilentAfter => ~over[z]
+    /\ live.is = "running" \/ ((live.is = "idle" \/ live.forgotten) /\ known[z] = "kept")
     /\ UNCHANGED afterEnd
     /\ End(z, "expired")
 
@@ -192,9 +198,12 @@ Save(z) ==
     /\ saved' = live
     /\ UNCHANGED <<bus, up, known, owner, live, sentOnce, inherited, crashedOwing, time, module, counts>>
 
-\* The zone has an outcome to publish.
+\* The deadline has passed on every clock, the one of a server that starts later included.
+OverEverywhere == \A z \in Zones : over[z]
+
+\* The zone has an outcome to publish. It can do so after the deadline, because the end is still there to read.
 Owes(z) ==
-    /\ Simulates(z) /\ live.is \in Results /\ live.is \notin outcomes
+    /\ Simulates(z) /\ live.is \in Results \ outcomes /\ ~live.forgotten
     /\ KeepSending \/ ~sentOnce
     /\ SendInherited \/ ~inherited
 
@@ -207,7 +216,9 @@ Publish(z) ==
 
 Forget(z) ==
     /\ Simulates(z) /\ live.is \in Results /\ ~live.forgotten
-    /\ IF RememberLong THEN marginOver ELSE late[z]
+    /\ CASE ~RememberLong   -> late[z]
+         [] ~RememberLonger -> over[z]
+         [] OTHER           -> OverEverywhere
     /\ live' = [live EXCEPT !.forgotten = TRUE]
     /\ UNCHANGED <<bus, up, known, owner, saved, sentOnce, inherited, crashedOwing, time, module, counts>>
 
@@ -239,6 +250,8 @@ Replace(z) ==
     /\ up' = [up EXCEPT ![z] = TRUE]
     /\ \E passed \in (IF marginOver THEN {TRUE} ELSE BOOLEAN) :
         late' = [late EXCEPT ![z] = passed]
+    /\ \E passed \in (IF OverEverywhere THEN {TRUE} ELSE {FALSE, marginOver}) :
+        over' = [over EXCEPT ![z] = passed]
     /\ UNCHANGED <<bus, known, owner, live, saved, sentOnce, inherited, crashedOwing,
                    marginOver, timeUp, inTime, module, counts>>
 
@@ -249,7 +262,7 @@ DeadlinePasses(z) ==
     /\ ~late[z]
     /\ Sent
     /\ late' = [late EXCEPT ![z] = TRUE]
-    /\ UNCHANGED <<bus, zone, marginOver, timeUp, inTime, module, counts>>
+    /\ UNCHANGED <<bus, zone, marginOver, over, timeUp, inTime, module, counts>>
 
 \* The margin leaves time to publish what ended before the zones stopped, unless the
 \* server crashed at the wrong moment.
@@ -259,7 +272,12 @@ MarginEnds ==
     /\ ~crashedOwing => /\ \A z \in Zones : ~Owes(z)
                         /\ wire \cap Results \subseteq outcomes
     /\ marginOver' = TRUE
-    /\ UNCHANGED <<bus, zone, late, timeUp, inTime, module, counts>>
+    /\ UNCHANGED <<bus, zone, late, over, timeUp, inTime, module, counts>>
+
+DeadlineIsHere(z) ==
+    /\ marginOver /\ ~over[z]
+    /\ over' = [over EXCEPT ![z] = TRUE]
+    /\ UNCHANGED <<bus, zone, late, marginOver, timeUp, inTime, module, counts>>
 
 \* The module may have been off for a long time when it notices.
 StopWaiting ==
@@ -267,7 +285,7 @@ StopWaiting ==
     /\ Margin => marginOver
     /\ timeUp' = TRUE
     /\ inTime' = outcomes
-    /\ UNCHANGED <<bus, zone, late, marginOver, module, counts>>
+    /\ UNCHANGED <<bus, zone, late, marginOver, over, module, counts>>
 
 -----------------------------------------------------------------------------
 \* The module
@@ -341,7 +359,7 @@ Next ==
     \/ \E m \in wire : Store(m) \/ Lose(m)
     \/ \E z \in Zones :
         \/ ReadIntention(z) \/ Start(z) \/ Expire(z) \/ Save(z) \/ Publish(z) \/ Forget(z)
-        \/ Crash(z) \/ Replace(z) \/ DeadlinePasses(z)
+        \/ Crash(z) \/ Replace(z) \/ DeadlinePasses(z) \/ DeadlineIsHere(z)
         \/ \E r \in CarriedOut : Finish(z, r)
         \/ \E b \in Zones : ChangeZone(z, b)
     \/ MarginEnds \/ StopWaiting
@@ -371,6 +389,13 @@ RealSilence == bySilence => inTime = {}
 
 \* True outcome: a crash does not undo what the module was told.
 TrueOutcome == book \in Results /\ ~bySilence => live.is = book
+
+\* No false word: whatever a zone says about the intention is true, even to a
+\* module that already counted something else.
+NoFalseWord ==
+    \A said \in Results \cap (wire \cup outcomes) :
+        /\ live.is = said
+        /\ live.ends = IF said = "expired" THEN 0 ELSE 1
 
 \* Carried out once: the world never holds the effects twice.
 CarriedOutOnce == live.ends <= 1

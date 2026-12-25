@@ -8,7 +8,7 @@ use async_nats::{
     jetstream::{
         self, Context,
         consumer::{AckPolicy, Consumer, DeliverPolicy, pull},
-        context::CreateStreamError,
+        context::{CreateStreamError, PublishErrorKind},
         message::{Acker, PublishMessage},
         stream,
     },
@@ -26,12 +26,26 @@ use worldsim_world_messages::{
     CaughtUp, Delivery, Filter, Ticket, Timestamp, TooLarge, WorldBus, WorldMessage, WorldNews,
 };
 
-use crate::{Edge, MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size};
+use crate::{
+    Edge, KNOWS_COPIES_FOR, MustArrive, Passing, Place, Reader, ZoneBus, ZoneNews, check_size,
+};
 
 const STREAM: &str = "world";
 const EVERY_WORLD_SUBJECT: &str = "world.*.*";
+/// A machine that loses power closes no connection. The client gives up on it when the third ping is due and none was
+/// answered, so after 1.5 s.
+const PING_EVERY: Duration = Duration::from_millis(500);
+/// The client can then try the dead machine first. With the pings, that makes 2.5 s at most: a zone server stops after
+/// 3 s without the store.
+const CONNECT_WITHIN: Duration = Duration::from_secs(1);
 /// What waits for the program before the background tasks stop reading.
 const QUEUE: usize = 1024;
+/// How often the server tells a reader without messages that it still knows it. The reader starts again after two
+/// silences, for example when the server came back without its disk.
+const READER_HEARTBEAT: Duration = Duration::from_secs(1);
+/// How long one request for messages lasts. When the machine of a reader loses power, the server goes on sending it
+/// messages until its last request ends, and the next reader misses them.
+const READER_REQUEST: Duration = Duration::from_secs(2);
 /// The server forgets where a zone server was in the stream this long after it is gone.
 const FORGET_READER_AFTER: Duration = Duration::from_mins(5);
 /// How often to ask the server whether a reader has caught up.
@@ -43,8 +57,13 @@ pub struct NatsOptions {
     pub copies: usize,
     /// How long the `world` messages are kept. The first program to connect decides.
     pub keep_for: Duration,
-    /// How long to wait for an answer before sending again.
+    /// How long to wait for an answer before sending again. 500 ms in production.
     pub retry_after: Duration,
+    /// How long a reader has to acknowledge a message before it comes again. 5 s in production.
+    ///
+    /// A module gets 100 messages at once, so each one can take 50 ms. If it is too short, a module that comes back to
+    /// a backlog gets each message several times. When a module dies, the next one waits this long for what it held.
+    pub answer_within: Duration,
 }
 
 /// One program's connection to NATS.
@@ -65,6 +84,8 @@ impl Nats {
             .map_err(NatsError::Runtime)?;
         let (client, context) = runtime.block_on(async {
             let client = ConnectOptions::new()
+                .ping_interval(PING_EVERY)
+                .connection_timeout(CONNECT_WITHIN)
                 .connect(servers)
                 .await
                 .map_err(NatsError::Connect)?;
@@ -72,14 +93,7 @@ impl Nats {
                 .timeout(options.retry_after)
                 .ack_timeout(options.retry_after)
                 .build(client.clone());
-            context
-                .get_or_create_stream(stream::Config {
-                    name: STREAM.to_owned(),
-                    subjects: vec![EVERY_WORLD_SUBJECT.to_owned()],
-                    max_age: options.keep_for,
-                    num_replicas: options.copies,
-                    ..Default::default()
-                })
+            open_stream(&context, options)
                 .await
                 .map_err(NatsError::Stream)?;
             Ok((client, context))
@@ -100,24 +114,32 @@ impl Nats {
             let config = pull::Config {
                 filter_subjects: filter_subjects(filters),
                 ack_policy: AckPolicy::Explicit,
-                ack_wait: self.options.retry_after,
+                ack_wait: self.options.answer_within,
+                max_ack_pending: i64::try_from(reader.most_unanswered()).unwrap_or(i64::MAX),
                 ..self.start_of(reader)
             };
             tasks.spawn(read(
                 self.context.clone(),
                 config,
-                self.options.retry_after,
+                self.options,
                 consumer_sender,
                 heard_sender.clone(),
             ));
             consumer
         });
+        let (questions, questions_receiver) = watch::channel(Timestamp::default());
+        tasks.spawn(answer_catch_ups(
+            self.context.clone(),
+            consumer,
+            questions_receiver,
+            heard_sender.clone(),
+        ));
         NatsWorldBus {
             context: self.context.clone(),
-            retry_after: self.options.retry_after,
+            options: self.options,
             last_ticket: 0,
             unanswered: BTreeMap::new(),
-            consumer,
+            questions,
             heard,
             heard_sender,
             tasks,
@@ -195,12 +217,12 @@ impl Tasks {
 
 pub struct NatsWorldBus {
     context: Context,
-    retry_after: Duration,
+    options: NatsOptions,
     last_ticket: u64,
     /// By sequence in the stream. A message that comes again replaces its older copy.
     unanswered: BTreeMap<Delivery, Acker>,
-    /// `None` for a bus that reads nothing.
-    consumer: Option<watch::Receiver<KnownConsumer>>,
+    /// When the program last asked to catch up. A newer question replaces one that the task did not take yet.
+    questions: watch::Sender<Timestamp>,
     heard: mpsc::Receiver<WorldHeard>,
     heard_sender: mpsc::Sender<WorldHeard>,
     tasks: Tasks,
@@ -216,22 +238,25 @@ enum WorldHeard {
 
 impl NatsWorldBus {
     fn news_of(&mut self, message: jetstream::Message) -> Option<WorldNews> {
-        let delivery = Delivery(message.info().ok()?.stream_sequence);
+        let info = message.info().ok()?;
+        let (delivery, stored_at) = (Delivery(info.stream_sequence), time_of(info.published));
         let (message, acker) = message.split();
         let subject = message.subject.as_str();
-        Some(match WorldMessage::decode(subject, &message.payload) {
-            Ok(message) => {
-                self.unanswered.insert(delivery, acker);
-                WorldNews::Message { delivery, message }
-            }
-            Err(reason) => {
-                self.answer(acker);
-                WorldNews::Refused {
-                    subject: subject.to_owned(),
-                    reason,
+        Some(
+            match WorldMessage::decode(subject, &message.payload, stored_at) {
+                Ok(message) => {
+                    self.unanswered.insert(delivery, acker);
+                    WorldNews::Message { delivery, message }
                 }
-            }
-        })
+                Err(reason) => {
+                    self.answer(acker);
+                    WorldNews::Refused {
+                        subject: subject.to_owned(),
+                        reason,
+                    }
+                }
+            },
+        )
     }
 
     /// If the answer is lost, the message comes again.
@@ -255,7 +280,7 @@ impl WorldBus for NatsWorldBus {
             self.context.clone(),
             message.subject(),
             publication,
-            self.retry_after,
+            self.options,
             self.heard_sender.clone(),
             ticket,
         ));
@@ -282,31 +307,46 @@ impl WorldBus for NatsWorldBus {
     }
 
     fn catch_up(&mut self, now: Timestamp) {
-        self.tasks.spawn(catch_up(
-            self.context.clone(),
-            self.consumer.clone(),
-            CaughtUp { asked_at: now },
-            self.heard_sender.clone(),
-        ));
+        self.questions.send_replace(now);
     }
+}
+
+/// Creates the stream if the server does not have it. That includes a server that came back without its disk.
+async fn open_stream(context: &Context, options: NatsOptions) -> Result<(), CreateStreamError> {
+    context
+        .get_or_create_stream(stream::Config {
+            name: STREAM.to_owned(),
+            subjects: vec![EVERY_WORLD_SUBJECT.to_owned()],
+            max_age: options.keep_for,
+            duplicate_window: KNOWS_COPIES_FOR.min(options.keep_for),
+            num_replicas: options.copies,
+            ..Default::default()
+        })
+        .await
+        .map(|_| ())
 }
 
 async fn publish(
     context: Context,
     subject: String,
     message: PublishMessage,
-    retry_after: Duration,
+    options: NatsOptions,
     heard: mpsc::Sender<WorldHeard>,
     ticket: Ticket,
 ) {
     loop {
         if is_connected(&context.client())
             && let Ok(answer) = context.send_publish(subject.clone(), message.clone()).await
-            && answer.await.is_ok()
         {
-            break;
+            match answer.await {
+                Ok(_) => break,
+                Err(error) if error.kind() == PublishErrorKind::StreamNotFound => {
+                    open_stream(&context, options).await.ok();
+                }
+                Err(_) => {}
+            }
         }
-        sleep(retry_after).await;
+        sleep(options.retry_after).await;
     }
     heard
         .send(WorldHeard::News(WorldNews::Stored(ticket)))
@@ -318,7 +358,7 @@ async fn publish(
 async fn read(
     context: Context,
     config: pull::Config,
-    retry_after: Duration,
+    options: NatsOptions,
     known: watch::Sender<KnownConsumer>,
     heard: mpsc::Sender<WorldHeard>,
 ) {
@@ -328,7 +368,13 @@ async fn read(
             .await
         {
             known.send_replace(Some(consumer.clone()));
-            if let Ok(mut messages) = consumer.messages().await {
+            if let Ok(mut messages) = consumer
+                .stream()
+                .heartbeat(READER_HEARTBEAT)
+                .expires(READER_REQUEST)
+                .messages()
+                .await
+            {
                 while let Some(Ok(message)) = messages.next().await {
                     let message = WorldHeard::Message(Box::new(message));
                     if heard.send(message).await.is_err() {
@@ -336,46 +382,57 @@ async fn read(
                     }
                 }
             }
+        } else if is_connected(&context.client()) {
+            open_stream(&context, options).await.ok();
         }
-        sleep(retry_after).await;
+        sleep(options.retry_after).await;
     }
 }
 
-async fn catch_up(
+/// Takes one question at a time. `consumer` is `None` for a bus that reads nothing.
+async fn answer_catch_ups(
     context: Context,
-    consumer: Option<watch::Receiver<KnownConsumer>>,
-    caught_up: CaughtUp,
+    mut consumer: Option<watch::Receiver<KnownConsumer>>,
+    mut questions: watch::Receiver<Timestamp>,
     heard: mpsc::Sender<WorldHeard>,
 ) {
-    if let Some(mut consumer) = consumer {
-        let held = loop {
-            if let Ok(stream) = context.get_stream(STREAM).await {
-                break stream.cached_info().state.last_sequence;
-            }
-            sleep(CATCH_UP_POLL).await;
-        };
-        let Ok(consumer) = consumer
-            .wait_for(Option::is_some)
-            .await
-            .map(|consumer| consumer.clone())
-        else {
+    while questions.changed().await.is_ok() {
+        let asked_at = *questions.borrow_and_update();
+        if let Some(consumer) = &mut consumer {
+            has_read_everything(&context, consumer).await;
+        }
+        let news = WorldNews::CaughtUp(CaughtUp { asked_at });
+        if heard.send(WorldHeard::News(news)).await.is_err() {
             return;
-        };
-        while let Some(consumer) = &consumer {
-            if let Ok(info) = consumer.get_info().await {
-                let read_everything = info.num_pending == 0 && info.num_ack_pending == 0;
-                // The first is never true when messages keep coming.
-                if read_everything || info.ack_floor.stream_sequence >= held {
-                    break;
-                }
-            }
-            sleep(CATCH_UP_POLL).await;
         }
     }
-    heard
-        .send(WorldHeard::News(WorldNews::CaughtUp(caught_up)))
-        .await
-        .ok();
+}
+
+/// Waits until the reader has acknowledged everything that the stream holds for it now.
+async fn has_read_everything(context: &Context, consumer: &mut watch::Receiver<KnownConsumer>) {
+    let client = context.client();
+    let held = loop {
+        if is_connected(&client)
+            && let Ok(stream) = context.get_stream(STREAM).await
+        {
+            break stream.cached_info().state.last_sequence;
+        }
+        sleep(CATCH_UP_POLL).await;
+    };
+    loop {
+        let known = consumer.borrow_and_update().clone();
+        if is_connected(&client)
+            && let Some(known) = known
+            && let Ok(info) = known.get_info().await
+        {
+            let read_everything = info.num_pending == 0 && info.num_ack_pending == 0;
+            // The first is never true when messages keep coming.
+            if read_everything || info.ack_floor.stream_sequence >= held {
+                return;
+            }
+        }
+        sleep(CATCH_UP_POLL).await;
+    }
 }
 
 /// The server refuses a filter that another one covers.
@@ -394,6 +451,10 @@ fn filter_subjects(filters: &[Filter]) -> Vec<String> {
 fn date_of(time: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(time.0) * 1_000_000)
         .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+fn time_of(date: OffsetDateTime) -> Timestamp {
+    Timestamp(u64::try_from(date.unix_timestamp_nanos() / 1_000_000).unwrap_or(0))
 }
 
 pub struct NatsZoneBus {

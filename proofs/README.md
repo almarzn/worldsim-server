@@ -14,7 +14,7 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about seve
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up | 3 zones, 2 moves, 1 crash, 1 restart |
+| `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
 
@@ -68,6 +68,8 @@ Each variant removes one precaution:
 | `broken-read-once` | A new server reads the recent intentions again | Nobody carries it out |
 | `broken-no-memory` | The state of the character says how the intention ended | It is carried out twice |
 | `broken-forget-early` | It says so until the module has stopped waiting | It is carried out twice |
+| `broken-forget-at-deadline` | It says so until the deadline has passed on every clock | A zone says that something done has expired |
+| `broken-late-expired` | A zone ends nothing once the deadline has passed | The same |
 | `broken-publish-first` | A zone saves the character before it publishes the outcome | A crash undoes what the module was told |
 | `broken-send-once` | A zone publishes the outcome until the bus has it | The module counts expired for something done |
 | `broken-silent-heir` | The next server publishes the outcome that it finds in the character | The same |

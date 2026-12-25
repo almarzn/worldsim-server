@@ -8,6 +8,8 @@
 
 mod contract;
 
+use std::time::Duration;
+
 use contract::{Bench, TICK, name};
 use worldsim_bus::{
     Edge, Faults, MemoryNetwork, Passing, Place, Reader, WorldBus, ZoneBus, ZoneNews,
@@ -97,6 +99,16 @@ macro_rules! on_a_terrible_network {
 }
 contract::each_promise!(on_a_terrible_network);
 
+fn event(id: u128) -> WorldMessage {
+    WorldMessage::Event(Event {
+        id: EventId(id),
+        event_type: EventType::new("moved").unwrap(),
+        about: name("group-1"),
+        position: Position::new(0.0, 0.0, 0.0).unwrap(),
+        body: Vec::new(),
+    })
+}
+
 /// Sends 200 numbered ghosts and 20 events, and returns everything that two readers saw, in order.
 fn run(seed: u64, faults: Faults) -> (Vec<u8>, Vec<WorldNews>) {
     let mut bench = MemoryBench::new(seed, faults);
@@ -116,15 +128,7 @@ fn run(seed: u64, faults: Faults) -> (Vec<u8>, Vec<WorldNews>) {
                 .unwrap();
         }
         if number < 20 {
-            writer
-                .publish(&WorldMessage::Event(Event {
-                    id: EventId(number.into()),
-                    event_type: EventType::new("moved").unwrap(),
-                    about: name("group-1"),
-                    position: Position::new(0.0, 0.0, 0.0).unwrap(),
-                    body: Vec::new(),
-                }))
-                .unwrap();
+            writer.publish(&event(number.into())).unwrap();
         }
         bench.pass();
         while let Some(news) = receiver.receive() {
@@ -185,4 +189,31 @@ fn faults_really_happen() {
     let slow = only(0, 0, 5);
     assert!(!slow.is_sorted());
     assert_eq!(distinct(slow), 200);
+}
+
+/// NATS does the same. `nats.rs` checks its setting, because waiting for it would take minutes.
+#[test]
+fn a_copy_that_comes_after_two_minutes_is_stored_again() {
+    let mut bench = MemoryBench::new(1, Faults::NONE);
+    let mut module = bench.world(Reader::Resume(name("module")), &[Filter::default()]);
+    let message = event(1);
+    let mut read_after = |pause: Duration| {
+        bench.now = bench.now.after(pause);
+        module.publish(&message).unwrap();
+        let mut times = 0;
+        for _ in 0..bench.long() {
+            bench.pass();
+            while let Some(news) = module.receive() {
+                if let WorldNews::Message { delivery, .. } = news {
+                    times += 1;
+                    module.acknowledge(delivery);
+                }
+            }
+        }
+        times
+    };
+    assert_eq!(read_after(Duration::ZERO), 1);
+    assert_eq!(read_after(Duration::from_secs(110)), 0);
+    assert_eq!(read_after(Duration::from_secs(10)), 1);
+    assert_eq!(read_after(Duration::from_secs(110)), 0);
 }
