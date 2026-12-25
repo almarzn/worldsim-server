@@ -161,6 +161,12 @@ body {
   background: var(--own);
 }
 
+@media (max-width: 420px) {
+  #status {
+    font-size: 12px;
+  }
+}
+
 @media (pointer: coarse) {
   #stick {
     display: block;

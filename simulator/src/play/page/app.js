@@ -555,7 +555,8 @@ function write(now) {
     const parts = ["Connecté"];
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
     parts.push(`${seen} ${seen > 1 ? "joueurs" : "joueur"} en vue`, `${newStates.length} états/s`);
-    line.textContent = parts.join(" · ");
+    // A narrow screen breaks the line between two figures, never inside one.
+    line.textContent = parts.map((part) => part.replaceAll(" ", "\u00a0")).join(" · ");
   } else {
     line.textContent = "Déconnecté";
   }
