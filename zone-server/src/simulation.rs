@@ -346,7 +346,8 @@ impl Simulation {
         }
     }
 
-    /// Puts an entity at a place where its body is known to fit.
+    /// Puts an entity at a place where its body is known to fit. Never one with the ID of a
+    /// character.
     pub fn enter(&mut self, input: &Input, position: Vec3) {
         if self.belongs_to_a_character(input.entity) {
             return;

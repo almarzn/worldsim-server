@@ -42,6 +42,9 @@ pub(crate) struct Inhabitants {
     residents: Vec<Resident>,
     /// Those that wait to search for a way, first come first served.
     queue: VecDeque<usize>,
+    /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
+    /// cannot say whose turn it is to look.
+    lived: u64,
 }
 
 fn id(number: usize) -> EntityId {
@@ -112,6 +115,7 @@ impl Inhabitants {
             universe,
             residents,
             queue: VecDeque::new(),
+            lived: 0,
         }
     }
 
@@ -142,10 +146,11 @@ impl Inhabitants {
         seen: &[EntityState],
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
         let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
+        self.lived += 1;
         for (number, resident) in self.residents.iter_mut().enumerate() {
             let own = state(number, resident);
             // By their IDs, so that as many look at each tick.
-            if (now.0 + own.id.0).is_multiple_of(LOOK_EVERY) {
+            if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
                 noteworthy.look(world.collisions.as_ref(), body, &own, |other, sense| {
                     resident.mind.notice(now, &own, other, sense);
                 });

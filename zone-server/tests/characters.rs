@@ -284,6 +284,22 @@ fn a_noisy_player_is_heard_through_walls_and_backs() {
     assert!(heard > 20 && through_the_wall > 5 && too_far > 20);
 }
 
+/// A server that runs late gives its ticks numbers that are far apart.
+#[test]
+fn every_character_looks_around_when_tick_numbers_skip() {
+    let mut simulation = town(square(20.0, &[]), Mind::Watches, 300);
+    for sequence in 0..8 {
+        let late = Tick(simulation.tick().0 + 4);
+        simulation.step(late, &[input(1, sequence, standing(NOISY))]);
+    }
+    let at = player(&simulation).position;
+    for character in characters(&simulation) {
+        if flat(character.position, at) < 19.9 {
+            assert_eq!(character.stance, HEARD);
+        }
+    }
+}
+
 #[test]
 fn what_is_both_seen_and_heard_is_seen() {
     let mut simulation = town(square(50.0, &[]), Mind::Watches, 300);
