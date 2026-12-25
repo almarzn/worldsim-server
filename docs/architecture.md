@@ -336,7 +336,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 | What limits it | How to compute it | Today |
 | --- | --- | --- |
 | Balance between servers | A third of the average number of players per server | 208 with 16 servers, 104 with 32 |
-| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight, strangers included |
+| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight at every tick, strangers included. About 800 when they [take turns](#gateways) |
 | One handover is one message | 1 MB, the default limit of [NATS](https://docs.nats.io/running-a-nats-service/configuration), divided by the size of a saved entity | Unknown, the size is not set yet |
 | Tick time | The largest fight that a server carries on top of its usual load, with 99% of ticks under 35 ms | Unknown, the load bench measures it |
 
@@ -517,7 +517,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - A gateway holds no game state. If one dies, its players reconnect to another, and their state is still in the zones.
 - Near a border, it listens to both zones, so the player sees both sides.
 - It sends each player only what that player can see.
-- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later.
+- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later, or up to 200 ms later in a crowd that takes turns.
 - A zone server sends its states to anyone who asks for them, and takes input from anyone. So its port stays on a private network that only the gateways reach.
 
 **In a crowd, those around a player take turns.** About 200 entities fit in one tick of 1 Mbit/s. When there are more, the gateway sends first those who have waited the longest, and the player's own entity in every tick. It keeps up to 4 ticks' worth of the nearest ones, about 800, so each comes back within 4 ticks. An entity whose datagram was late keeps its place in the queue for 10 ticks. A client draws 100 ms in the past and goes on for 100 ms at the last velocity, so nobody stops on screen in between. Those farther away are not sent. On a connection that loses packets, a crowd jumps a little more, because the next state of the same entity comes later. When each entity was last sent is only a note: a gateway that has lost it starts again with the nearest.
