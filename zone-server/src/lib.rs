@@ -12,6 +12,7 @@ mod places;
 mod player;
 mod random;
 mod server;
+mod shots;
 mod simulation;
 mod steer;
 mod walk;

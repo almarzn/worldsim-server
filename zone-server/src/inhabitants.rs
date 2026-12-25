@@ -174,6 +174,14 @@ impl Inhabitants {
         self.residents.iter().map(|resident| resident.pose.position)
     }
 
+    /// Where those that are up stand.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = (EntityId, Vec3)> + '_ {
+        self.residents
+            .iter()
+            .filter(|resident| resident.life.is_up())
+            .map(|resident| (resident.id, resident.pose.position))
+    }
+
     fn resident(&mut self, id: EntityId) -> Option<&mut Resident> {
         self.residents.get_mut(*self.places.get(&id)?)
     }

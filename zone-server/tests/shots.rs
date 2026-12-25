@@ -7,10 +7,13 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroUsize};
 
-use common::{Block, geometry, walker, world};
-use worldsim_core::{EntityId, EntityState, Health, Shot, Shots, StanceId, Tick, Vec3, Wish};
+use common::{Block, Random, geometry, walker, world};
+use worldsim_core::{
+    Ability, Character, EntityId, EntityState, Go, Health, KindId, Order, Sense, Shot, ShotNumber,
+    Shots, Signs, StanceId, Tick, Universe, Vec3, Wish,
+};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{Blow, FIRST_CHARACTER, Input, Simulation, Walker};
 
@@ -85,6 +88,27 @@ impl Game {
         self.step(&inputs);
     }
 
+    /// One tick in which an armed player sends these shots.
+    fn fire(&mut self, entity: u64, shots: &[Shot]) {
+        let input = self.input(entity, standing("armed"), shots);
+        self.step(&[input]);
+    }
+
+    /// A shot at the chest of one who stands at `target`, aimed at the picture of the last tick.
+    fn shot(&self, number: u32, target: Vec3) -> Shot {
+        Shot {
+            number: ShotNumber(number),
+            seen: self.simulation.tick(),
+            at: Vec3::new(target.x, target.y, target.z + 1.2),
+        }
+    }
+
+    fn wait(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.tick(&[]);
+        }
+    }
+
     fn walker(&self, entity: u64) -> Walker {
         self.simulation
             .walkers()
@@ -107,6 +131,22 @@ impl Game {
     fn strike(&mut self, by: EntityId, target: EntityId, harm: u8) {
         self.simulation.strike(&[Blow { by, target, harm }]);
     }
+}
+
+/// An armed player 1 at the start, and others around it, all in a picture that can be aimed at.
+fn range(blocks: &[Block], others: &[(u64, Vec3)]) -> Game {
+    let mut game = Game::new(60.0, blocks, 0);
+    game.enter(1, "armed", at(0.0, 0.0));
+    for &(entity, position) in others {
+        game.enter(entity, "usual", position);
+    }
+    game.wait(1);
+    game
+}
+
+/// The last shot answered.
+fn answered(game: &Game, entity: u64) -> u32 {
+    game.walker(entity).controlled.expect("a player").shot.0
 }
 
 fn standing(name: &str) -> Wish {
@@ -311,4 +351,467 @@ fn a_passer_by_that_is_harmed_gets_away_from_whoever_did_it_also_without_looking
         }
     }
     assert!(fled > 10, "{fled}");
+}
+
+#[test]
+fn three_hits_put_a_player_out() {
+    let target = at(10.0, 0.0);
+    let mut game = range(&[], &[(2, target)]);
+    for (number, left) in [(1, 66), (2, 32), (3, 0)] {
+        let shot = game.shot(number, target);
+        game.fire(1, &[shot]);
+        assert_eq!(game.state(2).health, health(left), "shot {number}");
+        let harm = game.simulation.harms()[0];
+        assert_eq!(
+            (harm.by, harm.target, harm.harm, harm.out, harm.position),
+            (EntityId(1), EntityId(2), 34, left == 0, target)
+        );
+        assert_eq!(answered(&game, 1), number);
+        game.wait(5);
+    }
+}
+
+#[test]
+fn a_wall_stops_a_shot() {
+    let target = at(10.0, 0.0);
+    let wall = Block::new((5.0, 0.0), (0.5, 3.0), 0.0);
+    let mut game = range(&[wall], &[(2, target)]);
+    let shot = game.shot(1, target);
+    game.fire(1, &[shot]);
+    assert_eq!(game.simulation.harms(), []);
+    assert_eq!(game.state(1).stance, stance("firing"), "it did fire");
+}
+
+#[test]
+fn the_nearest_of_two_in_line_is_hit_also_past_the_point_aimed_at() {
+    let mut game = range(&[], &[(2, at(20.0, 0.0)), (3, at(30.0, 0.0))]);
+    // Aimed well short of both.
+    let shot = game.shot(1, at(5.0, 0.0));
+    let aim = Shot {
+        at: Vec3::new(5.0, 0.0, 1.5),
+        ..shot
+    };
+    game.fire(1, &[aim]);
+    assert_eq!(game.state(2).health, health(66));
+    assert_eq!(game.state(3).health, Health::FULL);
+}
+
+#[test]
+fn a_shot_goes_no_farther_than_its_range() {
+    let mut game = Game::new(60.0, &[], 0);
+    game.enter(1, "armed", at(-40.0, 0.0));
+    game.enter(2, "usual", at(19.0, 0.0));
+    game.enter(3, "usual", at(-40.0, 40.0));
+    game.enter(4, "usual", at(21.5, 40.0));
+    game.wait(1);
+    let shot = game.shot(1, at(19.0, 0.0));
+    game.fire(1, &[shot]);
+    assert_eq!(game.state(2).health, health(66), "59 m away");
+    let mut other = Game::new(60.0, &[], 0);
+    other.enter(1, "armed", at(-40.0, 0.0));
+    other.enter(2, "usual", at(21.5, 0.0));
+    other.wait(1);
+    let shot = other.shot(1, at(21.5, 0.0));
+    other.fire(1, &[shot]);
+    assert_eq!(other.state(2).health, Health::FULL, "61 m away");
+}
+
+#[test]
+fn a_target_that_ran_is_hit_where_it_was_seen() {
+    let mut game = range(&[], &[(2, at(10.0, 0.0))]);
+    let run = walking("usual", 0.0, 1.0);
+    for _ in 0..5 {
+        game.tick(&[(2, run)]);
+    }
+    let then = game.shot(1, game.state(2).position);
+    for _ in 0..8 {
+        game.tick(&[(2, run)]);
+    }
+    game.fire(1, &[then]);
+    assert_eq!(game.simulation.harms().len(), 1);
+    for _ in 0..5 {
+        game.tick(&[(2, run)]);
+    }
+    // At the same spot, in the picture of now: nobody is there.
+    let now = Shot {
+        number: ShotNumber(2),
+        seen: game.simulation.tick(),
+        ..then
+    };
+    game.fire(1, &[now]);
+    assert_eq!(game.simulation.harms(), []);
+    assert_eq!(game.state(1).stance, stance("firing"), "it did fire");
+}
+
+#[test]
+fn a_shot_that_comes_again_is_fired_once() {
+    let target = at(10.0, 0.0);
+    let mut game = range(&[], &[(2, target)]);
+    let shot = game.shot(1, target);
+    let packet = game.input(1, standing("armed"), &[shot]);
+    game.step(&[packet, packet]);
+    assert_eq!(game.state(2).health, health(66));
+    game.wait(6);
+    game.step(&[packet]);
+    // A later packet still holds it.
+    game.fire(1, &[shot]);
+    game.wait(6);
+    assert_eq!(game.state(2).health, health(66));
+}
+
+#[test]
+fn a_shot_aimed_before_the_player_appeared_or_the_zone_loaded_is_only_answered() {
+    let target = at(10.0, 0.0);
+    let mut game = Game::new(60.0, &[], 0);
+    game.enter(2, "usual", target);
+    game.wait(5);
+    // The packet that makes it appear.
+    let first = game.shot(1, target);
+    let packet = game.input(1, standing("armed"), &[first]);
+    game.step(&[packet]);
+    assert_eq!(answered(&game, 1), 1);
+    // Aimed before it appeared, from a packet that came after.
+    let before = Shot {
+        number: ShotNumber(2),
+        seen: Tick(game.simulation.tick().0 - 1),
+        ..first
+    };
+    game.fire(1, &[first, before]);
+    assert_eq!(answered(&game, 1), 2);
+    let loaded = Shot {
+        number: ShotNumber(3),
+        seen: Tick(LOADED.0 - 1),
+        ..first
+    };
+    game.fire(1, &[loaded]);
+    assert_eq!(answered(&game, 1), 3);
+    game.wait(10);
+    assert_eq!(game.state(2).health, Health::FULL);
+    // One aimed since is fired.
+    let shot = game.shot(4, target);
+    game.fire(1, &[shot]);
+    assert_eq!(game.state(2).health, health(66));
+}
+
+#[test]
+fn a_shot_more_than_a_second_old_is_not_fired() {
+    let target = at(10.0, 0.0);
+    let mut game = range(&[], &[(2, target)]);
+    game.wait(40);
+    let now = game.simulation.tick().0;
+    // It is one tick older when it fires.
+    let aimed = |number, ago| Shot {
+        seen: Tick(now - ago),
+        ..game.shot(number, target)
+    };
+    let (stale, fresh) = (aimed(1, 20), aimed(2, 19));
+    game.fire(1, &[stale, fresh]);
+    assert_eq!(game.simulation.harms().len(), 1, "the next one is tried");
+    assert_eq!(answered(&game, 1), 2);
+}
+
+#[test]
+fn shots_of_one_packet_fire_one_cooldown_apart_and_those_beyond_four_never() {
+    let (east, north) = (at(10.0, 0.0), at(0.0, 10.0));
+    let mut game = range(&[], &[(2, east), (3, north)]);
+    let shots: Vec<Shot> = (1..=8)
+        .map(|number| game.shot(number, if number % 2 == 1 { east } else { north }))
+        .collect();
+    let mut fired = Vec::new();
+    for tick in 0..60 {
+        if tick == 0 {
+            game.fire(1, &shots);
+        } else {
+            game.tick(&[]);
+        }
+        fired.extend(
+            game.simulation
+                .harms()
+                .iter()
+                .map(|harm| (tick, harm.target.0)),
+        );
+    }
+    assert_eq!(fired, [(0, 2), (5, 3), (10, 2), (15, 3)]);
+    assert_eq!(answered(&game, 1), 8);
+}
+
+#[test]
+fn one_who_is_not_armed_fires_nothing() {
+    let target = at(10.0, 0.0);
+    let mut game = range(&[], &[(2, target)]);
+    let shot = game.shot(1, target);
+    let input = game.input(1, standing("usual"), &[shot]);
+    game.step(&[input]);
+    // The shot is gone, not kept for when it draws.
+    for _ in 0..10 {
+        game.tick(&[(1, standing("armed"))]);
+    }
+    assert_eq!(game.state(2).health, Health::FULL);
+    assert_eq!(answered(&game, 1), 1);
+}
+
+#[test]
+fn a_shooter_faces_where_it_fired_until_it_can_fire_again() {
+    let mut game = range(&[], &[]);
+    let east = walking("armed", 1.0, 0.0);
+    game.tick(&[(1, east)]);
+    let shot = game.shot(1, at(game.state(1).position.x, 10.0));
+    let input = game.input(1, east, &[shot]);
+    game.step(&[input]);
+    for tick in 0..5 {
+        let shooter = game.state(1);
+        assert_eq!(shooter.stance, stance("firing"), "tick {tick}");
+        assert!(
+            (shooter.heading - std::f32::consts::FRAC_PI_2).abs() < 0.1,
+            "tick {tick}: {}",
+            shooter.heading
+        );
+        assert!(shooter.velocity.x > 3.0, "it walks on");
+        game.tick(&[(1, east)]);
+    }
+    let after = game.state(1);
+    assert_eq!(after.stance, stance("armed"));
+    assert!(after.heading.abs() < 1e-4, "{}", after.heading);
+}
+
+#[test]
+fn two_players_can_take_each_other_out_in_one_tick() {
+    let other = at(10.0, 0.0);
+    let mut game = range(&[], &[(2, other)]);
+    game.strike(NOBODY, EntityId(1), 70);
+    game.strike(NOBODY, EntityId(2), 70);
+    let inputs = [(1, game.shot(1, other)), (2, game.shot(1, at(0.0, 0.0)))]
+        .map(|(entity, shot)| game.input(entity, standing("armed"), &[shot]));
+    game.step(&inputs);
+    assert_eq!(game.state(1).health, health(0));
+    assert_eq!(game.state(2).health, health(0));
+}
+
+#[test]
+fn one_who_is_out_fires_nothing_and_shots_pass_over_it() {
+    let (near, far) = (at(10.0, 0.0), at(20.0, 0.0));
+    let mut game = range(&[], &[(2, near), (3, far)]);
+    game.strike(NOBODY, EntityId(2), 100);
+    let from_the_ground = game.shot(1, at(0.0, 0.0));
+    let input = game.input(2, standing("armed"), &[from_the_ground]);
+    game.step(&[input]);
+    assert_eq!(game.state(1).health, Health::FULL);
+    assert_eq!(answered(&game, 2), 1);
+    let shot = game.shot(1, far);
+    game.fire(1, &[shot]);
+    assert_eq!(game.state(3).health, health(66));
+}
+
+#[test]
+fn a_passer_by_that_is_shot_gets_away() {
+    let mut game = Game::new(100.0, &[], 200);
+    game.enter(1, "armed", at(0.0, 0.0));
+    game.wait(20);
+    let from = game.state(1).position;
+    let target = game
+        .characters()
+        .into_iter()
+        .find(|state| (10.0..30.0).contains(&flat(state.position, from)))
+        .expect("someone near");
+    let shot = game.shot(1, target.position);
+    game.fire(1, &[shot]);
+    let harm = game.simulation.harms()[0];
+    assert!(harm.target.0 >= FIRST_CHARACTER);
+    let before = game.state(harm.target.0);
+    assert_eq!(before.health, health(66));
+    for _ in 0..60 {
+        game.tick(&[(1, standing("armed"))]);
+    }
+    let after = game.state(harm.target.0);
+    if after.stance == stance("fleeing") {
+        assert!(flat(after.position, from) > flat(before.position, from) + 3.0);
+    } else {
+        assert_eq!(after.stance, stance("confronting"));
+    }
+}
+
+/// The wall hides the shooter: all they have to go by is the noise.
+#[test]
+fn firing_makes_people_get_away_behind_a_wall() {
+    let wall = Block::new((0.0, 8.0), (20.0, 0.5), 0.0);
+    let mut game = Game::new(60.0, &[wall], 400);
+    game.enter(1, "armed", at(0.0, 0.0));
+    for _ in 0..20 {
+        game.tick(&[(1, standing("armed"))]);
+    }
+    let from = game.state(1).position;
+    let hidden: Vec<EntityId> = game
+        .characters()
+        .iter()
+        .filter(|state| wall.crossed(state.position, from) && flat(state.position, from) < 50.0)
+        .map(|state| state.id)
+        .collect();
+    assert!(hidden.len() > 10, "{}", hidden.len());
+    let reacts = |game: &Game, id: &EntityId| {
+        let now = game.state(id.0).stance;
+        now == stance("fleeing") || now == stance("confronting")
+    };
+    assert!(hidden.iter().all(|id| !reacts(&game, id)), "too early");
+    // Away from all of them.
+    let shot = game.shot(1, at(from.x, from.y - 10.0));
+    game.fire(1, &[shot]);
+    for _ in 0..8 {
+        game.tick(&[(1, standing("armed"))]);
+    }
+    for id in &hidden {
+        assert!(reacts(&game, id), "{id:?}");
+    }
+}
+
+/// A universe in which one can fire again at the next tick, and the passers-by only tell whether they noticed it.
+struct Quick;
+
+const NOTICES: StanceId = StanceId(1);
+const QUICK_FIRE: StanceId = StanceId(2);
+
+impl Universe for Quick {
+    fn player(&self) -> KindId {
+        KindId(1)
+    }
+
+    fn player_stance(&self, _: StanceId) -> StanceId {
+        StanceId(0)
+    }
+
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        Some(Ability {
+            range: 10.0,
+            harm: 1,
+            cooldown: 0,
+            stance: QUICK_FIRE,
+        })
+    }
+
+    fn character(&self, _: u64) -> Box<dyn Character> {
+        Box::new(Witness(false))
+    }
+
+    fn signs(&self, state: &EntityState) -> Signs {
+        let heard = if state.stance == QUICK_FIRE {
+            500.0
+        } else {
+            0.0
+        };
+        Signs { seen: 0.0, heard }
+    }
+}
+
+struct Witness(bool);
+
+impl Character for Witness {
+    fn kind(&self) -> KindId {
+        KindId(2)
+    }
+
+    fn notice(&mut self, _: Tick, _: &EntityState, _: &EntityState, _: Sense) {
+        self.0 = true;
+    }
+
+    fn think(&mut self, _: Tick, _: &EntityState) -> Order {
+        Order {
+            go: Go::Stay,
+            speed: 0.0,
+            stance: if self.0 { NOTICES } else { StanceId(0) },
+            wary: false,
+        }
+    }
+}
+
+#[test]
+fn the_stance_of_a_shot_lasts_at_least_one_tick() {
+    let world = world(&geometry(&[[-20.0, -20.0, 20.0, 20.0]], &[]), walker());
+    let simulation = Simulation::new(world, walker(), LOADED).inhabited(Box::new(Quick), 40);
+    let mut game = Game {
+        simulation,
+        sequence: 0,
+    };
+    game.enter(1, "usual", at(0.0, 0.0));
+    game.wait(1);
+    // One shot at each of four ticks, so that everyone has looked during one of them.
+    for number in 1..=4 {
+        let shot = game.shot(number, at(5.0, 0.0));
+        game.fire(1, &[shot]);
+        assert_eq!(game.state(1).stance, QUICK_FIRE);
+        // 5 ticks from one to the next, so that each falls on another turn to look.
+        game.wait(4);
+        assert_eq!(game.state(1).stance, StanceId(0));
+    }
+    let noticed = game
+        .characters()
+        .iter()
+        .filter(|c| c.stance == NOTICES)
+        .count();
+    assert_eq!(noticed, game.characters().len());
+}
+
+/// Armed players who walk, turn and fire at whoever is near, among townspeople. Everything about every entity at every
+/// tick, how much harm was done, and how many characters were replaced.
+fn battle(threads: usize) -> (Vec<(u64, [u32; 10])>, usize, usize) {
+    let blocks = [
+        Block::new((10.0, 5.0), (2.0, 8.0), 0.3),
+        Block::new((-12.0, -6.0), (7.0, 2.0), 1.0),
+    ];
+    let mut game = Game::new(40.0, &blocks, 150);
+    game.simulation = game
+        .simulation
+        .on_threads(NonZeroUsize::new(threads).expect("at least one"))
+        .expect("threads");
+    let mut random = Random(3);
+    let mut states = Vec::new();
+    let mut harms = 0;
+    let mut newcomers = BTreeSet::new();
+    let mut numbers = [0; 30];
+    for _ in 0..700 {
+        let everyone: Vec<EntityState> = game.simulation.walkers().map(|w| w.state).collect();
+        let inputs: Vec<Input> = (0..30_u16)
+            .map(|player| {
+                let (east, north) = random.direction();
+                let mut shots = Vec::new();
+                if random.below(4) == 0 && !everyone.is_empty() {
+                    let of = u16::try_from(everyone.len()).expect("few");
+                    let target = everyone[usize::from(random.below(of))].position;
+                    numbers[usize::from(player)] += 1;
+                    shots.push(game.shot(numbers[usize::from(player)], target));
+                }
+                let wish = walking("armed", east, north);
+                game.input(u64::from(player), wish, &shots)
+            })
+            .collect();
+        game.step(&inputs);
+        harms += game.simulation.harms().len();
+        for walker in game.simulation.walkers() {
+            let s = walker.state;
+            if s.id.0 >= FIRST_CHARACTER + 150 {
+                newcomers.insert(s.id);
+            }
+            let numbers = [
+                u32::from(s.stance.0),
+                u32::from(s.health.percent()),
+                walker.controlled.map_or(0, |by| by.shot.0),
+                s.position.x.to_bits(),
+                s.position.y.to_bits(),
+                s.position.z.to_bits(),
+                s.velocity.x.to_bits(),
+                s.velocity.y.to_bits(),
+                s.velocity.z.to_bits(),
+                s.heading.to_bits(),
+            ];
+            states.push((s.id.0, numbers));
+        }
+    }
+    (states, harms, newcomers.len())
+}
+
+#[test]
+fn the_same_shots_give_the_same_states_on_any_number_of_threads() {
+    let first = battle(1);
+    let (ref states, harms, newcomers) = first;
+    assert!(states.len() > 100_000, "{}", states.len());
+    assert!(harms > 100 && newcomers > 5, "{harms} {newcomers}");
+    assert!(first == battle(3), "3 threads differ from one");
 }

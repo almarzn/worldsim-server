@@ -11,8 +11,10 @@ use crate::{
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
+    notice::eyes,
     places::{Places, Taken},
     player::Player,
+    shots::{Past, Ray},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -144,6 +146,8 @@ pub struct Simulation {
     harms: Vec<Harm>,
     /// Who was harmed, and by whom, still to be told before the characters think.
     pains: Vec<(EntityId, EntityId)>,
+    /// Where the bodies stood in the last ticks, for the shots that were aimed then.
+    past: Past,
 }
 
 impl Simulation {
@@ -161,6 +165,7 @@ impl Simulation {
             inhabitants: None,
             harms: Vec::new(),
             pains: Vec::new(),
+            past: Past::default(),
         }
     }
 
@@ -197,9 +202,13 @@ impl Simulation {
             .inhabitants
             .as_ref()
             .map(|inhabitants| inhabitants.universe.as_ref());
-        let players = self.players.iter().map(move |(&id, player)| Walker {
-            state: player.state(id, universe),
-            controlled: Some(player.controlled()),
+        let players = self.players.iter().map(move |(&id, player)| {
+            let mut state = player.state(id, universe);
+            state.stance = player.firing(self.tick).unwrap_or(state.stance);
+            Walker {
+                state,
+                controlled: Some(player.controlled()),
+            }
         });
         let characters = self
             .inhabitants
@@ -286,6 +295,7 @@ impl Simulation {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
+                    player.take_shots(&input.shots);
                 }
             } else if let Some(&at) = waiting.get(&input.entity) {
                 if input.number() > new[at].number() {
@@ -301,12 +311,68 @@ impl Simulation {
             }
         }
         self.remove_silent();
+        self.fire();
         self.walk_all(&seen);
         if let Some(inhabitants) = &mut self.inhabitants {
             inhabitants.replace(&self.world, self.body, tick);
         }
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
+        self.remember();
+    }
+
+    /// Fires the next shot of each player that can. All of them are worked out before any harm is done.
+    fn fire(&mut self) {
+        let Some(inhabitants) = &self.inhabitants else {
+            return;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let mut blows = Vec::new();
+        for (&id, player) in &mut self.players {
+            let Some(shot) = player.next_shot(self.tick) else {
+                continue;
+            };
+            let Some(ability) = universe.ability(&player.state(id, Some(universe))) else {
+                player.drop_shots();
+                continue;
+            };
+            player.fire(&ability, self.tick);
+            let from = eyes(self.body, player.pose.position);
+            let Some(ray) = Ray::new(from, shot.at, ability.range) else {
+                continue;
+            };
+            player.pose.face(ray.way.x, ray.way.y);
+            let ray = match self.world.collisions.first_hit(from, ray.end()) {
+                Some(wall) => ray.up_to(wall.point),
+                None => ray,
+            };
+            let hit = self
+                .past
+                .at(shot.seen)
+                .and_then(|record| record.nearest(&ray, self.body, id));
+            if let Some(target) = hit {
+                blows.push(Blow {
+                    by: id,
+                    target,
+                    harm: ability.harm,
+                });
+            }
+        }
+        self.strike(&blows);
+    }
+
+    /// Records where everyone who is up stands at the end of this tick.
+    fn remember(&mut self) {
+        let Some(inhabitants) = &self.inhabitants else {
+            return;
+        };
+        let players = self
+            .players
+            .iter()
+            .filter(|(_, player)| player.life.is_up())
+            .map(|(&id, player)| (id, player.pose.position));
+        self.past
+            .record(self.tick, players.chain(inhabitants.bodies()));
     }
 
     fn remove_silent(&mut self) {
@@ -341,7 +407,10 @@ impl Simulation {
                     player.wish = Wish::STAY.with_stance(player.wish.stance());
                 }
                 let (east, north) = (player.wish.east(), player.wish.north());
-                player.pose.face(east, north);
+                // It faces where it fired until it can fire again.
+                if player.firing(self.tick).is_none() {
+                    player.pose.face(east, north);
+                }
                 (&mut player.pose, (east * stride, north * stride))
             })
             .collect();

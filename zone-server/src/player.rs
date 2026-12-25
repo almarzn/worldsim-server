@@ -1,7 +1,10 @@
 //! What the zone keeps of one player.
 
+use std::collections::VecDeque;
+
 use worldsim_core::{
-    EntityId, EntityState, KindId, ShotNumber, StanceId, Tick, Universe, Vec3, Wish,
+    Ability, EntityId, EntityState, KindId, Shot, ShotNumber, Shots, StanceId, TICKS_PER_SECOND,
+    Tick, Universe, Vec3, Wish,
 };
 
 use crate::{
@@ -10,6 +13,20 @@ use crate::{
     simulation::{Controlled, Pose},
 };
 
+/// The most shots that wait to be fired.
+const MOST_WAITING: usize = 4;
+/// A shot that was aimed longer ago than this is not fired: 1 s.
+const TOO_LATE: u64 = TICKS_PER_SECOND;
+
+/// The last shot fired, until another one can be.
+#[derive(Clone, Copy)]
+struct Fired {
+    /// The first tick at which it can fire again.
+    until: Tick,
+    /// How it holds itself until then.
+    stance: StanceId,
+}
+
 pub(crate) struct Player {
     pub(crate) pose: Pose,
     pub(crate) wish: Wish,
@@ -17,23 +34,79 @@ pub(crate) struct Player {
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
     pub(crate) life: Life,
+    /// The tick at which it appeared. What it aimed at before was another picture.
+    entered: Tick,
+    /// The last shot answered.
+    answered: ShotNumber,
+    /// Accepted, and still to fire.
+    waiting: VecDeque<Shot>,
+    fired: Option<Fired>,
 }
 
 impl Player {
+    /// The shots of the packet that makes it appear are answered, and never fired.
     pub(crate) fn new(input: &Input, pose: Pose, now: Tick) -> Self {
+        let last = input.shots.as_slice().last();
         Self {
             pose,
             wish: input.wish,
             number: input.number(),
             heard: now,
             life: Life::FULL,
+            entered: now,
+            answered: last.map_or_else(ShotNumber::default, |shot| shot.number),
+            waiting: VecDeque::new(),
+            fired: None,
         }
+    }
+
+    /// Answers the shots of one new packet, and keeps those that it will fire. A shot is answered once, whether or not
+    /// it is ever fired (`CheckShot` and `CheckShotSeen` of `proofs/gateway`).
+    pub(crate) fn take_shots(&mut self, shots: &Shots) {
+        for &shot in shots.as_slice() {
+            if shot.number <= self.answered {
+                continue;
+            }
+            self.answered = shot.number;
+            if shot.seen >= self.entered && self.life.is_up() && self.waiting.len() < MOST_WAITING {
+                self.waiting.push_back(shot);
+            }
+        }
+    }
+
+    /// The shot to fire in this tick, if it can fire and has one that is not too old.
+    pub(crate) fn next_shot(&mut self, now: Tick) -> Option<Shot> {
+        if self.firing(now).is_some() {
+            return None;
+        }
+        std::iter::from_fn(|| self.waiting.pop_front())
+            .find(|shot| now.0.saturating_sub(shot.seen.0) <= TOO_LATE)
+    }
+
+    pub(crate) fn drop_shots(&mut self) {
+        self.waiting.clear();
+    }
+
+    pub(crate) fn fire(&mut self, ability: &Ability, now: Tick) {
+        self.fired = Some(Fired {
+            until: Tick(now.0.saturating_add(ability.cooldown.max(1))),
+            stance: ability.stance,
+        });
+    }
+
+    /// How it holds itself because of its last shot, until it can fire again.
+    pub(crate) fn firing(&self, now: Tick) -> Option<StanceId> {
+        self.fired
+            .filter(|fired| now < fired.until)
+            .map(|fired| fired.stance)
     }
 
     /// Goes out if no health is left: it stays where it is.
     pub(crate) fn fall(&mut self, now: Tick) {
         if self.life.fall(now) {
             self.pose.velocity = Vec3::default();
+            self.waiting.clear();
+            self.fired = None;
         }
     }
 
@@ -42,6 +115,7 @@ impl Player {
         self.life = Life::FULL;
     }
 
+    /// What it is, in its own stance: the one that it asks for and can have, not that of a shot.
     pub(crate) fn state(&self, id: EntityId, universe: Option<&dyn Universe>) -> EntityState {
         let stance = match universe {
             Some(universe) if self.life.is_up() => universe.player_stance(self.wish.stance()),
@@ -62,7 +136,7 @@ impl Player {
         Controlled {
             connection: self.number.0,
             sequence: self.number.1,
-            shot: ShotNumber::default(),
+            shot: self.answered,
         }
     }
 }
