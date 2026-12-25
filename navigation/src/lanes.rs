@@ -10,9 +10,13 @@ use worldsim_core::Vec3;
 use crate::MAX_COORDINATE;
 
 /// Two turns of a junction whose lines come this close cross each other, in meters.
-const CLEAR: f32 = 2.5;
+pub(crate) const CLEAR: f32 = 2.5;
 /// A lane starts this close to where the one before it ends, in meters.
 pub(crate) const JOINED: f32 = 0.1;
+
+/// The most turns of one junction, and points of one turn: each turn is compared with all the others.
+const MOST_TURNS: usize = 512;
+const MOST_POINTS: usize = 64;
 
 /// The place of a lane in its [`Lanes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,12 +44,17 @@ pub struct Lane {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadLane {
-    /// Fewer than two points, one out of range, or two that follow each other at the same place.
+    /// Fewer than two points, one out of range, two that follow each other at the same place, or a turn with more than
+    /// 64 points.
     Line { lane: usize },
     /// The speed is not a positive number.
     Speed { lane: usize },
     /// It leads nowhere, to a lane that does not exist, to one that starts elsewhere, or from a turn to a turn.
     Next { lane: usize },
+    /// Several lanes lead to it, and not all of them are turns of one junction: nobody would give way there.
+    Merge { lane: usize },
+    /// Its junction has more than 512 turns.
+    Crowded { lane: usize },
 }
 
 /// Every lane leads to another one, so nothing ever gets to an end.
@@ -102,7 +111,8 @@ impl Lanes {
                 .line
                 .windows(2)
                 .all(|ends| apart(ends[0], ends[1]) > 0.0);
-            if shape.line.len() < 2 || !moves || !shape.line.iter().all(in_range) {
+            let winds = shape.junction.is_some() && shape.line.len() > MOST_POINTS;
+            if shape.line.len() < 2 || winds || !moves || !shape.line.iter().all(in_range) {
                 return Err(BadLane::Line { lane });
             }
             if !(shape.speed > 0.0 && shape.speed.is_finite()) {
@@ -123,7 +133,8 @@ impl Lanes {
                 return Err(BadLane::Next { lane });
             }
         }
-        let crosses = crossings(&shapes);
+        check_merges(&shapes)?;
+        let crosses = crossings(&shapes)?;
         let lanes = shapes
             .into_iter()
             .zip(crosses)
@@ -168,8 +179,23 @@ pub(crate) fn apart(from: Vec3, to: Vec3) -> f32 {
     (x * x + y * y + z * z).sqrt()
 }
 
+fn check_merges(shapes: &[LaneShape]) -> Result<(), BadLane> {
+    // For each lane, the junction of the first one that leads to it.
+    let mut from: Vec<Option<Option<u32>>> = vec![None; shapes.len()];
+    for shape in shapes {
+        for next in &shape.next {
+            let lane = next.0 as usize;
+            if from[lane].is_some_and(|other| other.is_none() || other != shape.junction) {
+                return Err(BadLane::Merge { lane });
+            }
+            from[lane] = Some(shape.junction);
+        }
+    }
+    Ok(())
+}
+
 /// For each lane, the turns that it crosses.
-fn crossings(shapes: &[LaneShape]) -> Vec<Vec<LaneId>> {
+fn crossings(shapes: &[LaneShape]) -> Result<Vec<Vec<LaneId>>, BadLane> {
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); shapes.len()];
     let mut junctions: BTreeMap<u32, Vec<(LaneId, usize)>> = BTreeMap::new();
     for (index, (id, shape)) in (0..).map(LaneId).zip(shapes).enumerate() {
@@ -182,6 +208,9 @@ fn crossings(shapes: &[LaneShape]) -> Vec<Vec<LaneId>> {
     }
     let mut crosses = vec![Vec::new(); shapes.len()];
     for turns in junctions.values() {
+        if turns.len() > MOST_TURNS {
+            return Err(BadLane::Crowded { lane: turns[0].1 });
+        }
         for &(_, one) in turns {
             for &(id, other) in turns {
                 let same_start = before[one].iter().any(|lane| before[other].contains(lane));
@@ -194,7 +223,7 @@ fn crossings(shapes: &[LaneShape]) -> Vec<Vec<LaneId>> {
             }
         }
     }
-    crosses
+    Ok(crosses)
 }
 
 /// How close two lines come, seen from above.

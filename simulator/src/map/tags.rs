@@ -105,11 +105,12 @@ impl<'a> Tags<'a> {
             | "primary_link" | "secondary_link" | "tertiary_link" => 50.0,
             _ => return None,
         };
-        let shut = ["private", "no"];
-        let private = self.has("access", &shut)
-            && !self.has("motor_vehicle", &["yes", "permissive", "destination"]);
+        // The tag that is most about cars has the last word.
+        let allowed = ["motorcar", "motor_vehicle", "vehicle", "access"]
+            .into_iter()
+            .find_map(|key| self.get(key));
         let tunnel = self.get("tunnel").is_some_and(|value| value != "no");
-        if private || tunnel || self.has("motor_vehicle", &shut) || self.has("area", &["yes"]) {
+        if matches!(allowed, Some("private" | "no")) || tunnel || self.has("area", &["yes"]) {
             return None;
         }
         let one_way = matches!(highway, "motorway" | "motorway_link")
@@ -121,17 +122,69 @@ impl<'a> Tags<'a> {
             _ if one_way => Direction::Forward,
             _ => Direction::Both,
         };
-        let limit: Option<f32> = self.get("maxspeed").and_then(|value| value.parse().ok());
-        let limit = limit.filter(|&limit| limit > 0.0 && limit <= 300.0);
         Some(Street {
             direction,
-            speed: limit.unwrap_or(usual) / 3.6,
+            speed: self.limit().unwrap_or(usual) / 3.6,
         })
+    }
+
+    /// The speed limit in kilometers per hour, from `50`, `FR:50` or `30 mph`.
+    fn limit(&self) -> Option<f32> {
+        let value = self.get("maxspeed")?;
+        let value = value.rsplit(':').next()?;
+        let (number, unit) = match value.strip_suffix("mph") {
+            Some(miles) => (miles, 1.609),
+            None => (value, 1.0),
+        };
+        let limit = number.trim().parse::<f32>().ok()? * unit;
+        (limit > 0.0 && limit <= 300.0).then_some(limit)
     }
 
     /// Whether one can go through a wall at this point.
     pub(super) fn is_opening(&self) -> bool {
         self.has("barrier", &["gate", "lift_gate", "swing_gate", "entrance"])
             || self.get("entrance").is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction, Tags};
+
+    fn kilometers_per_hour(tags: &[(&str, &str)]) -> Option<f32> {
+        let street = Tags([&[("highway", "primary")], tags].concat()).street()?;
+        Some((street.speed * 3.6).round())
+    }
+
+    #[test]
+    fn a_street_shut_to_cars_is_left_out() {
+        for key in ["access", "vehicle", "motor_vehicle", "motorcar"] {
+            assert_eq!(kilometers_per_hour(&[(key, "no")]), None, "{key}");
+            assert_eq!(kilometers_per_hour(&[(key, "private")]), None, "{key}");
+        }
+        let cars_only = [("access", "no"), ("motor_vehicle", "yes")];
+        assert_eq!(kilometers_per_hour(&cars_only), Some(70.0));
+        let no_cars = [("motor_vehicle", "yes"), ("motorcar", "no")];
+        assert_eq!(kilometers_per_hour(&no_cars), None);
+    }
+
+    #[test]
+    fn a_speed_limit_is_read_with_its_country_and_its_unit() {
+        let limit = |value| kilometers_per_hour(&[("maxspeed", value)]);
+        assert_eq!(limit("50"), Some(50.0));
+        assert_eq!(limit("FR:50"), Some(50.0));
+        assert_eq!(limit("20 mph"), Some(32.0));
+        for unknown in ["signals", "FR:urban", "-5", "NaN"] {
+            assert_eq!(limit(unknown), Some(70.0), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_roundabout_goes_one_way() {
+        let tags = Tags(vec![("highway", "primary"), ("junction", "roundabout")]);
+        assert!(
+            tags.street()
+                .is_some_and(|street| street.direction == Direction::Forward)
+        );
     }
 }

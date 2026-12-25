@@ -4,12 +4,22 @@ use std::collections::BTreeMap;
 
 use worldsim_core::Vec3;
 
-use crate::{BadLane, LaneId, LaneShape, Lanes, MAX_COORDINATE, lanes::JOINED, lanes::apart};
+use crate::{
+    BadLane, LaneId, LaneShape, Lanes, MAX_COORDINATE,
+    lanes::{CLEAR, JOINED, apart},
+};
 
 /// From the line of a way that goes both ways to each of its lanes, in meters: half of a lane.
 const SHIFT: f32 = 1.75;
-/// How much of a lane is left to the turns at each end, in meters.
-const ROOM: f32 = 6.0;
+/// How much of a lane is left to the turns at each end, in meters, at least and at most: more where another way leaves
+/// the junction at a narrow angle.
+const ROOM: (f32, f32) = (6.0, 20.0);
+/// How far from the end of a way its angle is measured, in meters.
+const LOOK: f32 = 10.0;
+/// The least length of a way, in meters. The junctions at the ends of a shorter one are taken as one.
+const SHORTEST: f32 = 1.0;
+/// What a lane gives up at its end where the next one would start at the same place, in meters.
+const GAP: f32 = 0.5;
 /// The most that a turn may push to the side, in meters per second, per second.
 const SIDE: f32 = 2.5;
 /// No bend asks to go slower than this, in meters per second.
@@ -49,25 +59,29 @@ impl Lanes {
     /// Fails on a way with a point out of range or a speed that is not a positive number. `lane` is then the place of
     /// the way in `ways`.
     pub fn along(ways: &[Way]) -> Result<Self, BadLane> {
-        let mut shapes = Vec::new();
-        let mut sides = Vec::new();
+        let mut lines = Vec::with_capacity(ways.len());
         for (way, given) in ways.iter().enumerate() {
             check(given, way)?;
             let line = cleaned(&given.line);
             let length: f32 = line.windows(2).map(|ends| apart(ends[0], ends[1])).sum();
-            let room = ROOM.min(length / 3.0);
-            let middle = between(&line, room, length - room);
-            // All of it is in one place.
-            if middle.len() < 2 {
+            lines.push((line, length));
+        }
+        let junctions = junctions(ways, &lines);
+        let rooms = rooms(ways, &lines, &junctions);
+        let mut shapes = Vec::new();
+        let mut sides = Vec::new();
+        for (way, given) in ways.iter().enumerate() {
+            let (line, length) = &lines[way];
+            if *length < SHORTEST {
                 continue;
             }
+            let [first_room, last_room] = rooms[way];
+            let middle = between(line, first_room, length - last_room);
             let Way {
-                ends: [first, last],
-                speed,
-                both_ways,
-                ..
+                speed, both_ways, ..
             } = *given;
-            let shift = if both_ways { SHIFT } else { 0.0 };
+            let [first, last] = junctions[way];
+            let shift = shift(given);
             let mut add = |line: &[Vec3], ahead, ends| {
                 shapes.push(LaneShape {
                     line: shifted(line, shift),
@@ -104,6 +118,80 @@ fn check(way: &Way, lane: usize) -> Result<(), BadLane> {
     Ok(())
 }
 
+/// How far the lanes of a way are from its line.
+fn shift(way: &Way) -> f32 {
+    if way.both_ways { SHIFT } else { 0.0 }
+}
+
+/// The names of the junctions at the ends of each way, the same for those that a very short way links.
+fn junctions(ways: &[Way], lines: &[(Vec<Vec3>, f32)]) -> Vec<[u64; 2]> {
+    fn find(same: &BTreeMap<u64, u64>, mut name: u64) -> u64 {
+        while let Some(&other) = same.get(&name) {
+            name = other;
+        }
+        name
+    }
+    // Each name leads to a lower one, so none leads back to itself.
+    let mut same = BTreeMap::new();
+    for (way, (_, length)) in ways.iter().zip(lines) {
+        let [one, other] = way.ends.map(|name| find(&same, name));
+        if *length < SHORTEST && one != other {
+            same.insert(one.max(other), one.min(other));
+        }
+    }
+    ways.iter()
+        .map(|way| way.ends.map(|name| find(&same, name)))
+        .collect()
+}
+
+/// How much each way leaves to the turns at its two ends: enough for whoever waits there to be clear of the lanes of
+/// the other ways.
+fn rooms(ways: &[Way], lines: &[(Vec<Vec3>, f32)], junctions: &[[u64; 2]]) -> Vec<[f32; 2]> {
+    // For each junction, the ways that end there: the way, which end, and where it goes from there.
+    let mut arms: BTreeMap<u64, Vec<(usize, usize, Vec3)>> = BTreeMap::new();
+    for (way, (line, length)) in lines.iter().enumerate() {
+        if *length < SHORTEST {
+            continue;
+        }
+        let back: Vec<Vec3> = line.iter().rev().copied().collect();
+        for (end, line) in [line, &back].into_iter().enumerate() {
+            let near = between(line, 0.0, LOOK.min(*length));
+            if let [from, .., to] = near[..] {
+                let arm = (way, end, heading(from, to));
+                arms.entry(junctions[way][end]).or_default().push(arm);
+            }
+        }
+    }
+    let mut rooms = vec![[ROOM.0; 2]; ways.len()];
+    for arms in arms.values() {
+        for &(way, end, toward) in arms {
+            for &(other, other_end, other_toward) in arms {
+                if (way, end) == (other, other_end) {
+                    continue;
+                }
+                // Two points as far along each are this many times that far from each other.
+                let spread = (2.0 - 2.0 * dot(toward, other_toward)).max(0.0).sqrt();
+                let clear = CLEAR + shift(&ways[way]) + shift(&ways[other]);
+                let room = &mut rooms[way][end];
+                *room = room.max((clear / spread).min(ROOM.1));
+            }
+        }
+    }
+    for (rooms, (_, length)) in rooms.iter_mut().zip(lines) {
+        *rooms = rooms.map(|room| room.min(length / 3.0));
+    }
+    rooms
+}
+
+/// Shortens a lane that ends where another starts, so that there is room for a turn between them.
+fn part(line: &mut Vec<Vec3>) {
+    let length: f32 = line.windows(2).map(|ends| apart(ends[0], ends[1])).sum();
+    let shorter = between(line, 0.0, length - GAP.min(length / 3.0));
+    if shorter.len() > 1 {
+        *line = shorter;
+    }
+}
+
 /// Adds the turns of every junction, and says where each lane leads.
 fn join(shapes: &mut Vec<LaneShape>, sides: &[Side]) {
     let mut junctions: BTreeMap<u64, [Vec<usize>; 2]> = BTreeMap::new();
@@ -112,7 +200,14 @@ fn join(shapes: &mut Vec<LaneShape>, sides: &[Side]) {
         junctions.entry(side.ends[0]).or_default()[1].push(lane);
     }
     for (junction, [ins, outs]) in (0..).zip(junctions.into_values()) {
+        // Where only one lane leads to only one other, they can follow each other without a turn.
+        let alone = ins.len() == 1 && outs.len() == 1;
         for &from in &ins {
+            let end = last(&shapes[from].line).0;
+            let touches = |&to: &usize| apart(end, first(&shapes[to].line).0) <= JOINED;
+            if !alone && outs.iter().any(touches) {
+                part(&mut shapes[from].line);
+            }
             let (end, heading) = last(&shapes[from].line);
             let turns_back = |&to: &usize| {
                 let same_way = sides[from].way == sides[to].way;
@@ -127,6 +222,9 @@ fn join(shapes: &mut Vec<LaneShape>, sides: &[Side]) {
             for to in onward {
                 let (start, ahead) = first(&shapes[to].line);
                 let next = if apart(end, start) <= JOINED {
+                    if !alone {
+                        continue;
+                    }
                     to
                 } else {
                     let line = curve(end, heading, start, ahead);

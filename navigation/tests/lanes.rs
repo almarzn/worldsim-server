@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use worldsim_core::Vec3;
-use worldsim_navigation::{BadLane, Lane, LaneId, Lanes, Way};
+use worldsim_navigation::{BadLane, Lane, LaneId, LaneShape, Lanes, Way};
 
 fn at(x: f32, y: f32) -> Vec3 {
     Vec3::new(x, y, 0.0)
@@ -304,4 +304,85 @@ fn a_way_that_makes_no_sense_is_refused() {
     far = way([0, 1], &[(0.0, 0.0), (100.0, 0.0)], true);
     far.speed = f32::NAN;
     assert_eq!(Lanes::along(&[far]), Err(BadLane::Speed { lane: 0 }));
+}
+
+/// Two one-way streets that merge, a short way on, then the ways back.
+fn merge(short: f32) -> Vec<Way> {
+    let far = 100.0 + short;
+    vec![
+        way([1, 0], &[(0.0, 50.0), (100.0, 0.0)], false),
+        way([1, 0], &[(0.0, 50.0), (0.0, -50.0), (100.0, 0.0)], false),
+        way([0, 2], &[(100.0, 0.0), (far, 0.0)], false),
+        way(
+            [2, 1],
+            &[(far, 0.0), (far, 100.0), (0.0, 100.0), (0.0, 50.0)],
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn a_very_short_way_cuts_nothing_and_lanes_merge_through_turns() {
+    for short in [0.02, 0.25, 0.9, 1.1, 3.0, 5.25] {
+        let lanes = along(&merge(short));
+        let ways = lanes.iter().filter(|lane| !lane.is_turn()).count();
+        assert_eq!(ways, if short < 1.0 { 3 } else { 4 }, "{short} m");
+        assert_all_reach_all(&lanes);
+    }
+}
+
+#[test]
+fn a_lane_ends_clear_of_a_way_at_a_narrow_angle() {
+    for degrees in [20.0_f32, 30.0, 45.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let lanes = along(&[
+            way([0, 1], &[(0.0, 0.0), (90.0, 0.0)], true),
+            way([0, 2], &[(0.0, 0.0), (90.0 * cos, 90.0 * sin)], true),
+            way([0, 3], &[(0.0, 0.0), (-90.0, 0.0)], true),
+        ]);
+        let ways: Vec<&Lane> = lanes.iter().filter(|lane| !lane.is_turn()).collect();
+        for (i, one) in ways.iter().enumerate() {
+            for (j, other) in ways.iter().enumerate() {
+                let close = (0..200_u8)
+                    .map(|step| other.at(f32::from(step) * 0.5))
+                    .any(|point| near_by(end(one), point, 2.4));
+                assert!(i == j || !close, "{degrees} degrees: {:?}", end(one));
+            }
+        }
+    }
+}
+
+fn near_by(one: Vec3, other: Vec3, meters: f32) -> bool {
+    (one.x - other.x).hypot(one.y - other.y) < meters
+}
+
+#[test]
+fn a_junction_with_too_many_turns_is_refused() {
+    let star = |count: u64| -> Vec<Way> {
+        (1..=count)
+            .zip(1_u8..)
+            .map(|(name, y)| way([0, name], &[(0.0, 0.0), (100.0, f32::from(y))], true))
+            .collect()
+    };
+    assert!(Lanes::along(&star(20)).is_ok());
+    assert!(matches!(
+        Lanes::along(&star(40)),
+        Err(BadLane::Crowded { .. })
+    ));
+}
+
+#[test]
+fn lanes_that_merge_without_a_junction_are_refused() {
+    let lane = |points: [(f32, f32); 2], next: u32| LaneShape {
+        line: points.map(|(x, y)| at(x, y)).to_vec(),
+        speed: 10.0,
+        next: vec![LaneId(next)],
+        junction: None,
+    };
+    let shapes = vec![
+        lane([(0.0, 0.0), (10.0, 0.0)], 1),
+        lane([(10.0, 0.0), (0.0, 0.0)], 0),
+        lane([(10.0, 10.0), (10.0, 0.0)], 1),
+    ];
+    assert_eq!(Lanes::new(shapes), Err(BadLane::Merge { lane: 1 }));
 }

@@ -37,6 +37,20 @@ impl Ground {
     }
 }
 
+/// Whether every number of a ride is a positive one.
+fn makes_sense(ride: &Ride) -> bool {
+    let numbers = [
+        ride.length,
+        ride.width,
+        ride.top_speed,
+        ride.gains,
+        ride.brakes,
+    ];
+    numbers
+        .iter()
+        .all(|&number| number > 0.0 && number.is_finite())
+}
+
 /// Up to `count` rides, standing on lanes that are not turns, never closer to each other than the standstill gap.
 pub(super) fn riders(
     universe: &dyn Universe,
@@ -58,7 +72,8 @@ pub(super) fn riders(
     let mut taken: Vec<Vec<(f32, f32)>> = vec![Vec::new(); lanes.len()];
     let mut riders = Vec::new();
     for number in 0..count as u64 {
-        let Some(ride) = universe.ride(Random::new(RIDE, number).next()) else {
+        let ride = universe.ride(Random::new(RIDE, number).next());
+        let Some(ride) = ride.filter(makes_sense) else {
             continue;
         };
         let mut random = Random::new(PLACE, number);

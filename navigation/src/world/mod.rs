@@ -68,7 +68,7 @@ impl fmt::Display for ReadError {
             Self::Version { found, read } => write!(
                 f,
                 "the world file has version {found} and only version {read} can be read: \
-                 prepare it again"
+                 import and prepare it again"
             ),
             Self::Truncated => write!(f, "the world file is cut short"),
             Self::Altered => write!(f, "the world file is damaged: its checksum does not match"),

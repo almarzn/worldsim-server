@@ -24,7 +24,7 @@ use shapes::{fork, ring, street, two_rings};
 use worldsim_core::{
     Character, EntityId, EntityState, KindId, Ride, Signs, StanceId, Tick, Universe, Vec3, Wish,
 };
-use worldsim_navigation::Lanes;
+use worldsim_navigation::{Lanes, Way};
 use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{FIRST_CHARACTER, FIRST_RIDE, Input, Simulation, load_world};
 
@@ -475,5 +475,30 @@ fn many_rides_never_overlap_nor_wait_for_long() {
             least > 200.0,
             "{across} streets {blocks:?} m apart: {least} m"
         );
+    }
+}
+
+/// Three streets of 80 m that meet, two of them at a narrow angle: whoever waits must be out of the way of whoever
+/// turns.
+#[test]
+fn nobody_brushes_past_whoever_waits_at_a_narrow_junction() {
+    for degrees in [30.0_f32, 45.0] {
+        let ways: Vec<Way> = (1..)
+            .zip([0.0, degrees, 180.0 + degrees / 2.0])
+            .map(|(name, angle)| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                Way {
+                    line: vec![Vec3::default(), Vec3::new(80.0 * cos, 80.0 * sin, 0.0)],
+                    ends: [0, name],
+                    speed: 8.0,
+                    both_ways: true,
+                }
+            })
+            .collect();
+        let mut simulation = simulation(Lanes::along(&ways).expect("lanes"), 10);
+        for tick in 1..=900 * SECOND {
+            simulation.step(Tick(0), &[]);
+            assert_apart(&rides(&simulation), tick);
+        }
     }
 }
