@@ -25,6 +25,7 @@ pub struct Swarm<D> {
     bots: Vec<Bot<D>>,
     window_start: Duration,
     window: Figures,
+    updated: Option<Duration>,
 }
 
 struct Bot<D> {
@@ -88,11 +89,15 @@ impl<D: Datagrams> Swarm<D> {
             bots,
             window_start: Duration::ZERO,
             window: Figures::default(),
+            updated: None,
         })
     }
 
     /// Call often, at least every few tens of milliseconds, with a time that never goes back.
     pub fn update(&mut self, now: Duration) {
+        if let Some(before) = self.updated.replace(now) {
+            self.window.slowest_round = self.window.slowest_round.max(now.saturating_sub(before));
+        }
         for bot in &mut self.bots {
             if now < bot.starts {
                 continue;
@@ -152,6 +157,7 @@ impl<D: Datagrams> Swarm<D> {
         self.window.states = 0;
         self.window.lost = 0;
         self.window.longest_gap = Duration::ZERO;
+        self.window.slowest_round = Duration::ZERO;
         figures
     }
 

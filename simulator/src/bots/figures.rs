@@ -20,6 +20,9 @@ pub struct Figures {
     pub sent: u64,
     /// Sessions that were lost.
     pub lost: u64,
+    /// The longest time between two looks at the same bot. A bot sends one input per look at most: above 50 ms, the
+    /// machine is too busy for this many bots, and the other figures say more about them than about the server.
+    pub slowest_round: Duration,
 }
 
 impl Figures {
@@ -35,6 +38,7 @@ impl Figures {
         self.received += other.received;
         self.sent += other.sent;
         self.lost += other.lost;
+        self.slowest_round = self.slowest_round.max(other.slowest_round);
     }
 
     /// `total` for each connected player and each second.
@@ -71,7 +75,7 @@ impl fmt::Display for Figures {
         write!(
             f,
             ", {:.1} states/s, longest gap {:.0?}, {} in sight, in {:.0} B/s out {:.0} B/s per player, \
-             {:.2} MB/s in all, {} sessions lost",
+             {:.2} MB/s in all, {} sessions lost, slowest round {:.0?}",
             self.per_player_second(self.states),
             self.longest_gap,
             self.in_sight.checked_div(self.connected).unwrap_or(0),
@@ -79,6 +83,7 @@ impl fmt::Display for Figures {
             self.per_player_second(self.sent),
             self.per_player_second(self.received + self.sent) * total_players(self.connected) / 1e6,
             self.lost,
+            self.slowest_round,
         )
     }
 }

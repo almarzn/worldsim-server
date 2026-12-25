@@ -70,6 +70,7 @@ fn bots_connect_walk_apart_and_stay_near_where_they_appeared() {
         "{figures}"
     );
     assert_eq!(figures.in_sight, 20 * 19);
+    assert_eq!(figures.slowest_round, STEP);
     assert!(figures.received > figures.sent, "{figures}");
     let places: BTreeSet<_> = trace.iter().rev().take(20).collect();
     assert_eq!(places.len(), 20, "they do not all go to the same place");
