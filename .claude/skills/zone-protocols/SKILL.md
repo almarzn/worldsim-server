@@ -65,7 +65,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `62ee8e5` |
 | `intention`, the zone side, without saving nor crossings: a new server has new characters | `zone-server/src/link.rs`, played by `zone-server/tests/link.rs` | `a4eda66` |
 | `stream-memory` | `Police::run`, `hear`, `record`, `hear_outcome` and `forget` in `universes/urban/modules/police/src/lib.rs` | `ba53c77` |
-| `case-level` | `Police::note` in `universes/urban/modules/police/src/lib.rs`, `Case::needs_note` and `Case::add` in `cases.rs`. `a_long_case_is_as_bad_after_restarts` plays it | `ba53c77` |
+| `case-level` | `Police::note` in `universes/urban/modules/police/src/lib.rs`, `Case::needs_note` and `Case::add` in `cases.rs`. `a_long_case_is_as_bad_after_restarts` plays it | `33b0993` |
 | `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
