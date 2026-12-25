@@ -537,13 +537,18 @@ The first slow module that runs. Four parts, each of which knows only its own:
 
 An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again is a new case, at once. Nothing happens to the player yet. All of these are starting values.
 
-**The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed. This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
+**The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed.
+
+**What made a case bad can be older than that.** So the module notes the level of an open case in the stream, as an event of its own such as `world.case_hunted.*`: when it goes up, then every 5 minutes. A new instance reads the note, and the case is as bad as before. It holds for an outage of up to 5 minutes, see `proofs/case-level`. A suspect counts as slippery when officers lose and find them again twice within 5 minutes, which the stream still holds too.
+
+This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
 
 **Limits, for now.**
 
 - One instance runs at a time. When it dies, someone has to start it again, and officers on an errand finish it alone meanwhile.
 - A module cannot call an errand off. Officers go on until they find nothing, or until it expires.
-- After a restart, an officer without an errand is unknown until it speaks, for 10 s at most. A case can also come back one level lower.
+- After a restart, an officer without an errand is unknown until it speaks, for 10 s at most.
+- When the police is down for more than 5 minutes, a long case can come back less bad than it was.
 - Between two zones, characters with the same number would be taken for one. See [To decide](#to-decide).
 
 ### Modules by different authors
@@ -788,7 +793,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Twelve designs are already checked:
+Thirteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -799,6 +804,7 @@ Twelve designs are already checked:
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Memory in the stream | A module without a database that restarts knows every intention that the bus held, sends nothing before that, and takes silence for an answer only when it is real | 2 intentions, 2 restarts |
+| Level of a case | A module without a database that restarts knows how bad an open case is, however long ago it became so | Reads 4 steps back, notes every 2, down for 2, 3 restarts, 14 steps |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |

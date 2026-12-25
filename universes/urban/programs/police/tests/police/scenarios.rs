@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use worldsim_urban_police::{CaseNumber, Level, Police};
-use worldsim_world_messages::{Ending, Filter, WorldMessage};
+use worldsim_world_messages::{CharacterId, Ending, Filter, WorldMessage};
 
 use crate::town::{Town, at, errand};
 
@@ -32,6 +32,8 @@ fn it_listens_to_its_topics_intentions_and_outcomes() {
             "world.weapon_seen.*",
             "world.suspect_seen.*",
             "world.suspect_caught.*",
+            "world.case_confirmed.*",
+            "world.case_hunted.*",
             "world.intent.*",
             "world.outcome.*",
         ]
@@ -168,6 +170,30 @@ fn a_suspect_lost_and_found_twice_is_hunted() {
     town.seen(1, 1, at(0.0, 0.0));
     town.wait(1);
     assert_eq!(levels(&town), [Level::Manhunt]);
+}
+
+#[test]
+fn a_long_case_is_as_bad_after_restarts() {
+    for (seen_for, level) in [(1, Level::Confirmed), (21, Level::Manhunt)] {
+        let mut town = Town::new();
+        for _ in 0..seen_for {
+            town.weapon(1, 1, at(0.0, 0.0));
+            town.wait(3);
+        }
+        for _ in 0..3 {
+            for _ in 0..25 {
+                town.call(1, at(0.0, 0.0));
+                town.wait(30);
+            }
+            town.wait(25);
+            town.restart();
+            town.wait(3);
+            assert_eq!(levels(&town), [level]);
+        }
+        town.patrol(1, at(0.0, 0.0));
+        town.wait(1);
+        assert_eq!(town.cases()[0].officers, [CharacterId(1)]);
+    }
 }
 
 #[test]

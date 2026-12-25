@@ -45,9 +45,11 @@ impl WorldBus for Spy {
         assert!(self.caught_up, "sent before catching up: {message:?}");
         match message {
             WorldMessage::Intention(intention) => self.published.push(intention.clone()),
-            WorldMessage::Event(_) | WorldMessage::Outcome(_) => {
-                panic!("the police only sends intentions, not {message:?}")
+            WorldMessage::Event(event) => {
+                let name = event.event_type.name().as_str();
+                assert!(name.starts_with("case_"), "not for the police: {event:?}");
             }
+            WorldMessage::Outcome(_) => panic!("the police ends nothing: {message:?}"),
         }
         self.bus.publish(message)
     }

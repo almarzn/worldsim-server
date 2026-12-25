@@ -2,7 +2,8 @@
 //! search around the newest sighting.
 //!
 //! Its memory is the stream: it keeps nothing on disk. A new instance reads the last [`Police::REMEMBERS`] again, its own
-//! intentions included, and sends nothing until it has caught up.
+//! intentions included, and sends nothing until it has caught up. How bad a case is can come from longer ago, so it notes
+//! it in the stream, as events of its own.
 
 mod cases;
 mod errands;
@@ -14,63 +15,22 @@ use std::{
 };
 
 pub use cases::{Case, CaseNumber, Level};
-use cases::{Clue, ClueKey, Grouped, distance, group, since};
-use errands::{MODULE, Search, errand};
+use cases::{Clue, ClueKey, Grouped, Says, distance, group, since};
+use errands::{MODULE, Search, errand, note};
 use worldsim_world_messages::{
     CLOCK_GAP, CharacterId, Event, EventId, EventType, Filter, Intention, IntentionId, Lifetime,
     OpenIntentions, Outcome, Position, Report, Timestamp, WorldBus, WorldMessage, WorldNews,
 };
 
-/// A type of event that the police listens to.
-struct Topic {
-    name: &'static str,
-    /// The character who causes it is an officer.
-    by_officer: bool,
-    /// The level that a sighting with it opens a case at. `None` if it says nothing about a suspect.
-    starts: Option<Level>,
-    /// The suspect does something wrong at that moment, so it cannot be about a case that is over.
-    offence: bool,
-    /// The suspect is caught, so the case is over.
-    ends: bool,
-}
-
-/// A new kind of offence is one row.
-const TOPICS: [Topic; 5] = [
-    Topic {
-        name: "on_patrol",
-        by_officer: true,
-        starts: None,
-        offence: false,
-        ends: false,
-    },
-    Topic {
-        name: "weapon_reported",
-        by_officer: false,
-        starts: Some(Level::Reported),
-        offence: true,
-        ends: false,
-    },
-    Topic {
-        name: "weapon_seen",
-        by_officer: true,
-        starts: Some(Level::Confirmed),
-        offence: true,
-        ends: false,
-    },
-    Topic {
-        name: "suspect_seen",
-        by_officer: true,
-        starts: Some(Level::Confirmed),
-        offence: false,
-        ends: false,
-    },
-    Topic {
-        name: "suspect_caught",
-        by_officer: true,
-        starts: Some(Level::Confirmed),
-        offence: false,
-        ends: true,
-    },
+/// The types of events that the police listens to. A new kind of offence is one row.
+const TOPICS: [(&str, Says); 7] = [
+    ("on_patrol", Says::OnPatrol),
+    ("weapon_reported", Says::Offence { to_officer: false }),
+    ("weapon_seen", Says::Offence { to_officer: true }),
+    ("suspect_seen", Says::Suspect),
+    ("suspect_caught", Says::Caught),
+    ("case_confirmed", Says::Note(Level::Confirmed)),
+    ("case_hunted", Says::Note(Level::Manhunt)),
 ];
 
 /// An officer not heard from for this long is forgotten.
@@ -108,7 +68,7 @@ impl Police {
     pub fn filters() -> Vec<Filter> {
         TOPICS
             .iter()
-            .filter_map(|topic| EventType::new(topic.name).ok())
+            .filter_map(|(name, _)| EventType::new(*name).ok())
             .map(|event_type| Filter::events(&event_type))
             .chain([Filter::intentions(), Filter::outcomes()])
             .collect()
@@ -162,6 +122,9 @@ impl Police {
             self.send(bus, &mut grouped);
         }
         self.remember(grouped);
+        if self.caught_up {
+            self.note(bus);
+        }
     }
 
     /// The open cases, in the order in which they opened.
@@ -190,7 +153,7 @@ impl Police {
 
     fn hear_event(&mut self, event: &Event) {
         let name = event.event_type.name().as_str();
-        let Some(topic) = TOPICS.iter().find(|topic| topic.name == name) else {
+        let Some(&(_, says)) = TOPICS.iter().find(|(topic, _)| *topic == name) else {
             return;
         };
         if self.events.insert(event.id, self.now).is_some() {
@@ -204,17 +167,17 @@ impl Police {
         let sighting = report
             .sighting
             .filter(|sighting| sighting.seen_at <= latest);
-        if let (Some(level), Some(sighting)) = (topic.starts, sighting) {
+        if let (Some(level), Some(sighting)) = (says.level(), sighting) {
             let clue = Clue {
                 sighting,
-                by_officer: topic.by_officer,
-                offence: topic.offence,
-                ends: topic.ends,
+                reporter: report.character,
+                says,
                 level,
             };
-            self.clues.insert((sighting.seen_at, event.id), clue);
+            self.clues
+                .insert((sighting.seen_at, says.is_note(), event.id), clue);
         }
-        if topic.by_officer {
+        if says.by_officer() {
             // An event says no time of its own. Without a sighting, one read while catching up can be minutes old, and
             // a live officer speaks again soon.
             let heard_at = match sighting {
@@ -290,7 +253,7 @@ impl Police {
     fn case_of(&self, sent: &Search, grouped: &Grouped) -> Option<usize> {
         let at = sent.sighting.seen_at;
         self.clues
-            .range((at, EventId(0))..=(at, EventId(u128::MAX)))
+            .range((at, false, EventId(0))..=(at, true, EventId(u128::MAX)))
             .find(|(_, clue)| clue.sighting == sent.sighting)
             .and_then(|(key, _)| grouped.case_of.get(key).copied())
     }
@@ -398,6 +361,26 @@ impl Police {
                 }
             }
             grouped.cases[index].officers = crew;
+        }
+    }
+
+    /// Notes in the stream how bad the open cases are, for the next instance.
+    fn note(&mut self, bus: &mut impl WorldBus) {
+        let notes: Vec<Event> = self
+            .cases
+            .iter()
+            .filter(|case| case.needs_note(self.now))
+            .filter_map(|case| {
+                let (name, _) = TOPICS
+                    .iter()
+                    .find(|(_, says)| *says == Says::Note(case.level))?;
+                note(case, name)
+            })
+            .collect();
+        for event in notes {
+            if bus.publish(&WorldMessage::Event(event.clone())).is_ok() {
+                self.hear_event(&event);
+            }
         }
     }
 

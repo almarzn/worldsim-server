@@ -51,8 +51,12 @@ impl Level {
 const HUNTED_FOR: Duration = Duration::from_secs(60);
 /// No officer saw the suspect for this long: they had lost them.
 const LOST_AFTER: Duration = Duration::from_secs(10);
-/// A suspect found this many times after being lost is hunted.
-const FOUND_AGAIN: u32 = 2;
+/// A suspect lost and found again twice in this time is hunted. It is less than what a new instance reads again, so that
+/// it finds the same.
+const SLIPPERY: Duration = Duration::from_mins(5);
+/// The level of an open case is noted in the stream again after this long. `proofs/case-level`: this and an outage must
+/// fit in what a new instance reads again.
+const NOTED_EVERY: Duration = Duration::from_mins(5);
 /// How far apart two sightings of one suspect can be, in meters, plus [`SPEED`] for each second between them.
 const NEAR: f32 = 30.0;
 /// Meters per second.
@@ -82,15 +86,30 @@ pub struct Case {
     /// Those sent after the suspect, by ID.
     pub officers: Vec<CharacterId>,
     pub(crate) newest: ClueKey,
-    /// The first and the last time that an officer saw the suspect.
+    /// Who told of the newest sighting.
+    pub(crate) reporter: CharacterId,
+    /// Since when officers have seen the suspect without losing them, and the last time.
     seen_by_officers: Option<(Timestamp, Timestamp)>,
-    found_again: u32,
+    /// The last time that officers found the suspect again.
+    found: Option<Timestamp>,
+    /// The highest level noted in the stream, and the time of the newest sighting then.
+    noted: Option<(Level, Timestamp)>,
     caught: Option<Timestamp>,
 }
 
 impl Case {
     pub(crate) fn is_open(&self, now: Timestamp) -> bool {
         self.caught.is_none() && since(now, self.sighting.seen_at) <= self.level.gives_up()
+    }
+
+    /// Whether the stream must hear how bad the case is: a new instance may not read again what made it so. It opens a
+    /// case as reported by itself.
+    pub(crate) fn needs_note(&self, now: Timestamp) -> bool {
+        self.is_open(now)
+            && self.level > Level::Reported
+            && self
+                .noted
+                .is_none_or(|(level, at)| level < self.level || since(now, at) >= NOTED_EVERY)
     }
 
     /// Other officers may not know yet that a suspect was caught, so what they say is about the same case. A new
@@ -100,45 +119,97 @@ impl Case {
         let gap = since(sighting.seen_at, self.sighting.seen_at);
         self.sighting.look == sighting.look
             && self.sighting.kind == sighting.kind
-            && !(self.caught.is_some() && clue.offence)
+            && !(self.caught.is_some() && matches!(clue.says, Says::Offence { .. }))
             && gap <= self.level.gives_up()
             && distance(self.sighting.position, sighting.position)
                 <= NEAR + SPEED * gap.as_secs_f32()
     }
 
     fn add(&mut self, key: ClueKey, clue: &Clue) {
-        self.reports += 1;
         self.sighting = clue.sighting;
         self.newest = key;
+        self.reporter = clue.reporter;
         self.level = self.level.max(clue.level);
-        if clue.ends {
+        if clue.says.is_note() {
+            self.noted = self.noted.max(Some((clue.level, clue.sighting.seen_at)));
+            return;
+        }
+        self.reports += 1;
+        if clue.says == Says::Caught {
             self.caught.get_or_insert(clue.sighting.seen_at);
         }
-        if !clue.by_officer {
+        if !clue.says.by_officer() {
             return;
         }
         let at = clue.sighting.seen_at;
-        let (first, last) = self.seen_by_officers.unwrap_or((at, at));
+        let (mut first, last) = self.seen_by_officers.unwrap_or((at, at));
         if since(at, last) >= LOST_AFTER {
-            self.found_again += 1;
+            first = at;
+            if self
+                .found
+                .is_some_and(|before| since(at, before) <= SLIPPERY)
+            {
+                self.level = Level::Manhunt;
+            }
+            self.found = Some(at);
         }
         self.seen_by_officers = Some((first, at));
-        if since(at, first) >= HUNTED_FOR || self.found_again >= FOUND_AGAIN {
+        if since(at, first) >= HUNTED_FOR {
             self.level = Level::Manhunt;
         }
     }
 }
 
-/// When a sighting happened, then which event told it.
-pub(crate) type ClueKey = (Timestamp, EventId);
+/// What an event tells the police.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// An officer is there.
+    OnPatrol,
+    /// The suspect does something wrong at that moment, so it is not about a case that is over.
+    Offence { to_officer: bool },
+    /// An officer sees the suspect, who does nothing wrong.
+    Suspect,
+    /// An officer caught the suspect, so the case is over.
+    Caught,
+    /// The police itself, to remember how bad a case is.
+    Note(Level),
+}
+
+impl Says {
+    /// What a case starts at. `None` if this says nothing about a suspect.
+    pub fn level(self) -> Option<Level> {
+        match self {
+            Self::OnPatrol => None,
+            Self::Offence { to_officer: false } => Some(Level::Reported),
+            Self::Offence { to_officer: true } | Self::Suspect | Self::Caught => {
+                Some(Level::Confirmed)
+            }
+            Self::Note(level) => Some(level),
+        }
+    }
+
+    pub fn by_officer(self) -> bool {
+        match self {
+            Self::OnPatrol | Self::Suspect | Self::Caught => true,
+            Self::Offence { to_officer } => to_officer,
+            Self::Note(_) => false,
+        }
+    }
+
+    pub fn is_note(self) -> bool {
+        matches!(self, Self::Note(_))
+    }
+}
+
+/// When a sighting happened, whether it is a note, then which event told it. A note comes after what it is about.
+pub(crate) type ClueKey = (Timestamp, bool, EventId);
 
 /// One sighting that an event told.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clue {
     pub sighting: Sighting,
-    pub by_officer: bool,
-    pub offence: bool,
-    pub ends: bool,
+    pub reporter: CharacterId,
+    pub says: Says,
     /// What the topic starts a case at, then the highest level that its case had when it was the newest.
     pub level: Level,
 }
@@ -170,15 +241,17 @@ pub(crate) fn group(clues: &BTreeMap<ClueKey, Clue>) -> Grouped {
             .map(|(index, _)| index);
         let index = nearest.unwrap_or_else(|| {
             cases.push(Case {
-                number: CaseNumber(key.1.0),
+                number: CaseNumber(key.2.0),
                 sighting: clue.sighting,
                 reports: 0,
                 level: clue.level,
                 opened: clue.sighting.seen_at,
                 officers: Vec::new(),
                 newest: key,
+                reporter: clue.reporter,
                 seen_by_officers: None,
-                found_again: 0,
+                found: None,
+                noted: None,
                 caught: None,
             });
             cases.len() - 1

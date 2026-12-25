@@ -22,6 +22,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
+| `case-level/` | How bad a case is outlives the module that decided it, even when the cause is too old to be read again | A new instance reads 4 steps back, notes every 2 steps, an outage of 2 steps, 3 restarts, 14 steps |
 
 Each variant removes one precaution:
 
@@ -158,6 +159,9 @@ Each variant removes one precaution:
 | `broken-drop-early` | It keeps an outcome that comes before its intention | It takes an intention that ended for one that goes on |
 | `broken-no-catch-up`, also in `stream-memory` | It reads what the bus holds before it takes silence for an answer | It counts as expired what was done |
 | `broken-wait-for-ever` | Silence after the deadline counts as expired | The intention stays open for good |
+| `broken-no-note` | A module without a database notes in the stream how bad a case is | A new instance takes it for a lesser one |
+| `broken-noted-once` | It notes it again from time to time | The same, later |
+| `broken-noted-too-late` | The time between two notes, plus an outage, is less than what a new instance reads again | The same |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 

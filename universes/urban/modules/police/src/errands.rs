@@ -1,10 +1,10 @@
-//! The intentions of the police: who was sent after what, and when to send again.
+//! What the police sends: who goes after what, when to send again, and its notes about the cases.
 
 use std::time::Duration;
 
 use worldsim_world_messages::{
-    CharacterId, Errand, Intention, IntentionId, IntentionType, Lifetime, MARGIN, Name, Sighting,
-    Timestamp,
+    CharacterId, Errand, Event, EventId, EventType, Intention, IntentionId, IntentionType,
+    Lifetime, MARGIN, Name, Report, Sighting, Timestamp,
 };
 
 use crate::cases::{Case, CaseNumber, distance, since};
@@ -85,16 +85,40 @@ pub(crate) fn errand(case: &Case, officer: CharacterId, now: Timestamp) -> Optio
     })
 }
 
-/// FNV-1a over what tells one errand from another. No randomness (rule 23).
+/// The event that repeats the newest sighting of `case` under the name of its level.
+pub(crate) fn note(case: &Case, topic: &str) -> Option<Event> {
+    let report = Report {
+        character: case.reporter,
+        sighting: Some(case.sighting),
+    };
+    Some(Event {
+        id: EventId(hash(
+            topic
+                .bytes()
+                .chain(case.number.0.to_be_bytes())
+                .chain(case.sighting.seen_at.0.to_be_bytes()),
+        )),
+        event_type: EventType::new(topic).ok()?,
+        about: Name::new(case.number.to_string()).ok()?,
+        position: case.sighting.position,
+        body: report.encode(),
+    })
+}
+
 fn id_of(case: CaseNumber, officer: CharacterId, sent_at: Timestamp) -> IntentionId {
-    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
-    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let bytes = MODULE
         .bytes()
         .chain(case.0.to_be_bytes())
         .chain(officer.0.to_be_bytes())
         .chain(sent_at.0.to_be_bytes());
-    IntentionId(bytes.fold(OFFSET, |hash, byte| {
+    IntentionId(hash(bytes))
+}
+
+/// FNV-1a over what tells one message from another. No randomness (rule 23).
+fn hash(bytes: impl Iterator<Item = u8>) -> u128 {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    bytes.fold(OFFSET, |hash, byte| {
         (hash ^ u128::from(byte)).wrapping_mul(PRIME)
-    }))
+    })
 }
