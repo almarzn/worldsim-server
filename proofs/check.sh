@@ -3,6 +3,8 @@
 #
 #   proofs/check.sh            all models
 #   proofs/check.sh handover   one model
+#   proofs/check.sh handover/design        one file of a model
+#   proofs/check.sh 'handover/broken-*'    several
 #
 # Needs Java 11 or later. Downloads the TLA+ checker once, pinned by checksum.
 set -euo pipefail
@@ -66,9 +68,14 @@ export work jar workers
 
 # The broken variants stop early, so they run side by side. The others need every core.
 cores=$(getconf _NPROCESSORS_ONLN)
-list() { find "$here"/${1:-*} -name '*.cfg' | sort; }
-workers=1; list "${1:-}" | grep -v '/design[^/]*$' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
-workers=$cores; list "${1:-}" | grep '/design[^/]*$' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}
+list() {
+  case ${1:-} in
+    */*) find "$here/${1%%/*}" -name "${1#*/}.cfg" ;;
+    *) find "$here"/${1:-*} -name '*.cfg' ;;
+  esac | sort
+}
+workers=1; list "${1:-}" | sed '\,/design[^/]*$,d' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
+workers=$cores; list "${1:-}" | sed -n '\,/design[^/]*$,p' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}
 
 cat "$work"/*/verdict
 ! grep -q '^FAILED' "$work"/*/verdict
