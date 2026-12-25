@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, Health, Order, StanceId, Tick, Universe, Vec3,
+    Character, EntityId, EntityState, Errand, Go, Health, Order, StanceId, Tick, Universe, Vec3,
+    Word,
 };
 
 use crate::{
@@ -29,6 +30,15 @@ const PLACE: u64 = 1 << 32;
 const MIND: u64 = 2 << 32;
 const WAY: u64 = 3 << 32;
 
+/// One thing that a character said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Said {
+    pub character: EntityId,
+    /// Where it was when it said it.
+    pub position: Vec3,
+    pub word: Word,
+}
+
 struct Resident {
     mind: Box<dyn Character>,
     order: Order,
@@ -45,6 +55,8 @@ pub(crate) struct Inhabitants {
     /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
     /// cannot say whose turn it is to look, nor who has been stuck for a while.
     lived: u64,
+    /// In the last tick, by their IDs, and in the order in which each one said it.
+    said: Vec<Said>,
 }
 
 fn id(number: usize) -> EntityId {
@@ -116,11 +128,26 @@ impl Inhabitants {
             residents,
             queue: VecDeque::new(),
             lived: 0,
+            said: Vec::new(),
         }
     }
 
     pub(crate) fn len(&self) -> usize {
         self.residents.len()
+    }
+
+    fn number(&self, character: EntityId) -> Option<usize> {
+        let number = usize::try_from(character.0.checked_sub(FIRST_CHARACTER)?).ok()?;
+        (number < self.residents.len()).then_some(number)
+    }
+
+    pub(crate) fn ask(&mut self, now: Tick, character: EntityId, errand: &Errand) -> bool {
+        self.number(character)
+            .is_some_and(|number| self.residents[number].mind.ask(now, errand))
+    }
+
+    pub(crate) fn take_words(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.said)
     }
 
     /// In the order of their IDs.
@@ -147,6 +174,8 @@ impl Inhabitants {
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
         let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
         self.lived += 1;
+        // What nobody took does not pile up.
+        self.said.clear();
         for (number, resident) in self.residents.iter_mut().enumerate() {
             let own = state(number, resident);
             // By their IDs, so that as many look at each tick.
@@ -163,6 +192,12 @@ impl Inhabitants {
                 );
             }
             resident.order = resident.mind.think(now, &own);
+            let words = std::iter::from_fn(|| resident.mind.tell());
+            self.said.extend(words.map(|word| Said {
+                character: own.id,
+                position: own.position,
+                word,
+            }));
             let due = resident
                 .steering
                 .heed(self.lived, own.position, &resident.order, body);

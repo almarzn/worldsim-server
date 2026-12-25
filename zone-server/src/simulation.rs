@@ -3,13 +3,14 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
+    EntityId, EntityState, Errand, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe,
+    Vec3, Wish,
 };
 
 use crate::{
     Body, World,
     crew::{Crew, Move},
-    inhabitants::{FIRST_CHARACTER, Inhabitants},
+    inhabitants::{FIRST_CHARACTER, Inhabitants, Said},
     places::{Places, Taken},
 };
 
@@ -168,6 +169,28 @@ impl Simulation {
         self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
 
+    pub(crate) fn universe(&self) -> Option<&dyn Universe> {
+        self.inhabitants
+            .as_ref()
+            .map(|inhabitants| inhabitants.universe.as_ref())
+    }
+
+    /// Sends a character on an errand. False if there is no such character, or if it refuses.
+    pub fn ask(&mut self, character: EntityId, errand: &Errand) -> bool {
+        let now = self.tick;
+        self.inhabitants
+            .as_mut()
+            .is_some_and(|inhabitants| inhabitants.ask(now, character, errand))
+    }
+
+    /// What the characters said since the last call, by their IDs, and in the order in which each
+    /// one said it. Only the last tick is kept: the next one drops what nobody took.
+    pub fn take_words(&mut self) -> Vec<Said> {
+        self.inhabitants
+            .as_mut()
+            .map_or_else(Vec::new, Inhabitants::take_words)
+    }
+
     /// Walks everyone on this many threads, instead of one. The states stay the same.
     pub fn on_threads(self, threads: NonZeroUsize) -> io::Result<Self> {
         let crew = Crew::new(threads)?;
@@ -180,10 +203,7 @@ impl Simulation {
 
     /// The players, then the characters, all in the order of their IDs.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
-        let universe = self
-            .inhabitants
-            .as_ref()
-            .map(|inhabitants| inhabitants.universe.as_ref());
+        let universe = self.universe();
         let players = self.players.iter().map(move |(&id, player)| Walker {
             state: EntityState {
                 id,
