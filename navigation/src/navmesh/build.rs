@@ -42,7 +42,7 @@ pub(super) fn build(geometry: &Geometry, agent: &Agent) -> Result<Navmesh, Build
         ground: &ground,
     };
     let tiles = site.tiles()?;
-    let mut navmesh = assemble(grid, scale, &tiles, agent.step);
+    let mut navmesh = assemble(grid, scale, &tiles, *agent);
     navmesh.ground = ground;
     navmesh.ground_in = ground_in;
     Ok(navmesh)
@@ -243,8 +243,9 @@ impl Doorstep {
 }
 
 /// Numbers the polygons of all the tiles and links them.
-fn assemble(grid: Grid, scale: Scale, tiles: &[Tile], step: f32) -> Navmesh {
+fn assemble(grid: Grid, scale: Scale, tiles: &[Tile], agent: Agent) -> Navmesh {
     let mut navmesh = Navmesh {
+        agent,
         grid,
         first_polygons: vec![0],
         polygons: Vec::new(),
@@ -304,7 +305,7 @@ fn assemble(grid: Grid, scale: Scale, tiles: &[Tile], step: f32) -> Navmesh {
         doorsteps.push(on_border);
     }
 
-    let tolerance = step + scale.cell_height;
+    let tolerance = agent.step + scale.cell_height;
     let columns = usize::try_from(grid.columns).unwrap_or(0);
     for (here, tile) in tiles.iter().enumerate() {
         if (here + 1) % columns != 0 {
