@@ -3,6 +3,7 @@
 use std::{
     io,
     net::{SocketAddr, UdpSocket},
+    num::NonZeroUsize,
     process::ExitCode,
     sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
     thread,
@@ -12,7 +13,8 @@ use std::{
 use worldsim_network::{Datagrams, MAX_DATAGRAM};
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
-const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE]";
+const USAGE: &str =
+    "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -21,6 +23,8 @@ const WAITING: usize = 100_000;
 struct Options {
     listen: SocketAddr,
     world: String,
+    /// That walk the players. The network has one more.
+    threads: NonZeroUsize,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
@@ -28,12 +32,14 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         // The states go to whoever asks, so only a gateway on this machine can unless told otherwise.
         listen: SocketAddr::from(([127, 0, 0, 1], 4100)),
         world: "test".to_owned(),
+        threads: thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.as_str() {
             "--listen" => options.listen = value.parse().ok()?,
             "--world" => options.world = value,
+            "--threads" => options.threads = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -100,7 +106,8 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let mut pace = Pace::new(SystemTime::now().duration_since(UNIX_EPOCH)?);
-    let mut server = Server::new(Simulation::new(world, body, pace.tick(Duration::ZERO)));
+    let simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
+    let mut server = Server::new(simulation.on_threads(options.threads)?);
     let mut figures = Figures::default();
     report(&format!("listening on {}", options.listen));
     loop {

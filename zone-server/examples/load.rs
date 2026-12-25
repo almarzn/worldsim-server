@@ -1,6 +1,6 @@
 //! How long one tick takes with many walkers, in a made-up city or in a world file.
 //!
-//! `cargo run --release -p worldsim-zone-server --example load [-- [--ticks N] [FILE] [WALKERS..]]`
+//! `cargo run --release -p worldsim-zone-server --example load [-- [--ticks N] [--threads N] [FILE] [WALKERS..]]`
 //!
 //! Two runs with the same options print the same digest of the states, unless walking has changed.
 
@@ -14,6 +14,7 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     net::{SocketAddr, UdpSocket},
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -177,18 +178,19 @@ fn wander(entity: u32, tick: u32) -> Wish {
     Wish::new(angle.cos(), angle.sin()).expect("finite")
 }
 
-/// The time all threads of this program have run, which other programs do not stretch.
+/// The time all threads of this program have run, which other programs do not stretch. Those that
+/// have ended count too. In steps of 10 ms, so only a mean over many ticks says something.
 fn running() -> Duration {
-    let nanos = std::fs::read_dir("/proc/self/task")
-        .expect("Linux")
-        .map(|task| {
-            let stat = task.expect("a thread").path().join("schedstat");
-            let stat = std::fs::read_to_string(stat).expect("its times");
-            let nanos = stat.split_whitespace().next().expect("a time");
-            nanos.parse::<u64>().expect("nanoseconds")
-        })
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("Linux");
+    // The name of the program, in parentheses, can hold spaces.
+    let (_, fields) = stat.rsplit_once(')').expect("a name");
+    let steps: u64 = fields
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|steps| steps.parse::<u64>().expect("a number"))
         .sum();
-    Duration::from_nanos(nanos)
+    Duration::from_millis(steps * 10)
 }
 
 /// Sends over UDP, and notes when the first datagram left.
@@ -248,8 +250,17 @@ fn digest(simulation: &Simulation) -> u64 {
     hasher.finish()
 }
 
-fn measure(world: &Shared, body: Body, scene: Scene, walkers: u32, ticks: u32) {
-    let mut simulation = Simulation::new(world.world(), body, Tick(0));
+fn measure(
+    world: &Shared,
+    body: Body,
+    scene: Scene,
+    walkers: u32,
+    ticks: u32,
+    threads: NonZeroUsize,
+) {
+    let mut simulation = Simulation::new(world.world(), body, Tick(0))
+        .on_threads(threads)
+        .expect("threads");
     if scene == Scene::Spread {
         for (entity, position) in (0..walkers).zip(spots(world)) {
             simulation.enter(&scene.input(entity, 0), position);
@@ -348,12 +359,17 @@ fn measure(world: &Shared, body: Body, scene: Scene, walkers: u32, ticks: u32) {
 fn main() {
     let body = Body::new(0.4, 1.8, 4.0).expect("a body");
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
-    let ticks = if arguments.first().is_some_and(|first| first == "--ticks") {
-        arguments.remove(0);
-        arguments.remove(0).parse().expect("a number of ticks")
-    } else {
-        TICKS
+    let mut option = |name: &str| {
+        let given = arguments.first().is_some_and(|first| first == name);
+        given.then(|| {
+            arguments.remove(0);
+            arguments.remove(0)
+        })
     };
+    let ticks = option("--ticks").map_or(TICKS, |ticks| ticks.parse().expect("a number of ticks"));
+    let threads = option("--threads").map_or(NonZeroUsize::MIN, |threads| {
+        threads.parse().expect("a number of threads")
+    });
     let file = arguments
         .first()
         .is_some_and(|first| first.parse::<u32>().is_err())
@@ -371,7 +387,7 @@ fn main() {
     };
     let world = Shared(Arc::new(world));
     println!(
-        "{} ready in {:.1?}, load average {}",
+        "{} ready in {:.1?}, {threads} thread(s), load average {}",
         file.as_deref().unwrap_or("the made-up city"),
         began.elapsed(),
         std::fs::read_to_string("/proc/loadavg")
@@ -379,9 +395,9 @@ fn main() {
             .trim()
     );
     for &walkers in &sizes {
-        measure(&world, body, Scene::Crowd, walkers, ticks);
+        measure(&world, body, Scene::Crowd, walkers, ticks, threads);
         if file.is_some() {
-            measure(&world, body, Scene::Spread, walkers, ticks);
+            measure(&world, body, Scene::Spread, walkers, ticks, threads);
         }
     }
 }
