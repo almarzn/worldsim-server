@@ -5,12 +5,17 @@ description: Check the protocols between servers with their TLA+ models. Use bef
 
 # Zone protocols
 
-Five protocols can lose, duplicate or separate entities, cut a player off, or carry out an intention twice, in ways a test rarely reaches. Each has a model in `proofs/`.
+Some designs can lose, duplicate or separate entities, cut a player off, or repeat what they do, in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
+| `proofs/hit/Hit.tla` | A shot never counts twice, counts unless a crash takes it back or the target is gone, and is not sent for ever | "Crossing a border", "Shots" |
+| `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had only paused since its save | "How the AI talks to a universe" and "When a zone server dies" |
+| `proofs/state-tree/StateTree.tla` | A transition is followed, its sequence goes to its end, then the AI chooses again. A state that runs does not start over, a result counts, a better state wins, the character never idles beside an open state, and it settles | "A sequence goes to its end", "Once a sequence is over", "The end of a group waits" and "One step makes one change" |
+| `proofs/reaction/Reaction.tla` | A sequence goes to its end, conditions come in the order they are written, each one leads once, a state that failed is left aside for a while | "A sequence goes to its end", "One step makes one change", "A condition leads once", "A condition stops after one second" and "A state that fails is left aside" |
+| `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once | "Bus" and "Intentions" |
@@ -18,11 +23,11 @@ Five protocols can lose, duplicate or separate entities, cut a player off, or ca
 ## Run
 
 ```bash
-proofs/check.sh            # all, about seven minutes
+proofs/check.sh            # all
 proofs/check.sh handover   # one
 ```
 
-`ok` on a design means the promise holds for the sizes in its `.cfg` file. `ok` on a broken variant means the checker still catches it. `OPEN` is a known gap in the design. Read a failure with `/pstack:statechart`.
+`ok` on a design means the promise holds for the sizes in its `.cfg` file. `ok` on a broken variant means the checker still catches it. An `accepted-*` variant must fail too: it shows a limit that the design accepts. `OPEN` is a known gap in the design. Read a failure with `/pstack:statechart`.
 
 ## Change a protocol
 
@@ -43,8 +48,12 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 ## Coverage
 
-| Model | Code | Compared at |
+| Model | Code | Last compared |
 |---|---|---|
-| `Intention.tla`, the module side | `world-messages/src/open_intentions.rs` | `76f7ee5` |
+| `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
+| `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
+| `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
+| `intention`, the module side | `world-messages/src/open_intentions.rs` | `76f7ee5` |
+| `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 
-No other code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
+No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

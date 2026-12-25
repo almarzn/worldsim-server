@@ -25,7 +25,11 @@ run = "taplo fmt --check"
 run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 
 [tasks."check:test"]
-run = "cargo nextest run --workspace --locked"
+# nextest skips doc tests, and rule 3 relies on some.
+run = [
+  "cargo nextest run --workspace --locked",
+  "cargo test --workspace --doc --locked",
+]
 
 [tasks."check:deny"]
 run = "cargo deny --locked check"
