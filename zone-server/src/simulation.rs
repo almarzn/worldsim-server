@@ -1,6 +1,11 @@
 //! The players, the characters and the rides of one zone, one tick at a time.
 
-use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 use worldsim_core::{
     Board, EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
@@ -10,6 +15,7 @@ use worldsim_navigation::Lanes;
 
 use crate::{
     Blow, Body, Harm, Judge, World,
+    crash::{Placed, crash},
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
@@ -18,6 +24,7 @@ use crate::{
     player::Player,
     rides::Rides,
     shots::{Past, Ray},
+    slides::Slides,
     traffic::{FIRST_RIDE, Following},
 };
 
@@ -32,6 +39,12 @@ const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
+
+/// A ride harms whoever it runs into from this speed on, and takes a whole health from that one on, in meters per second.
+const HARMS_FROM: f32 = 3.0;
+const KILLS_FROM: f32 = 15.0;
+/// A ride this far above or below someone is on another level, in meters.
+const LEVEL: f32 = 2.0;
 
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
@@ -142,6 +155,27 @@ fn neighborhood(position: Vec3) -> (i32, i32) {
     (along(position.y), along(position.x))
 }
 
+/// Whoever is up and not aboard a ride, and where.
+fn on_foot<'a>(
+    players: &'a BTreeMap<EntityId, Player>,
+    parked: &'a Rides,
+    inhabitants: Option<&'a Inhabitants>,
+) -> impl Iterator<Item = (EntityId, Vec3)> + 'a {
+    players
+        .iter()
+        .filter(|&(&id, player)| player.life.is_up() && parked.aboard(id).is_none())
+        .map(|(&id, player)| (id, player.pose.position))
+        .chain(inhabitants.into_iter().flat_map(Inhabitants::bodies))
+}
+
+/// A ride of the traffic, where everyone sees it.
+fn shown(traffic: &dyn Traffic, slides: &Slides, number: usize) -> Placed {
+    Placed {
+        ride: *traffic.ride(number),
+        state: *slides.shown(number, &traffic.states()[number]),
+    }
+}
+
 pub struct Simulation {
     world: Arc<World>,
     body: Body,
@@ -157,8 +191,12 @@ pub struct Simulation {
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
+    /// Those that a crash pushed off their lanes.
+    slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
+    /// Each ride in motion and whoever it touches: one that passes over someone hits once.
+    run_over: BTreeSet<(EntityId, EntityId)>,
     harms: Vec<Harm>,
     /// Who was harmed, and by whom, still to be told before the characters think.
     pains: Vec<(EntityId, EntityId)>,
@@ -180,7 +218,9 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            slides: Slides::default(),
             parked: Rides::default(),
+            run_over: BTreeSet::new(),
             harms: Vec::new(),
             pains: Vec::new(),
             past: Past::default(),
@@ -303,8 +343,11 @@ impl Simulation {
         let rides = self
             .traffic
             .iter()
-            .flat_map(|traffic| (FIRST_RIDE..).zip(traffic.states()))
-            .map(|(id, ride)| (EntityId(id), ride))
+            .flat_map(|traffic| traffic.states().iter().enumerate())
+            .map(|(number, on_lane)| {
+                let id = EntityId(FIRST_RIDE + number as u64);
+                (id, self.slides.shown(number, on_lane))
+            })
             .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
@@ -431,6 +474,9 @@ impl Simulation {
         }
         self.parked
             .step(&self.world, self.body, &mut self.players, tick);
+        self.collide();
+        self.parked.carry(&mut self.players);
+        self.run_over();
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
         self.remember();
@@ -445,7 +491,118 @@ impl Simulation {
                 at: state.position,
                 gives_way: true,
             });
-        on_foot.chain(self.parked.obstacles()).collect()
+        let boxes = self.parked.boxes().chain(self.slides.boxes());
+        let rides = boxes.flat_map(Placed::outline).map(|at| Obstacle {
+            at,
+            gives_way: false,
+        });
+        on_foot.chain(rides).collect()
+    }
+
+    /// Takes the rides of the traffic that were hit back to their lanes, then works out who hits whom now. Those that the
+    /// traffic drives keep out of each other's way, so each pair has another one in it.
+    fn collide(&mut self) {
+        let world = self.world.as_ref();
+        let boxes: Vec<Placed> = self.parked.boxes().copied().collect();
+        if let Some(traffic) = self.traffic.as_deref_mut() {
+            let on_foot: Vec<Vec3> =
+                on_foot(&self.players, &self.parked, self.inhabitants.as_ref())
+                    .map(|(_, at)| at)
+                    .collect();
+            let radius = self.body.radius();
+            self.slides.step(world, traffic, |traffic, number, there| {
+                let others = traffic.states().iter().enumerate();
+                boxes.iter().all(|one| !there.touches(one))
+                    && on_foot.iter().all(|&at| there.away(at) > radius)
+                    && others
+                        .filter(|&(other, _)| other != number)
+                        .all(|(other, state)| {
+                            let ride = *traffic.ride(other);
+                            !there.touches(&Placed {
+                                ride,
+                                state: *state,
+                            })
+                        })
+            });
+        }
+        // From west to east, with the largest reach of all, so that each looks only at those near it.
+        let mut order: Vec<(f32, usize)> = boxes
+            .iter()
+            .enumerate()
+            .map(|(number, one)| (one.state.position.x, number))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let reach = boxes.iter().map(Placed::reach).fold(0.0, f32::max);
+        for (at, &(x, one)) in order.iter().enumerate() {
+            let near = order[at + 1..].iter();
+            for &(_, other) in near.take_while(|&&(east, _)| east <= x + 2.0 * reach) {
+                if let Some([first, second]) = crash(&self.parked.at(one), &self.parked.at(other)) {
+                    self.parked.knock(world, one, first, self.tick);
+                    self.parked.knock(world, other, second, self.tick);
+                }
+            }
+        }
+        let Some(traffic) = self.traffic.as_deref_mut() else {
+            return;
+        };
+        let sliding: Vec<usize> = self.slides.sliding().collect();
+        for number in 0..traffic.states().len() {
+            let own = shown(traffic, &self.slides, number);
+            let (x, reach) = (own.state.position.x, reach + own.reach());
+            let first = order.partition_point(|&(west, _)| west < x - reach);
+            let near = order[first..].iter();
+            for &(_, one) in near.take_while(|&&(east, _)| east <= x + reach) {
+                let hit = shown(traffic, &self.slides, number);
+                if let Some([first, second]) = crash(&self.parked.at(one), &hit) {
+                    self.parked.knock(world, one, first, self.tick);
+                    self.slides.knock(world, traffic, number, hit, second);
+                }
+            }
+            for &one in sliding.iter().filter(|&&one| one != number) {
+                let pushed = shown(traffic, &self.slides, one);
+                let hit = shown(traffic, &self.slides, number);
+                if let Some([first, second]) = crash(&pushed, &hit) {
+                    self.slides.knock(world, traffic, one, pushed, first);
+                    self.slides.knock(world, traffic, number, hit, second);
+                }
+            }
+        }
+    }
+
+    /// Harms whoever a driver runs into.
+    fn run_over(&mut self) {
+        let radius = self.body.radius();
+        let mut touching = BTreeSet::new();
+        let mut blows = Vec::new();
+        for (driver, placed) in self.parked.driven() {
+            let velocity = placed.state.velocity;
+            let speed = velocity.x.hypot(velocity.y);
+            if speed < HARMS_FROM {
+                continue;
+            }
+            for (target, at) in on_foot(&self.players, &self.parked, self.inhabitants.as_ref()) {
+                if placed.away(at) > radius || (at.z - placed.state.position.z).abs() > LEVEL {
+                    continue;
+                }
+                touching.insert((driver, target));
+                if !self.run_over.contains(&(driver, target)) {
+                    let share = (speed - HARMS_FROM) / (KILLS_FROM - HARMS_FROM);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "from 1 to 100"
+                    )]
+                    let harm = (share * 100.0).clamp(1.0, 100.0) as u8;
+                    blows.push(Blow {
+                        by: driver,
+                        target,
+                        harm,
+                    });
+                }
+            }
+        }
+        self.run_over = touching;
+        self.strike(&blows);
     }
 
     /// Fires the next shot of each player that can. All of them are worked out before any harm is done.

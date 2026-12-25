@@ -7,7 +7,7 @@
 
 use std::{cmp::Reverse, iter};
 
-use worldsim_core::{Obstacle, RideState, Traffic, Universe, Vec3};
+use worldsim_core::{Obstacle, Ride, RideState, Traffic, Universe, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{STANDSTILL, TICK, people::People, place, rider::Rider, seconds};
@@ -95,6 +95,10 @@ impl Blocks {
     }
 
     fn drive(&mut self, number: usize, people: &People) {
+        if self.riders[number].held {
+            self.states[number].velocity = Vec3::default();
+            return;
+        }
         let rider = &self.riders[number];
         if rider.start_of(&self.lanes, rider.clear) - rider.front < AHEAD {
             let took = self.take(number);
@@ -147,5 +151,13 @@ impl Traffic for Blocks {
         for number in order {
             self.drive(number, &people);
         }
+    }
+
+    fn ride(&self, number: usize) -> &Ride {
+        &self.riders[number].ride
+    }
+
+    fn hold(&mut self, number: usize, held: bool) {
+        self.riders[number].held = held;
     }
 }

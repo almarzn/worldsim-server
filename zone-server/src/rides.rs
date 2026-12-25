@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 
 use worldsim_core::{
-    Board, EntityId, Motion, Obstacle, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
+    Board, EntityId, Motion, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_navigation::Lane;
 
 use crate::{
     Body, Judge, Limits, World,
+    crash::{Placed, knock, slide},
     judge::clear,
     player::Player,
     random::Random,
@@ -57,8 +58,9 @@ struct Seat {
 }
 
 struct Parked {
-    ride: Ride,
-    state: RideState,
+    at: Placed,
+    /// A crash pushed it, and its driver has not moved it since.
+    slides: bool,
     /// Where it was at the start.
     home: RideState,
     /// Since when nobody is aboard.
@@ -69,8 +71,8 @@ struct Parked {
 impl Parked {
     /// Whether a ride of `length` with its middle at `at` could touch this one, whichever way they point.
     fn near(&self, at: Vec3, length: f32) -> bool {
-        let own = self.state.position;
-        (own.x - at.x).hypot(own.y - at.y) <= f32::midpoint(length, self.ride.length)
+        let own = self.at.state.position;
+        (own.x - at.x).hypot(own.y - at.y) <= f32::midpoint(length, self.at.ride.length)
     }
 }
 
@@ -103,26 +105,6 @@ fn id(number: usize) -> EntityId {
 
 fn flat_speed(state: &RideState) -> f32 {
     state.velocity.x.hypot(state.velocity.y)
-}
-
-/// The point `ahead` of the middle of a ride and `left` of it.
-fn beside(state: &RideState, ahead: f32, left: f32) -> Vec3 {
-    let (sin, cos) = state.heading.sin_cos();
-    let at = state.position;
-    Vec3::new(
-        at.x + cos * ahead - sin * left,
-        at.y + sin * ahead + cos * left,
-        at.z,
-    )
-}
-
-/// How far a point is from the box of a ride, seen from above.
-fn from_box(ride: &Ride, state: &RideState, point: Vec3) -> f32 {
-    let (sin, cos) = state.heading.sin_cos();
-    let (east, north) = (point.x - state.position.x, point.y - state.position.y);
-    let ahead = (east * cos + north * sin).abs() - ride.length / 2.0;
-    let aside = (north * cos - east * sin).abs() - ride.width / 2.0;
-    ahead.max(0.0).hypot(aside.max(0.0))
 }
 
 impl Rides {
@@ -160,8 +142,8 @@ impl Rides {
             });
             if let Some(state) = found {
                 rides.all.push(Parked {
-                    ride,
-                    state,
+                    at: Placed { ride, state },
+                    slides: false,
                     home: state,
                     left: Tick(0),
                     seat: None,
@@ -190,7 +172,11 @@ impl Rides {
             velocity: Vec3::default(),
             heading,
         };
-        let mut position = beside(&on_lane, 0.0, side * (ride.width / 2.0 + clearance));
+        let mut position = Placed {
+            ride: *ride,
+            state: on_lane,
+        }
+        .point(0.0, side * (ride.width / 2.0 + clearance));
         position.z = on_ground_within(world.collisions.as_ref(), position, 1.0, 1.0)?;
         let state = RideState {
             position,
@@ -218,8 +204,9 @@ impl Rides {
         };
         let sides = steps(long).flat_map(|ahead| [(ahead, -wide), (ahead, wide)]);
         let ends = steps(wide).flat_map(|left| [(-long, left), (long, left)]);
+        let placed = Placed { ride: *ride, state };
         let outside = sides.chain(ends).all(|(ahead, left)| {
-            let point = beside(&state, ahead, left);
+            let point = placed.point(ahead, left);
             near.iter()
                 .all(|&&(from, to)| distance(point, from, to) >= clearance)
         });
@@ -234,7 +221,7 @@ impl Rides {
         self.all
             .iter()
             .enumerate()
-            .map(|(number, parked)| (id(number), &parked.state))
+            .map(|(number, parked)| (id(number), &parked.at.state))
     }
 
     pub(crate) fn aboard(&self, player: EntityId) -> Option<Aboard> {
@@ -246,18 +233,47 @@ impl Rides {
         })
     }
 
-    /// What the traffic must not run into: the corners of each ride and the middles of its long sides.
-    pub(crate) fn obstacles(&self) -> impl Iterator<Item = Obstacle> + '_ {
-        self.all.iter().flat_map(|parked| {
-            let (long, wide) = (parked.ride.length / 2.0, parked.ride.width / 2.0);
-            [-long, 0.0, long]
-                .into_iter()
-                .flat_map(move |ahead| [(ahead, -wide), (ahead, wide)])
-                .map(|(ahead, left)| Obstacle {
-                    at: beside(&parked.state, ahead, left),
-                    gives_way: false,
-                })
-        })
+    /// Each ride where it is, in the order of the numbers that [`Self::knock`] takes.
+    pub(crate) fn boxes(&self) -> impl Iterator<Item = &Placed> {
+        self.all.iter().map(|parked| &parked.at)
+    }
+
+    pub(crate) fn at(&self, number: usize) -> Placed {
+        self.all[number].at
+    }
+
+    /// Those with someone at the wheel.
+    pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, &Placed)> {
+        self.drivers
+            .iter()
+            .map(|(&driver, &number)| (driver, &self.all[number].at))
+    }
+
+    /// What a crash did to a ride. Its driver starts again from there, as after a correction.
+    pub(crate) fn knock(&mut self, world: &World, number: usize, after: RideState, tick: Tick) {
+        let parked = &mut self.all[number];
+        knock(world, &mut parked.at, after);
+        parked.slides = true;
+        if let Some(seat) = &mut parked.seat {
+            seat.placed = tick;
+            seat.velocity = after.velocity;
+        } else {
+            parked.left = tick;
+        }
+    }
+
+    /// Takes the drivers along.
+    pub(crate) fn carry(&self, players: &mut BTreeMap<EntityId, Player>) {
+        for (driver, number) in &self.drivers {
+            if let Some(player) = players.get_mut(driver) {
+                let state = &self.all[*number].at.state;
+                player.pose = Pose {
+                    position: state.position,
+                    velocity: state.velocity,
+                    heading: state.heading,
+                };
+            }
+        }
     }
 
     /// One tick: the motions of the drivers, then who gets out, then who gets in. It takes the motion of each player.
@@ -286,16 +302,13 @@ impl Rides {
             self.drive(world, number, player.motion.take(), tick);
             let parked = &self.all[number];
             if player.board != Some(Board::In(id(number)))
-                && flat_speed(&parked.state) < LEAVES_BELOW
+                && flat_speed(&parked.at.state) < LEAVES_BELOW
             {
                 self.get_out(world, body, number, player, tick);
-            } else {
-                player.pose = Pose {
-                    position: parked.state.position,
-                    velocity: parked.state.velocity,
-                    heading: parked.state.heading,
-                };
             }
+        }
+        for parked in self.all.iter_mut().filter(|parked| parked.slides) {
+            parked.slides = slide(world, &mut parked.at);
         }
         // In the order of their IDs: the lowest one gets a ride that two ask for.
         for (&player_id, player) in players.iter_mut() {
@@ -314,12 +327,12 @@ impl Rides {
                 continue;
             };
             let at = player.pose.position;
-            let near = from_box(&parked.ride, &parked.state, at) <= BOARDS_FROM
-                && (at.z - parked.state.position.z).abs() <= BOARDS_FROM;
+            let near = parked.at.away(at) <= BOARDS_FROM
+                && (at.z - parked.at.state.position.z).abs() <= BOARDS_FROM;
             if parked.seat.is_none()
                 && near
-                && flat_speed(&parked.state) < BOARDS_BELOW
-                && in_reach(world, body, at, parked.state.position)
+                && flat_speed(&parked.at.state) < BOARDS_BELOW
+                && in_reach(world, body, at, parked.at.state.position)
             {
                 parked.seat = Some(Seat {
                     driver: player_id,
@@ -328,9 +341,9 @@ impl Rides {
                     velocity: Vec3::default(),
                     heard: tick,
                 });
-                parked.state.velocity = Vec3::default();
+                parked.at.state.velocity = Vec3::default();
                 self.drivers.insert(player_id, number);
-                player.pose = Pose::new(parked.state.position, parked.state.heading);
+                player.pose = Pose::new(parked.at.state.position, parked.at.state.heading);
             }
         }
         self.go_home(tick);
@@ -344,29 +357,30 @@ impl Rides {
         };
         seat.bank = (seat.bank + 1.0).min(MOST_BANKED);
         let Some(mut motion) = motion.filter(|motion| motion.placed == seat.placed) else {
-            if tick.0 - seat.heard.0 >= STOPS_AFTER {
-                parked.state.velocity = Vec3::default();
+            if tick.0 - seat.heard.0 >= STOPS_AFTER && !parked.slides {
+                parked.at.state.velocity = Vec3::default();
             }
             return;
         };
         seat.heard = tick;
+        parked.slides = false;
         let time = seat.bank * TICK;
         let from = RideState {
             velocity: seat.velocity,
-            ..parked.state
+            ..parked.at.state
         };
         let cost = self
             .judge
-            .judge(world, &parked.ride, &from, &mut motion, time);
+            .judge(world, &parked.at.ride, &from, &mut motion, time);
         if let Some(cost) = cost {
             seat.bank = (seat.bank - cost / TICK).max(0.0);
-            parked.state.position = motion.position;
-            parked.state.velocity = motion.velocity;
-            parked.state.heading = motion.heading;
+            parked.at.state.position = motion.position;
+            parked.at.state.velocity = motion.velocity;
+            parked.at.state.heading = motion.heading;
             seat.velocity = motion.velocity;
         } else {
             seat.velocity = Vec3::default();
-            parked.state.velocity = Vec3::default();
+            parked.at.state.velocity = Vec3::default();
             seat.placed = tick;
         }
     }
@@ -374,7 +388,7 @@ impl Rides {
     /// The ride stands, with nobody aboard.
     fn release(&mut self, number: usize, tick: Tick) {
         let parked = &mut self.all[number];
-        parked.state.velocity = Vec3::default();
+        parked.at.state.velocity = Vec3::default();
         parked.left = tick;
         if let Some(seat) = parked.seat.take() {
             self.drivers.remove(&seat.driver);
@@ -392,17 +406,17 @@ impl Rides {
     ) {
         self.release(number, tick);
         let parked = &self.all[number];
-        let aside = parked.ride.width / 2.0 + body.radius() + BESIDE;
-        let past = parked.ride.length / 2.0 + body.radius() + BESIDE;
-        let middle = parked.state.position;
+        let aside = parked.at.ride.width / 2.0 + body.radius() + BESIDE;
+        let past = parked.at.ride.length / 2.0 + body.radius() + BESIDE;
+        let middle = parked.at.state.position;
         let spot = [(0.0, aside), (0.0, -aside), (-past, 0.0), (past, 0.0)]
             .into_iter()
             .find_map(|(ahead, left)| {
-                let spot = beside(&parked.state, ahead, left);
+                let spot = parked.at.point(ahead, left);
                 let spot = body.fits(world.collisions.as_ref(), spot)?;
                 in_reach(world, body, middle, spot).then_some(spot)
             });
-        player.pose = Pose::new(spot.unwrap_or(middle), parked.state.heading);
+        player.pose = Pose::new(spot.unwrap_or(middle), parked.at.state.heading);
         player.up_since = tick;
     }
 
@@ -414,12 +428,15 @@ impl Rides {
                 let parked = &self.all[number];
                 parked.seat.is_none()
                     && tick.0 - parked.left.0 >= GOES_HOME_AFTER
-                    && parked.state != parked.home
+                    && parked.at.state != parked.home
             })
             .collect();
         loop {
             let free = |&number: &usize| {
-                let (home, length) = (self.all[number].home.position, self.all[number].ride.length);
+                let (home, length) = (
+                    self.all[number].home.position,
+                    self.all[number].at.ride.length,
+                );
                 (0..self.all.len())
                     .filter(|other| !going.contains(other))
                     .all(|other| !self.all[other].near(home, length))
@@ -431,7 +448,7 @@ impl Rides {
             going = still;
         }
         for number in going {
-            self.all[number].state = self.all[number].home;
+            self.all[number].at.state = self.all[number].home;
         }
     }
 }

@@ -7,6 +7,8 @@
 )]
 
 mod common;
+#[path = "driving/crashes.rs"]
+mod crashes;
 #[path = "common/grid.rs"]
 mod grid;
 

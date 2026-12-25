@@ -61,7 +61,8 @@ impl Junctions {
         let mut asking: Vec<usize> = (0..riders.len())
             .filter(|&number| {
                 let rider = &riders[number];
-                rider.clear < rider.route.len()
+                !rider.held
+                    && rider.clear < rider.route.len()
                     && rider.start_of(lanes, rider.clear) - rider.front <= driving::asks_from(rider)
             })
             .collect();

@@ -26,6 +26,8 @@ pub(super) struct Rider {
     pub(super) held_up: u32,
     /// The place in the route of the lane on which room is kept for it, until it gets there.
     pub(super) booked: Option<usize>,
+    /// It stays where it is, whatever happens.
+    pub(super) held: bool,
     random: Random,
 }
 
@@ -41,6 +43,7 @@ impl Rider {
             waited: 0,
             held_up: 0,
             booked: None,
+            held: false,
             random,
         }
     }

@@ -9,6 +9,8 @@ use super::rider::Rider;
 const CELL: f32 = 8.0;
 /// Free room on each side of a ride, in meters.
 const BESIDE: f32 = 0.5;
+/// What is this little past the front of a ride is still ahead of it, in meters: two that touch overlap a little.
+const PAST: f32 = 0.3;
 /// Someone this far above or below is on another level, in meters.
 const LEVEL: f32 = 2.0;
 
@@ -62,7 +64,7 @@ impl People {
                 let length = east.hypot(north);
                 let end = start + length;
                 // The part of this segment from the front to `far` past it.
-                let low = (rider.front - start).max(0.0);
+                let low = (rider.front - PAST - start).max(0.0);
                 let high = (rider.front + far - start).min(length);
                 if low < high {
                     let at = |share: f32| (from.x + east * share, from.y + north * share);

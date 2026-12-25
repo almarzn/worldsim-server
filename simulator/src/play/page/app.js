@@ -469,7 +469,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
   release();
   // Nothing steers it any more.
-  if (wheel) Object.assign(wheel, { speed: 0, stands: LETS_GO_MS + 1 });
+  if (wheel) Object.assign(wheel, { speed: 0, slide: { east: 0, north: 0 }, stands: LETS_GO_MS + 1 });
 });
 
 // ---- The wheel ----
@@ -493,12 +493,22 @@ const DRIVE_EVERY_MS = 50;
 // A page whose car has stood for this long says nothing of it any more, and shows it where the server has it: the same
 // player may drive on another page.
 const LETS_GO_MS = 700;
+// A crash is worked out as the zone server does. The boxes are those of the shortest car, so that the server sees every
+// crash that the page shows. Its answer comes within WAITS_MS, or there was none.
+const SHORT_M = 3.8;
+const BRUSH_M = 0.15;
+const BOUNCE = 0.2;
+const SLIDES = 6; // meters per second, per second
+const WAITS_MS = 400;
 const HOP_M = 5; // from the middle of a car
+const MOST_LEAD_MS = 200;
+const LEAD_CHANGES = 0.3;
 const HOP_AGAIN_MS = 1000;
 // Those that a player can take. The others belong to the traffic.
 const FIRST_PARKED = 2 ** 52 + 2 ** 51 + 2 ** 50;
 
-// The car that the player drives, as the page moved it. `stands` is for how long it has, in milliseconds. While `glides`,
+// The car that the player drives, as the page moved it. It slides east and north after a crash, on top of its speed.
+// `waits` is until when the page expects what the server makes of a crash. `stands` is for how long it has, in milliseconds. While `glides`,
 // the camera is still on its way to it.
 let wheel = null;
 let leaving = false;
@@ -560,6 +570,65 @@ function room(x, y, heading) {
   return least;
 }
 
+// The other cars near the wheel, where they are by now rather than where the last states had them.
+function carsAround(now) {
+  if (clock === null) return [];
+  const cars = [];
+  for (const [id, other] of others) {
+    if (names.kinds[other.kind] !== "car" || id === wheel.id) continue;
+    const car = place(other, now, now + clock + leads);
+    if (Math.hypot(car.x - wheel.x, car.y - wheel.y) < 40) cars.push(car);
+  }
+  return cars;
+}
+
+// The way from one car to another that it touches, and how deep. `null` if they are apart.
+function overlap(one, other) {
+  const [east, north] = [other.x - one.x, other.y - one.y];
+  if (Math.hypot(east, north) > SHORT_M + CAR_WIDE_M) return null;
+  const axes = ({ heading }) => {
+    const [cos, sin] = [Math.cos(heading), Math.sin(heading)];
+    return [[cos, sin], [-sin, cos]];
+  };
+  const [mine, theirs] = [axes(one), axes(other)];
+  const reach = ([long, wide], x, y) =>
+    (Math.abs(long[0] * x + long[1] * y) * SHORT_M + Math.abs(wide[0] * x + wide[1] * y) * CAR_WIDE_M) / 2;
+  let least = null;
+  for (const [x, y] of [...mine, ...theirs]) {
+    const apart = east * x + north * y;
+    const depth = reach(mine, x, y) + reach(theirs, x, y) - Math.abs(apart);
+    if (depth <= 0) return null;
+    const side = apart < 0 ? -1 : 1;
+    if (!least || depth < least.depth) least = { x: x * side, y: y * side, depth };
+  }
+  return least;
+}
+
+function goesTo() {
+  const { heading, speed: goes, slide } = wheel;
+  return { east: Math.cos(heading) * goes + slide.east, north: Math.sin(heading) * goes + slide.north };
+}
+
+// The player sees the crash at once. The server gets the motion that led to it, and nothing after it before it answers:
+// it would else see a car that turned back just before the other one.
+function bump(now) {
+  if (now < wheel.waits) return;
+  for (const car of wheel.cars) {
+    const touch = overlap(wheel, car);
+    if (!touch || touch.depth <= BRUSH_M) continue;
+    const { east, north } = goesTo();
+    const closing = (east - car.east) * touch.x + (north - car.north) * touch.y;
+    if (closing <= 0) continue;
+    tellMotion();
+    // Both weigh the same here.
+    const push = ((1 + BOUNCE) * closing) / 2;
+    wheel.slide = { east: east - touch.x * push, north: north - touch.y * push };
+    wheel.speed = 0;
+    wheel.waits = now + WAITS_MS;
+    return;
+  }
+}
+
 function turnWheel(seconds) {
   const { east: side, north: push } = leaving ? { east: 0, north: 0 } : wish();
   const { speed: was } = wheel;
@@ -573,12 +642,15 @@ function turnWheel(seconds) {
   const most = GRIP / Math.max(1, Math.abs(goes));
   const turns = Math.max(-most, Math.min(most, (goes * Math.tan(wheel.steer)) / AXLES_M));
   const heading = wheel.heading + turns * seconds;
-  const x = wheel.x + Math.cos(heading) * goes * seconds;
-  const y = wheel.y + Math.sin(heading) * goes * seconds;
+  const slides = Math.hypot(wheel.slide.east, wheel.slide.north);
+  const keeps = slides > 0 ? Math.max(0, 1 - (SLIDES * seconds) / slides) : 0;
+  wheel.slide = { east: wheel.slide.east * keeps, north: wheel.slide.north * keeps };
+  const x = wheel.x + (Math.cos(heading) * goes + wheel.slide.east) * seconds;
+  const y = wheel.y + (Math.sin(heading) * goes + wheel.slide.north) * seconds;
   const left = room(x, y, heading);
   // A car that already touches can still move away.
   if (left > 0.02 || left > room(wheel.x, wheel.y, wheel.heading)) Object.assign(wheel, { x, y, heading });
-  else wheel.speed = 0;
+  else Object.assign(wheel, { speed: 0, slide: { east: 0, north: 0 } });
 }
 
 // Whether what the page does now still counts. The server stops a car that it hears nothing of.
@@ -589,15 +661,24 @@ function heard(now) {
 function driveOn(now, elapsed) {
   if (!wheel || !heard(now)) return;
   const { east, north } = wish();
-  wheel.stands = wheel.speed === 0 && east === 0 && north === 0 ? wheel.stands + elapsed : 0;
+  const still = wheel.speed === 0 && wheel.slide.east === 0 && wheel.slide.north === 0;
+  wheel.stands = still && east === 0 && north === 0 ? wheel.stands + elapsed : 0;
   wheel.owed += elapsed;
-  for (; wheel.owed >= WHEEL_STEP_MS; wheel.owed -= WHEEL_STEP_MS) turnWheel(WHEEL_STEP_MS / 1000);
+  wheel.cars = carsAround(now);
+  for (; wheel.owed >= WHEEL_STEP_MS; wheel.owed -= WHEEL_STEP_MS) {
+    turnWheel(WHEEL_STEP_MS / 1000);
+    bump(now);
+  }
+}
+
+function tellMotion() {
+  if (state.placed !== wheel.placed) return;
+  const { placed, x, y, heading } = wheel;
+  send({ drive: { placed, x, y, ...goesTo(), heading } });
 }
 
 setInterval(() => {
-  if (!wheel || !state || state.placed !== wheel.placed || wheel.stands > LETS_GO_MS) return;
-  const { placed, x, y, heading, speed: goes } = wheel;
-  send({ drive: { placed, x, y, east: Math.cos(heading) * goes, north: Math.sin(heading) * goes, heading } });
+  if (wheel && state && wheel.stands <= LETS_GO_MS && performance.now() >= wheel.waits) tellMotion();
 }, DRIVE_EVERY_MS);
 
 // Takes what the server says of the car: a new decision, or that the player is out of it.
@@ -611,7 +692,11 @@ function obey(next) {
     const follows = wheel !== null && wheel.placed === next.placed;
     wheel = {
       id, placed: next.placed, x, y, heading, steer: 0, owed: 0,
-      speed: follows ? 0 : goes,
+      // What is left of a crash is a slide. A page that takes over a moving car goes on.
+      speed: follows || wheel ? 0 : goes,
+      slide: wheel && !follows ? { east, north } : { east: 0, north: 0 },
+      waits: 0,
+      cars: [],
       stands: wheel ? wheel.stands : LETS_GO_MS + 1,
       glides: wheel ? wheel.glides : true,
     };
@@ -763,7 +848,7 @@ function hear(next) {
   const now = performance.now();
   next.came = now;
   if (next.link === "connected") everConnected = true;
-  const shown = clock === null ? null : now + clock - BEHIND_MS;
+  const clockBefore = clock;
   const newer = !state || next.tick > state.tick;
   if (newer && next.link === "connected") newStates.push(now);
   if (newer) {
@@ -801,6 +886,7 @@ function hear(next) {
     other.inside = inside;
     const { samples } = other;
     const at = tick * TICK_MS;
+    const shown = clockBefore === null ? null : now + clockBefore + drawnAt(other);
     const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
     const fresh = samples.length === 0 || samples[samples.length - 1].at < at;
     if (fresh) {
@@ -808,10 +894,25 @@ function hear(next) {
       if (samples.length > 8) samples.shift();
     }
     // A change of the clock moves those without a new state too.
-    const shows = clock === null ? null : now + clock - BEHIND_MS;
+    const shows = clock === null ? null : now + clock + drawnAt(other);
     if (drawn && shows !== null && (fresh || shows !== shown)) keep(other, now, shows, drawn);
   }
   for (const id of others.keys()) if (!present.has(id)) others.delete(id);
+}
+
+// How far the cars are drawn from the newest state, in milliseconds. A driver has to see them where they are by the time
+// that the server hears of its own car, or it would run into what it does not see.
+let leads = -BEHIND_MS;
+
+function lead(elapsed) {
+  const goal = wheel ? Math.min(MOST_LEAD_MS, state?.age ?? 0) : -BEHIND_MS;
+  // Slowly, so that the cars do not jump.
+  const most = elapsed * LEAD_CHANGES;
+  leads += Math.max(-most, Math.min(most, goal - leads));
+}
+
+function drawnAt(other) {
+  return names.kinds[other.kind] === "car" ? leads : -BEHIND_MS;
 }
 
 // Where another player is in a picture drawn at `now`, that shows the time `at` of the world.
@@ -1038,6 +1139,7 @@ function frame(now) {
   frames += 1;
   const time = performance.now();
 
+  lead(elapsed);
   driveOn(time, elapsed);
   const target = guess(time);
   const fade = Math.exp(-elapsed / FADE_MS);
@@ -1057,14 +1159,13 @@ function frame(now) {
   drawLayer(time);
   const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
   if (clock !== null) {
-    const at = time + clock - BEHIND_MS;
     // Players over passers-by, and both over cars: neither must hide them. Who is out lies under both.
     const layers = [[], [], [], []];
     // Who is in a car shows by the color of the car.
     const taken = new Set([...others.values()].map(({ inside }) => inside));
     for (const [id, other] of others) {
       if (other.inside || (wheel && wheel.id === id)) continue;
-      const picture = place(other, time, at);
+      const picture = place(other, time, time + clock + drawnAt(other));
       const who = names.kinds[other.kind];
       const above = who === "player" ? 3 : who === "car" ? 1 : 2;
       layers[picture.health === 0 ? 0 : above].push({ id, kind: other.kind, ...picture });

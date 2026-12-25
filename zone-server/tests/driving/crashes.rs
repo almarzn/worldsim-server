@@ -1,0 +1,190 @@
+//! Rides that run into each other and into people.
+
+use worldsim_core::Health;
+
+use super::*;
+
+const SECOND_RIDE: EntityId = EntityId(FIRST_PARKED + 1);
+const NPC: EntityId = EntityId(FIRST_RIDE);
+
+/// The driver stands on the road west of `target`, `away` meters from it, and has reached `speed` just before it.
+fn run_up(game: &mut Game, target: Vec3, speed: f32) {
+    let gains = 6.0;
+    let far = speed * speed / (2.0 * gains) + 8.0;
+    game.take_to(RIDE, Vec3::new(target.x - far, target.y, 0.0), 0.0);
+    game.wait(Some(RIDE), 10);
+    game.speed_up(RIDE, speed, gains);
+}
+
+/// Goes on due east at the speed it has, until the zone decides something. `false` if it does not in 2 s.
+fn drive_into(game: &mut Game) -> bool {
+    let placed = game.placed(DRIVER);
+    for _ in 0..2 * SECOND {
+        let state = game.state(RIDE);
+        let to = ahead(&state, state.velocity.x * TICK);
+        game.say(RIDE, to, state.velocity, 0.0);
+        if game.placed(DRIVER) != placed {
+            return true;
+        }
+    }
+    false
+}
+
+/// The two boxes, both along the road, are apart or barely touch.
+fn clear_of(a: &EntityState, b: &EntityState) -> bool {
+    let long = f32::midpoint(length_of(a.kind), length_of(b.kind));
+    (a.position.x - b.position.x).abs() > long - 0.15
+        || (a.position.y - b.position.y).abs() > WIDTH - 0.15
+}
+
+#[test]
+fn a_ride_run_into_slides_away_and_the_driver_starts_again_from_the_crash() {
+    let mut game = Game::new(2);
+    let target = game.state(SECOND_RIDE);
+    game.board(DRIVER, RIDE);
+    run_up(&mut game, target.position, 10.0);
+    let before = game.placed(DRIVER).expect("at the wheel");
+    assert!(drive_into(&mut game));
+
+    let (own, hit) = (game.state(RIDE), game.state(SECOND_RIDE));
+    assert_eq!(game.placed(DRIVER), Some(game.simulation.tick()));
+    assert!((2.0..6.0).contains(&own.velocity.x), "{own:?}");
+    assert!((4.0..8.0).contains(&hit.velocity.x), "{hit:?}");
+    assert!(clear_of(&own, &hit), "{own:?} {hit:?}");
+    assert_eq!(game.player(DRIVER).position, own.position);
+
+    // What the driver sent before it knew does not undo the crash.
+    let late = Motion::new(before, ahead(&own, 0.5), Vec3::default(), 0.0).expect("finite");
+    let input = game.input(DRIVER, Some(RIDE), Some(late));
+    game.step(&[input]);
+    assert!(game.state(RIDE).velocity.x > 2.0);
+    game.wait(Some(RIDE), 3 * SECOND);
+    let (own, end) = (game.state(RIDE), game.state(SECOND_RIDE));
+    assert_eq!((speed(&own), speed(&end)), (0.0, 0.0));
+    assert!((1.0..7.0).contains(&(end.position.x - hit.position.x)));
+    assert!(clear_of(&own, &end));
+    // And it drives on.
+    let placed = game.placed(DRIVER);
+    game.say(RIDE, ahead(&own, -0.2), Vec3::default(), 0.0);
+    assert_eq!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn two_drivers_head_on_are_both_thrown_back_in_the_same_tick() {
+    let mut game = Game::new(2);
+    let target = game.state(SECOND_RIDE);
+    game.board(DRIVER, RIDE);
+    game.board(OTHER, SECOND_RIDE);
+    run_up(&mut game, target.position, 12.0);
+    assert!(drive_into(&mut game));
+    assert_eq!(game.placed(DRIVER), Some(game.simulation.tick()));
+    assert_eq!(game.placed(OTHER), Some(game.simulation.tick()));
+    assert!(speed(&game.player(OTHER)) > 4.0);
+}
+
+#[test]
+fn a_ride_of_the_traffic_is_pushed_off_its_lane_then_goes_back_and_drives_on() {
+    let versions: [Build; 2] = [
+        |universe, lanes, rides, start| Box::new(Following::new(universe, lanes, rides, start)),
+        |universe, lanes, rides, start| Box::new(Blocks::new(universe, lanes, rides, start)),
+    ];
+    for traffic in versions {
+        let mut game = Game::new(1);
+        let traffic = traffic(&Roads, road(), 1, flat_world().start);
+        game.simulation = game.simulation.driven_by(traffic);
+        game.board(DRIVER, RIDE);
+        // Stands on its lane until it waits there, then runs into its front.
+        let lane = game.state(NPC).position.y;
+        let from = if game.state(NPC).heading.abs() < 1.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let goal = Vec3::new(0.0, lane, 0.0);
+        game.take_to(RIDE, goal, 0.0);
+        // It may have to come round by the other lane first.
+        game.wait(Some(RIDE), 160 * SECOND);
+        let waits = game.state(NPC);
+        assert_eq!(speed(&waits), 0.0);
+        let gap = (waits.position.x - goal.x).abs();
+        assert!((4.0..8.0).contains(&gap), "{waits:?}");
+
+        let placed = game.placed(DRIVER);
+        let mut push: f32 = 0.0;
+        while game.placed(DRIVER) == placed {
+            push = (push + 6.0 * TICK).min(8.0);
+            let own = game.state(RIDE);
+            assert!((own.position.x - goal.x).abs() < 8.0, "it went through");
+            let velocity = Vec3::new(-from * push, 0.0, 0.0);
+            game.say(RIDE, ahead(&own, velocity.x * TICK), velocity, 0.0);
+        }
+        game.wait(Some(RIDE), 2 * SECOND);
+        let off = game.state(NPC);
+        assert!(
+            (waits.position.x - off.position.x) * from > 0.4,
+            "{waits:?} {off:?}"
+        );
+        assert_eq!(speed(&off), 0.0);
+        // The driver leaves the way free.
+        let own = game.state(RIDE);
+        game.take_to(RIDE, Vec3::new(own.position.x, -12.0, 0.0), 0.0);
+        game.wait(Some(RIDE), 15 * SECOND);
+        let on = game.state(NPC);
+        assert_eq!(on.position.y, lane);
+        assert!((on.position.x - waits.position.x) * from > 10.0, "{on:?}");
+    }
+}
+
+#[test]
+fn a_driver_harms_whoever_it_runs_into_once_and_not_at_a_walk() {
+    for (goes, least, most) in [(9.0, 40, 60), (20.0, 0, 0), (2.0, 100, 100)] {
+        let mut game = Game::new(1);
+        game.board(DRIVER, RIDE);
+        let spot = Vec3::new(0.0, -8.0, 0.0);
+        run_up(&mut game, spot, goes);
+        let input = game.input(OTHER, None, None);
+        game.simulation.enter(&input, spot);
+        let mut harms = 0;
+        let mut least_health = Health::FULL;
+        for _ in 0..8 * SECOND {
+            let state = game.state(RIDE);
+            if state.position.x > 12.0 {
+                break;
+            }
+            game.say(RIDE, ahead(&state, goes * TICK), state.velocity, 0.0);
+            harms += game.simulation.harms().len();
+            least_health = least_health.min(game.player(OTHER).health);
+        }
+        assert!(game.state(RIDE).position.x > 5.0);
+        assert!(
+            (least..=most).contains(&least_health.percent()),
+            "{goes}: {least_health:?}"
+        );
+        assert_eq!(harms, usize::from(goes > 3.0), "{goes}");
+        assert!(
+            game.simulation
+                .harms()
+                .iter()
+                .all(|harm| harm.by == EntityId(DRIVER))
+        );
+    }
+}
+
+#[test]
+fn a_ride_pushed_against_a_wall_stops_there() {
+    let mut game = Game::new(2);
+    // Takes the second one close to the wall across the road, and leaves it there.
+    game.board(DRIVER, SECOND_RIDE);
+    let near = Vec3::new(WALL_X - 6.0, -8.0, 0.0);
+    game.take_to(SECOND_RIDE, near, 0.0);
+    game.idle(None);
+    assert_eq!(game.player(DRIVER).aboard, None);
+    game.board(DRIVER, RIDE);
+    run_up(&mut game, near, 25.0);
+    assert!(drive_into(&mut game));
+    game.wait(Some(RIDE), 5 * SECOND);
+    let pushed = game.state(SECOND_RIDE);
+    let front = pushed.position.x + length_of(pushed.kind) / 2.0;
+    assert_eq!(speed(&pushed), 0.0);
+    assert!((WALL_X - 3.0..WALL_X - 0.9).contains(&front), "{pushed:?}");
+}

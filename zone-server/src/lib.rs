@@ -2,6 +2,7 @@
 //! sockets. The same inputs in the same order give the same states, on any number of threads.
 //! [`Server`] puts the messages of the gateways around [`Simulation`].
 
+mod crash;
 mod crew;
 mod figures;
 mod harm;
@@ -16,6 +17,7 @@ mod rides;
 mod server;
 mod shots;
 mod simulation;
+mod slides;
 mod steer;
 mod traffic;
 mod walk;

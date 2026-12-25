@@ -5,7 +5,7 @@
 //! Waiting can therefore only go in a circle when a whole ring of lanes is full, and one that has found no room for
 //! 10 s picks another way, which takes most rings apart.
 
-use worldsim_core::{Obstacle, RideState, Traffic, Universe, Vec3};
+use worldsim_core::{Obstacle, Ride, RideState, Traffic, Universe, Vec3};
 use worldsim_navigation::Lanes;
 
 use super::{
@@ -77,5 +77,13 @@ impl Traffic for Following {
             rider.drive(&self.lanes, &mut self.junctions, &decision);
             rider.follow(&self.lanes, state);
         }
+    }
+
+    fn ride(&self, number: usize) -> &Ride {
+        &self.riders[number].ride
+    }
+
+    fn hold(&mut self, number: usize, held: bool) {
+        self.riders[number].held = held;
     }
 }
