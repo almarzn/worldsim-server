@@ -1,6 +1,6 @@
 //! The real clock, for the programs that run on a real network.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, SystemTimeError, UNIX_EPOCH};
 
 /// Time since it was started, as the state machines of `network` take it.
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +13,15 @@ impl Wall {
     )]
     pub fn start() -> Self {
         Self(Instant::now())
+    }
+
+    /// The time of the system. Only to know which tick it is: it can go back.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the zone server numbers its ticks from the same clock"
+    )]
+    pub fn since_unix_epoch() -> Result<Duration, SystemTimeError> {
+        SystemTime::now().duration_since(UNIX_EPOCH)
     }
 
     pub fn now(self) -> Duration {
