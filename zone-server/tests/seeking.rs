@@ -9,7 +9,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::{Block, geometry, walker, world};
+use common::{Block, still_world, walker};
 use worldsim_core::{
     Character, EntityId, EntityState, Go, KindId, LookId, Order, Sense, Signs, StanceId, Tick,
     Universe, Vec3, Wish,
@@ -114,8 +114,7 @@ fn ahead(ahead: f32, stance: u16) -> Placed {
 }
 
 fn open(crowd: &Crowd, blocks: &[Block], characters: usize) -> Simulation {
-    let ground = geometry(&[[-80.0, -80.0, 80.0, 80.0]], blocks);
-    Simulation::new(world(&ground, walker()), walker(), Tick(0))
+    Simulation::new(still_world(blocks), walker(), Tick(0))
         .inhabited(Box::new(crowd.clone()), characters)
 }
 
