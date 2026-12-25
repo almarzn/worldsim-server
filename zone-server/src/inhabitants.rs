@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Errand, Go, Health, Order, StanceId, Tick, Universe, Vec3,
-    Word,
+    Character, EntityId, EntityState, Errand, Go, Health, LookId, Order, StanceId, Tick, Universe,
+    Vec3, Word,
 };
 
 use crate::{
@@ -61,6 +61,11 @@ pub(crate) struct Inhabitants {
 
 fn id(number: usize) -> EntityId {
     EntityId(FIRST_CHARACTER + number as u64)
+}
+
+/// Whether a character looks around in this tick. By their IDs, so that as many look at each one.
+fn looks(lived: u64, character: EntityId) -> bool {
+    (lived + character.0).is_multiple_of(LOOK_EVERY)
 }
 
 fn state(number: usize, resident: &Resident) -> EntityState {
@@ -172,20 +177,20 @@ impl Inhabitants {
         now: Tick,
         seen: &[EntityState],
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
-        let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
         self.lived += 1;
+        let noteworthy = Noteworthy::new(self.universe.as_ref(), seen, &self.sought());
         // What nobody took does not pile up.
         self.said.clear();
         for (number, resident) in self.residents.iter_mut().enumerate() {
             let own = state(number, resident);
-            // By their IDs, so that as many look at each tick.
-            if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
+            if looks(self.lived, own.id) {
                 let wary = resident.order.wary;
                 noteworthy.look(
                     world.collisions.as_ref(),
                     body,
                     &own,
                     wary,
+                    resident.mind.seeks(),
                     |other, sense| {
                         resident.mind.notice(now, &own, other, sense);
                     },
@@ -213,6 +218,20 @@ impl Inhabitants {
                 .stride(&mut resident.pose, &resident.order, body);
             (&mut resident.pose, stride)
         })
+    }
+
+    /// The looks that those who look around in this tick seek, in order.
+    fn sought(&self) -> Vec<LookId> {
+        let mut sought: Vec<LookId> = self
+            .residents
+            .iter()
+            .enumerate()
+            .filter(|(number, _)| looks(self.lived, id(*number)))
+            .filter_map(|(_, resident)| resident.mind.seeks())
+            .collect();
+        sought.sort_unstable();
+        sought.dedup();
+        sought
     }
 
     fn search(&mut self, world: &World) {
