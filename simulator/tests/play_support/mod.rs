@@ -1,0 +1,173 @@
+//! A stand-in for the gateway and the zone server: it moves players on open ground, with nothing in the way.
+
+#![allow(
+    dead_code,
+    reason = "each test binary uses its own part of this module"
+)]
+
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+
+use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
+
+pub const TOP_SPEED: f32 = 5.0;
+const TICK: Duration = Duration::from_millis(50);
+
+struct Player {
+    address: SocketAddr,
+    entity: EntityId,
+    position: Vec3,
+    wish: Wish,
+    applied: Option<Sequence>,
+    replaced: bool,
+}
+
+pub struct Server<D> {
+    net: D,
+    players: BTreeMap<u64, Player>,
+    tick: Tick,
+    next_tick: Duration,
+}
+
+impl<D: Datagrams> Server<D> {
+    pub fn new(net: D) -> Self {
+        Self {
+            net,
+            players: BTreeMap::new(),
+            tick: Tick(1),
+            next_tick: Duration::ZERO,
+        }
+    }
+
+    pub fn position(&self, entity: EntityId) -> Option<Vec3> {
+        self.players
+            .values()
+            .find(|player| player.entity == entity && !player.replaced)
+            .map(|player| player.position)
+    }
+
+    pub fn wish_of(&self, entity: EntityId) -> Option<Wish> {
+        self.players
+            .values()
+            .find(|player| player.entity == entity && !player.replaced)
+            .map(|player| player.wish)
+    }
+
+    pub fn update(&mut self, now: Duration) {
+        while let Some((from, bytes)) = self.net.receive() {
+            let Ok(message) = FromClient::decode(&bytes) else {
+                continue;
+            };
+            self.hear(from, message);
+        }
+        if now >= self.next_tick {
+            self.next_tick = now + TICK;
+            self.step();
+        }
+    }
+
+    fn send(&mut self, to: SocketAddr, message: &ToClient) {
+        for datagram in message.encode() {
+            self.net.send(to, &datagram);
+        }
+    }
+
+    fn hear(&mut self, from: SocketAddr, message: FromClient) {
+        match message {
+            FromClient::Hello {
+                nonce,
+                entity,
+                cookie,
+                ..
+            } => {
+                if cookie != Some(nonce) {
+                    self.send(
+                        from,
+                        &ToClient::Challenge {
+                            nonce,
+                            cookie: nonce,
+                        },
+                    );
+                    return;
+                }
+                if !self.players.contains_key(&nonce) {
+                    let position = self.position(entity).unwrap_or_default();
+                    for player in self.players.values_mut() {
+                        player.replaced |= player.entity == entity;
+                    }
+                    let player = Player {
+                        address: from,
+                        entity,
+                        position,
+                        wish: Wish::STAY,
+                        applied: None,
+                        replaced: false,
+                    };
+                    self.players.insert(nonce, player);
+                }
+                let session = Session(nonce);
+                self.send(from, &ToClient::Welcome { nonce, session });
+            }
+            FromClient::Input {
+                session,
+                sequence,
+                wish,
+                ..
+            } => match self.players.get_mut(&session.0) {
+                Some(player) if player.replaced => {
+                    self.send(from, &ToClient::Replaced { session });
+                }
+                Some(player) => {
+                    if Some(sequence) > player.applied {
+                        player.wish = wish;
+                        player.applied = Some(sequence);
+                    }
+                }
+                None => self.send(from, &ToClient::Gone { session }),
+            },
+            FromClient::Bye { session } => {
+                self.players.remove(&session.0);
+            }
+        }
+    }
+
+    fn step(&mut self) {
+        self.tick.0 += 1;
+        let seconds = TICK.as_secs_f32();
+        for player in self.players.values_mut().filter(|player| !player.replaced) {
+            player.position.x += player.wish.east() * TOP_SPEED * seconds;
+            player.position.y += player.wish.north() * TOP_SPEED * seconds;
+        }
+        let states: Vec<EntityState> = self
+            .players
+            .values()
+            .filter(|player| !player.replaced)
+            .map(|player| EntityState {
+                id: player.entity,
+                position: player.position,
+                velocity: Vec3::new(
+                    player.wish.east() * TOP_SPEED,
+                    player.wish.north() * TOP_SPEED,
+                    0.0,
+                ),
+                heading: player.wish.north().atan2(player.wish.east()),
+            })
+            .collect();
+        let messages: Vec<(SocketAddr, ToClient)> = self
+            .players
+            .values()
+            .filter(|player| !player.replaced)
+            .map(|player| {
+                let state = ToClient::State {
+                    tick: self.tick,
+                    applied: player.applied,
+                    entities: states.clone(),
+                };
+                (player.address, state)
+            })
+            .collect();
+        for (to, message) in messages {
+            self.send(to, &message);
+        }
+    }
+}

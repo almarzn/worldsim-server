@@ -82,8 +82,8 @@ fn test_world(body: Body) -> Result<World, LoadError> {
     })
 }
 
-/// A flat square of 200 m, with a block every 30 m, clear around the start.
-fn test_geometry() -> Result<Geometry, String> {
+/// The geometry of the made-up world: a flat square of 200 m, with a block every 30 m, clear around the start.
+pub fn test_geometry() -> Result<Geometry, String> {
     const HALF: f32 = 100.0;
     let corners = [(-HALF, -HALF), (HALF, -HALF), (HALF, HALF), (-HALF, HALF)];
     let ground = Mesh::new(

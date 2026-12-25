@@ -15,4 +15,4 @@ pub use pace::Pace;
 pub use server::Server;
 pub use simulation::{Input, Simulation, Walker};
 pub use walk::{Body, walk};
-pub use world::{LoadError, World, load_world};
+pub use world::{LoadError, World, load_world, test_geometry};

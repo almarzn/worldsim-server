@@ -409,7 +409,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - A gateway holds no game state. If one dies, its players reconnect to another, and their state is still in the zones.
 - Near a border, it listens to both zones, so the player sees both sides.
 - It sends each player only what that player can see.
-- Zones talk to gateways directly. Positions for players never go through the bus.
+- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later.
 
 **To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
 
@@ -418,6 +418,14 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 **Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
+
+Until the store exists, the number is the time on the clock of the gateway, in milliseconds.
+
+**One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
+
+**An address has to prove itself.** A new client must send back a number that the gateway sent to its address. A packet from a new address moves nothing: the client connects again from there. So a copied packet cannot turn the states of a player against someone else.
+
+**A client needs a tick before its input counts.** So a zone sends its tick even when it holds nobody, and a gateway passes it on to every player that it has no entity for. Otherwise nobody could ever enter an empty zone, or come back to one that has restarted.
 
 | Precaution | Without it |
 | --- | --- |
@@ -596,6 +604,7 @@ They live in [rules.md](rules.md).
 ## To decide
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
+- [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.

@@ -7,8 +7,15 @@ publish.workspace = true
 [dependencies]
 geo = { version = "0.34.0", default-features = false, features = ["earcut"] }
 osmpbf = "0.3.8"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tungstenite = { version = "0.30.0", default-features = false, features = [
+  "handshake",
+] }
 worldsim-core = { version = "0.1.0", path = "../core" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
+worldsim-network = { version = "0.1.0", path = "../network" }
+worldsim-zone-server = { version = "0.1.0", path = "../zone-server" }
 
 [lints]
 workspace = true

@@ -46,6 +46,18 @@ To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
 
 `CLAUDE.md`, the rules and `zone-protocols` come with the clone. Java is already installed there. mise is not: the agent runs steps 1 and 2 of the set-up above before its first check.
 
+## Play
+
+```bash
+mise run play
+```
+
+It starts a zone server, a gateway, 40 bots and a web page on <http://127.0.0.1:8080>. Walk with the arrow keys or WASD. Ctrl-C stops everything.
+
+- `mise run play montpellier.world` plays on the real city. The next section says how to prepare it.
+- `--bots 200` changes the number of bots.
+- `--listen 0.0.0.0:8080` lets a phone on the same network open the page. Anyone else on that network can too.
+
 ## The real map
 
 Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes that `navigation` reads:
