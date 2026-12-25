@@ -9,9 +9,10 @@ use worldsim_core::{
     StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
+use crate::officer::Officer;
 use crate::{
-    ARMED, CALLING, CONFRONTING, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER, Person, Someone,
-    TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
+    ARMED, CALLING, CONFRONTING, ERRANDS, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER, Person,
+    Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
 };
 
 /// Meters.
@@ -45,6 +46,7 @@ const WORDS: usize = 8;
 // Each draw that came after the first characters has dice of its own, so that the older draws give what they gave.
 const OUTFIT_DICE: u64 = 0x6f75_7466_6974_0001;
 const CALLER_DICE: u64 = 0x6361_6c6c_6572_0002;
+const OFFICER_DICE: u64 = 0x6f66_6669_6365_0001;
 
 impl Universe for Urban {
     fn player(&self) -> KindId {
@@ -56,6 +58,9 @@ impl Universe for Urban {
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {
+        if Dice(seed ^ OFFICER_DICE).next() % 100 < u16::from(self.officers) {
+            return Box::new(Officer::new(Arc::clone(&self.force), seed));
+        }
         let mut dice = Dice(seed);
         // Few are brave: about one in six is above what it takes to stand up to a weapon.
         let courage = dice.roll().powi(4);
@@ -93,6 +98,10 @@ impl Universe for Urban {
         &TOPICS
     }
 
+    fn errands(&self) -> &[&'static str] {
+        &ERRANDS
+    }
+
     fn signs(&self, state: &EntityState) -> Signs {
         let mut signs = Signs::default();
         if state.stance == ARMED {
@@ -105,7 +114,7 @@ impl Universe for Urban {
 }
 
 /// The outfit of a player or a pedestrian, the same for ever. Nothing else has a look.
-fn look_of(state: &EntityState) -> LookId {
+pub(crate) fn look_of(state: &EntityState) -> LookId {
     if state.kind != PLAYER && state.kind != PEDESTRIAN {
         return LookId::default();
     }
@@ -116,7 +125,7 @@ fn look_of(state: &EntityState) -> LookId {
 }
 
 /// How `other` is at this tick, without saying who it is.
-fn sight_of(other: &EntityState, now: Tick) -> Sight {
+pub(crate) fn sight_of(other: &EntityState, now: Tick) -> Sight {
     Sight {
         kind: other.kind,
         stance: other.stance,
@@ -129,26 +138,26 @@ fn sight_of(other: &EntityState, now: Tick) -> Sight {
 
 /// What a character has to say, in order.
 #[derive(Default)]
-struct Words(VecDeque<Word>);
+pub(crate) struct Words(VecDeque<Word>);
 
 impl Words {
-    fn say(&mut self, word: Word) {
+    pub(crate) fn say(&mut self, word: Word) {
         if self.0.len() == WORDS {
             self.0.pop_front();
         }
         self.0.push_back(word);
     }
 
-    fn next(&mut self) -> Option<Word> {
+    pub(crate) fn next(&mut self) -> Option<Word> {
         self.0.pop_front()
     }
 }
 
 /// `SplitMix64`: the same seed rolls the same character on every machine.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn next(&mut self) -> u16 {
+    pub(crate) fn next(&mut self) -> u16 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -158,7 +167,7 @@ impl Dice {
     }
 
     /// From 0 to 1.
-    fn roll(&mut self) -> f32 {
+    pub(crate) fn roll(&mut self) -> f32 {
         f32::from(self.next()) / f32::from(u16::MAX)
     }
 }
@@ -298,7 +307,7 @@ impl Character for Townsperson {
     }
 }
 
-const STAY: Order = Order {
+pub(crate) const STAY: Order = Order {
     go: Go::Stay,
     speed: 0.0,
     stance: USUAL,

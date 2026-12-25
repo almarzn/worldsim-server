@@ -210,7 +210,7 @@ fn an_outfit_stays_and_only_people_wear_one() {
         let look = world.look(&player);
         assert_eq!(look, Urban::new().unwrap().look(&armed(id, 9.0)));
         assert_eq!(look, world.look(&body(id, "pedestrian", "fleeing", 3.0)));
-        assert_eq!(world.look(&body(id, "unknown", "usual", 0.0)), LookId(0));
+        assert_eq!(world.look(&body(id, "officer", "usual", 0.0)), LookId(0));
         worn[usize::from(look.0)] += 1;
     }
     assert_eq!(worn[0], 0);

@@ -1,6 +1,7 @@
 //! A tiny urban universe: its facts, its tasks, one small tree and the townspeople who live by it. No final behavior.
 
 mod mind;
+mod officer;
 
 use std::cmp::Ordering;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -10,22 +11,26 @@ use worldsim_core::ai::{
     Condition, Consideration, Curve, FactId, Facts, Memory, Pick, Retention, Score, StateDef,
     TaskId, Tree, TreeBuilder, TreeError, Utility, Vocabulary,
 };
-use worldsim_core::{EntityId, KindId, StanceId, TICKS_PER_SECOND, Tick, TopicId, Vec3};
+use worldsim_core::{
+    EntityId, ErrandKind, KindId, StanceId, TICKS_PER_SECOND, Tick, TopicId, Vec3,
+};
 
 /// The name of each [`KindId`](worldsim_core::KindId), in order.
-pub const KINDS: [&str; 3] = ["unknown", "player", "pedestrian"];
+pub const KINDS: [&str; 4] = ["unknown", "player", "pedestrian", "officer"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
 /// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound. `calling` tells
-/// of a weapon.
-pub const STANCES: [&str; 6] = [
+/// of a weapon. `searching` and `pursuing` are an officer after someone.
+pub const STANCES: [&str; 8] = [
     "usual",
     "armed",
     "fleeing",
     "hurrying",
     "confronting",
     "calling",
+    "searching",
+    "pursuing",
 ];
 
 /// The name of each [`LookId`](worldsim_core::LookId), in order: what a player or a pedestrian wears.
@@ -46,7 +51,10 @@ pub const OUTFITS: [&str; 13] = [
 ];
 
 /// The name of each [`TopicId`](worldsim_core::TopicId), in order.
-pub const TOPICS: [&str; 1] = ["weapon_reported"];
+pub const TOPICS: [&str; 3] = ["on_patrol", "weapon_reported", "suspect_seen"];
+
+/// The name of each [`ErrandKind`](worldsim_core::ErrandKind), in order.
+pub const ERRANDS: [&str; 1] = ["search"];
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const PEDESTRIAN: KindId = KindId(number(&KINDS, "pedestrian"));
@@ -57,8 +65,14 @@ const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
 const HURRYING: StanceId = StanceId(number(&STANCES, "hurrying"));
 const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
 const CALLING: StanceId = StanceId(number(&STANCES, "calling"));
+const SEARCHING: StanceId = StanceId(number(&STANCES, "searching"));
+const PURSUING: StanceId = StanceId(number(&STANCES, "pursuing"));
+const OFFICER: KindId = KindId(number(&KINDS, "officer"));
 
+const ON_PATROL: TopicId = TopicId(number(&TOPICS, "on_patrol"));
 const WEAPON_REPORTED: TopicId = TopicId(number(&TOPICS, "weapon_reported"));
+const SUSPECT_SEEN: TopicId = TopicId(number(&TOPICS, "suspect_seen"));
+const SEARCH: ErrandKind = ErrandKind(number(&ERRANDS, "search"));
 
 /// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
 const fn number(names: &[&str], wanted: &str) -> u16 {
@@ -179,6 +193,9 @@ struct Tasked {
 
 pub struct Urban {
     world: Arc<World>,
+    force: Arc<officer::Force>,
+    /// About how many of a hundred characters are officers.
+    officers: u8,
 }
 
 /// What the universe shares with each of its characters.
@@ -275,7 +292,16 @@ impl Urban {
                 tree,
                 memories,
             }),
+            force: Arc::new(officer::Force::new()?),
+            officers: 0,
         })
+    }
+
+    /// Makes about `percent` of the characters officers. The others are those that the same seeds gave before.
+    #[must_use]
+    pub fn patrolled(mut self, percent: u8) -> Self {
+        self.officers = percent;
+        self
     }
 
     pub fn names(&self) -> &Vocabulary {
