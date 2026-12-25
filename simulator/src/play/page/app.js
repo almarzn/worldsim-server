@@ -13,7 +13,8 @@ const MOST_AHEAD_MS = 600;
 // A correction fades with this time constant. A larger one than SNAP_M is shown at once.
 const FADE_MS = 100;
 const SNAP_M = 4;
-const RADIUS_M = 0.4;
+const RADIUS_M = 0.4; // the walker's, against buildings
+const EDGE_M = 0.01; // the zone server lets its center reach the edge of the ground
 const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
 
@@ -71,7 +72,11 @@ async function loadMap() {
         if (index === 0) path.moveTo(x, y);
         else path.lineTo(x, y);
         const [nextX, nextY] = points[(index + 1) % points.length];
-        segments.push(x, y, nextX, nextY);
+        // With the side that can be walked: left of the ground, right of an obstacle.
+        const length = Math.hypot(nextX - x, nextY - y) || 1;
+        const side = layer === "ground" ? 1 / length : -1 / length;
+        const keep = layer === "ground" ? EDGE_M : RADIUS_M;
+        segments.push(x, y, nextX, nextY, (y - nextY) * side, (nextX - x) * side, keep);
         if (layer === "obstacles") {
           map.reach = Math.max(map.reach, Math.abs(x - points[0][0]), Math.abs(y - points[0][1]));
         }
@@ -158,36 +163,51 @@ function wallsAround(x, y) {
   if (Math.hypot(x - nearby.x, y - nearby.y) < NEARBY_M / 2) return nearby.segments;
   Object.assign(nearby, { x, y, segments: [] });
   const all = map.segments;
-  for (let i = 0; i < all.length; i += 4) {
-    if (distance(x, y, all[i], all[i + 1], all[i + 2], all[i + 3]).far < NEARBY_M) {
-      nearby.segments.push([all[i], all[i + 1], all[i + 2], all[i + 3]]);
+  for (let i = 0; i < all.length; i += 7) {
+    if (closest(x, y, all[i], all[i + 1], all[i + 2], all[i + 3]).far < NEARBY_M) {
+      nearby.segments.push(all.slice(i, i + 7));
     }
   }
   return nearby.segments;
 }
 
-function distance(x, y, ax, ay, bx, by) {
+function closest(x, y, ax, ay, bx, by) {
   const [dx, dy] = [bx - ax, by - ay];
   const along = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
   const [px, py] = [ax + along * dx, ay + along * dy];
-  return { far: Math.hypot(x - px, y - py), px, py };
+  return { far: Math.hypot(x - px, y - py), px, py, along };
 }
 
-// A short walk that slides along walls, as the server's does.
+// A short walk that slides along walls, much as the server's does. A wall never pushes further than where the step
+// started, so a position that the server rounded onto a wall is not thrown through it.
 function walk(from, dx, dy) {
   const steps = Math.ceil(Math.hypot(dx, dy) / (RADIUS_M / 2));
   const walls = wallsAround(from.x, from.y);
   let { x, y } = from;
   for (let step = 0; step < steps; step += 1) {
+    const [lastX, lastY] = [x, y];
     x += dx / steps;
     y += dy / steps;
-    for (const [ax, ay, bx, by] of walls) {
-      if (Math.min(ax, bx) > x + RADIUS_M || Math.max(ax, bx) < x - RADIUS_M) continue;
-      if (Math.min(ay, by) > y + RADIUS_M || Math.max(ay, by) < y - RADIUS_M) continue;
-      const { far, px, py } = distance(x, y, ax, ay, bx, by);
-      if (far < RADIUS_M && far > 0) {
-        x = px + ((x - px) / far) * RADIUS_M;
-        y = py + ((y - py) / far) * RADIUS_M;
+    for (const [ax, ay, bx, by, nx, ny, keep] of walls) {
+      const reach = keep + RADIUS_M;
+      if (Math.min(ax, bx) > x + reach || Math.max(ax, bx) < x - reach) continue;
+      if (Math.min(ay, by) > y + reach || Math.max(ay, by) < y - reach) continue;
+      const near = closest(x, y, ax, ay, bx, by);
+      if (near.along > 0 && near.along < 1) {
+        const now = (x - ax) * nx + (y - ay) * ny;
+        const before = (lastX - ax) * nx + (lastY - ay) * ny;
+        const least = Math.min(keep, before);
+        if (now < least && before > -RADIUS_M) {
+          x += nx * (least - now);
+          y += ny * (least - now);
+        }
+      } else if (near.far > 0) {
+        // Around a corner.
+        const least = Math.min(keep, closest(lastX, lastY, ax, ay, bx, by).far);
+        if (near.far < least) {
+          x = near.px + ((x - near.px) / near.far) * least;
+          y = near.py + ((y - near.py) / near.far) * least;
+        }
       }
     }
   }
