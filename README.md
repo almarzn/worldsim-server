@@ -52,9 +52,12 @@ Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbb
 
 ```bash
 cargo run --release --bin map -- import Montpellier.osm.pbf montpellier.map
+cargo run --release --bin map -- prepare montpellier.map montpellier.world
 ```
 
-Never commit either file. The data is © OpenStreetMap contributors, under the [ODbL](https://www.openstreetmap.org/copyright), and so is the map made from it.
+The second step builds the navigation mesh. It takes 6 to 7 minutes on 4 cores. A zone server then loads the `.world` file in a few seconds.
+
+Never commit any of these files. The data is © OpenStreetMap contributors, under the [ODbL](https://www.openstreetmap.org/copyright), and so are the files made from it.
 
 ## Playbooks
 

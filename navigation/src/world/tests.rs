@@ -85,14 +85,25 @@ fn any_word_of_the_contents_can_be_wrong_without_a_crash() {
         1e30_f32.to_bits(),
         (-1.0_f32).to_bits(),
     ];
-    let mut refused = 0;
-    for start in 0..body.len() - 3 {
-        for word in words {
-            let mut altered = body.clone();
-            altered[start..start + 4].copy_from_slice(&word.to_le_bytes());
-            refused += u32::from(try_out(&altered).is_err());
+    let refused_from = &|first: usize, step: usize| {
+        let mut refused = 0;
+        for start in (first..body.len() - 3).step_by(step) {
+            for word in words {
+                let mut altered = body.clone();
+                altered[start..start + 4].copy_from_slice(&word.to_le_bytes());
+                refused += u32::from(try_out(&altered).is_err());
+            }
         }
-    }
+        refused
+    };
+    // Tens of thousands of worlds to read, so every core takes its share.
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let refused: u32 = thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|first| scope.spawn(move || refused_from(first, threads)))
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
     assert!(refused > 1_000, "only {refused} refused");
 }
 
