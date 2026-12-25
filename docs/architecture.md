@@ -426,7 +426,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
 
-Until the store exists, the number is the time on the clock of the gateway, in milliseconds.
+Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had this connection before. Otherwise a clock is wrong, and it takes a number above, once the player has seen the other in control. The model is `proofs/connection`.
 
 **One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
 
@@ -592,7 +592,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Five protocols are already checked:
+Six protocols are already checked:
 
 | Protocol | What holds | Checked for |
 | --- | --- | --- |
@@ -600,6 +600,7 @@ Five protocols are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
+| Connection | A player is only put out by another device, even when the clock of a gateway is wrong | 3 connections and 1 crash with one device, 2 connections with two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
@@ -613,6 +614,7 @@ They live in [rules.md](rules.md).
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
 - [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
+- [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.

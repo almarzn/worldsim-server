@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use worldsim_network::{Datagrams, MAX_DATAGRAM};
+use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room};
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE]";
@@ -49,6 +49,9 @@ type Arrival = (SocketAddr, Vec<u8>);
 impl Socket {
     fn bind(address: SocketAddr) -> io::Result<(Self, Receiver<Arrival>)> {
         let socket = UdpSocket::bind(address)?;
+        if let Some(small) = ask_for_room(&socket)? {
+            report(&format!("warning: {small}"));
+        }
         let reader = socket.try_clone()?;
         let (arrived, arrivals) = sync_channel(WAITING);
         thread::spawn(move || {

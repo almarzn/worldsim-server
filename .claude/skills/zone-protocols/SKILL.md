@@ -5,7 +5,7 @@ description: Check the protocols between servers with their TLA+ models. Use bef
 
 # Zone protocols
 
-Five protocols can lose, duplicate or separate entities, cut a player off, or carry out an intention twice, in ways a test rarely reaches. Each has a model in `proofs/`.
+Six protocols can lose, duplicate or separate entities, cut a player off, or carry out an intention twice, in ways a test rarely reaches. Each has a model in `proofs/`.
 
 | Model | Promise | Design it follows |
 |---|---|---|
@@ -13,12 +13,13 @@ Five protocols can lose, duplicate or separate entities, cut a player off, or ca
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
+| `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 
 ## Run
 
 ```bash
-proofs/check.sh            # all, about seven minutes
+proofs/check.sh            # all, about ten minutes
 proofs/check.sh handover   # one
 ```
 
@@ -47,7 +48,8 @@ Never remove a promise, a message loss or a zone to make a run pass.
 |---|---|---|
 | `Intention.tla`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
 | `Intention.tla`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
-| `Gateway.tla`, the gateway side, without shots nor crossings | `gateway/src/lib.rs`, `gateway/src/round.rs` | `125a8d1` |
+| `Gateway.tla`, the gateway side, without shots nor crossings | `gateway/src/lib.rs`, `gateway/src/round.rs` | `6c6c4d3` |
+| `Connection.tla` | `from_player` and `raise` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs` | `6c6c4d3` |
 | `Gateway.tla`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs` | `43700a1` |
 
 `Gateway.tla` does not know yet that a connection takes over with its first input, nor that the gateway tells the earlier one it was replaced. Only the tests in `gateway/tests` cover that.

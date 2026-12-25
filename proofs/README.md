@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later, downloads the TLA+ checker once, and takes about seven minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later, downloads the TLA+ checker once, and takes about ten minutes. To check one model, name it: `proofs/check.sh handover`. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Protocols, with TLA+
 
@@ -14,6 +14,7 @@ It needs Java 11 or later, downloads the TLA+ checker once, and takes about seve
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
+| `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | 3 connections and 1 crash with one device, 2 connections with two |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 
 Each variant removes one precaution:
@@ -56,6 +57,9 @@ Each variant removes one precaution:
 | `broken-show-last-arrived` | The client only shows a later tick | The screen goes back |
 | `broken-look-once` | A gateway that hears nothing reads the store again | The player never gets control back |
 | `broken-dead-gateway` | A client that hears nothing changes gateway | The player never gets control back |
+| `broken-only-clocks` | A connection that the zone never had takes a higher number | The player is put out for no reason |
+| `broken-raise-again` | A connection that the zone had does not | Two devices take the entity from each other |
+| `broken-raise-for-late` | It only does so for an input sent after the player saw the other in control | A late packet puts the player out |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
 | `broken-second-counts` | Only the first outcome counts | The module acts twice |
 | `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |
