@@ -24,7 +24,7 @@ impl Found {
         Self(u64::from(distance_squared.to_bits()) << 32 | u64::from(slot))
     }
 
-    fn distance_squared(self) -> f32 {
+    pub(crate) fn distance_squared(self) -> f32 {
         f32::from_bits((self.0 >> 32) as u32)
     }
 
@@ -43,7 +43,7 @@ impl Nearby {
         Self(points)
     }
 
-    /// The `most` points nearest to `at` within `radius`, nearest first. `space` is for the work, and can be used again.
+    /// The `most` points nearest to `at` within `radius`, in any order. `space` is for the work, and can be used again.
     pub(crate) fn nearest<'a>(
         &self,
         at: [f32; 2],
@@ -66,7 +66,9 @@ impl Nearby {
         search.visit(&self.0, 0);
         let count = search.count;
         let found = &mut space[..count];
-        found.sort_unstable();
+        if most < count {
+            found.select_nth_unstable(most);
+        }
         &found[..count.min(most)]
     }
 }
@@ -174,8 +176,10 @@ mod tests {
                 .collect();
             expected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             expected.truncate(most);
-            let found: Vec<usize> = found.iter().map(|one| one.slot()).collect();
-            let expected: Vec<usize> = expected.iter().map(|one| one.1 as usize).collect();
+            let mut found: Vec<usize> = found.iter().map(|one| one.slot()).collect();
+            let mut expected: Vec<usize> = expected.iter().map(|one| one.1 as usize).collect();
+            found.sort_unstable();
+            expected.sort_unstable();
             assert_eq!(found, expected, "{center:?} {most}");
         }
     }

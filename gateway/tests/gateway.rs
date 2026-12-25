@@ -631,6 +631,60 @@ fn each_player_of_a_crowd_stays_within_its_budget_and_none_starves() {
     assert!(first_served.len() > 5, "{first_served:?}");
 }
 
+/// A client draws an entity without a stop as long as its states are at most 4 ticks apart.
+#[test]
+fn a_crowd_too_large_for_one_round_takes_turns_and_nobody_waits_long() {
+    let mut run = run();
+    run.join(1, 1);
+    let world = crowd(1000, 25);
+    let mut last = BTreeMap::new();
+    for tick in 100..140 {
+        let session = run.sessions[&1];
+        run.input(address(1), session, tick);
+        let shown = ids(&run.tick(u64::from(tick), world.clone()), address(1));
+        assert!(shown.len() < 500, "{} in one round", shown.len());
+        assert_eq!(shown[0], 1, "its own entity first, in every round");
+        for id in shown {
+            let before = last.insert(id, tick);
+            assert!(
+                before.is_none_or(|before| tick - before <= 4),
+                "{id} waited from {before:?} to {tick}"
+            );
+        }
+    }
+    assert_eq!(last.len(), 1000);
+    assert!(last.values().all(|&tick| tick >= 136), "{last:?}");
+}
+
+/// Beyond what the turns can show, the nearest win. Spreading everyone thinner would make all of them stutter.
+#[test]
+fn of_a_crowd_too_large_for_its_turns_a_player_sees_the_nearest() {
+    let mut run = run();
+    run.join(1, 1);
+    let world: Vec<ZoneEntity> = (1..=5000_u16)
+        .map(|id| entity(u64::from(id), f32::from(id) * 0.05, 0.0))
+        .collect();
+    let mut last = BTreeMap::new();
+    let mut one_round = 0;
+    for tick in 100..140 {
+        let session = run.sessions[&1];
+        run.input(address(1), session, tick);
+        let shown = ids(&run.tick(u64::from(tick), world.clone()), address(1));
+        one_round = one_round.max(shown.len());
+        for id in shown {
+            last.insert(id, tick);
+        }
+    }
+    let farthest = usize::try_from(*last.keys().max().unwrap()).unwrap();
+    assert_eq!(last.len(), farthest, "someone nearer is missing");
+    assert!(
+        farthest > one_round * 3,
+        "{farthest}, {one_round} in one round"
+    );
+    // Never in a round that comes back too late for a client, which forgets after 10 ticks.
+    assert!(last.values().all(|&tick| tick >= 134), "{last:?}");
+}
+
 #[test]
 fn a_player_without_an_entity_learns_the_tick_of_the_zone() {
     let mut run = run();
