@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
+    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe,
+    Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
@@ -12,7 +13,7 @@ use crate::{
     crew::{Crew, Move},
     inhabitants::{FIRST_CHARACTER, Inhabitants},
     places::{Places, Taken},
-    traffic::{FIRST_RIDE, Traffic},
+    traffic::{FIRST_RIDE, Following},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -136,7 +137,7 @@ pub struct Simulation {
     left: BTreeMap<EntityId, Tick>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
-    traffic: Option<Traffic>,
+    traffic: Option<Box<dyn Traffic>>,
 }
 
 impl Simulation {
@@ -172,25 +173,33 @@ impl Simulation {
         self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
 
-    /// Puts up to `rides` rides of the universe on `lanes`, driven by nobody. One for which no place is found is
-    /// left out. Call it after [`Self::inhabited`], with 0 characters if nobody walks: without a universe there is
-    /// nothing to ride, and the call does nothing.
+    /// Puts up to `rides` rides of the universe on `lanes`, driven by nobody, with [`Following`]. One for which no
+    /// place is found is left out. Call it after [`Self::inhabited`], with 0 characters if nobody walks: without a
+    /// universe there is nothing to ride, and the call does nothing.
     #[must_use]
-    pub fn with_traffic(mut self, lanes: Lanes, rides: usize) -> Self {
-        self.traffic = self.inhabitants.as_ref().map(|inhabitants| {
-            Traffic::new(
-                inhabitants.universe.as_ref(),
-                lanes,
-                rides,
-                self.world.start,
-            )
-        });
+    pub fn with_traffic(self, lanes: Lanes, rides: usize) -> Self {
+        let Some(inhabitants) = &self.inhabitants else {
+            return self;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let traffic = Following::new(universe, lanes, rides, self.world.start);
+        self.driven_by(Box::new(traffic))
+    }
+
+    /// Takes the rides of `traffic`, whatever drives them: this is how a universe brings its own driving.
+    #[must_use]
+    pub fn driven_by(mut self, traffic: Box<dyn Traffic>) -> Self {
+        // Their IDs belong to the rides now.
+        self.players.split_off(&EntityId(FIRST_CHARACTER));
+        self.traffic = Some(traffic);
         self
     }
 
     /// How many rides go along the lanes.
     pub fn rides(&self) -> usize {
-        self.traffic.as_ref().map_or(0, Traffic::len)
+        self.traffic
+            .as_ref()
+            .map_or(0, |traffic| traffic.states().len())
     }
 
     /// Walks everyone on this many threads, instead of one. The states stay the same.
@@ -237,9 +246,17 @@ impl Simulation {
         let rides = self
             .traffic
             .iter()
-            .flat_map(Traffic::states)
-            .map(|state| Walker {
-                state,
+            .flat_map(|traffic| (FIRST_RIDE..).zip(traffic.states()))
+            .map(|(id, ride)| Walker {
+                state: EntityState {
+                    id: EntityId(id),
+                    kind: ride.kind,
+                    stance: StanceId::default(),
+                    health: Health::FULL,
+                    position: ride.position,
+                    velocity: ride.velocity,
+                    heading: ride.heading,
+                },
                 controlled: None,
             });
         Counted {
@@ -258,17 +275,18 @@ impl Simulation {
     pub fn step(&mut self, now: Tick, inputs: &[Input]) {
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
-        // What the characters notice: everyone as at the end of the last tick, which is also what
+        // What the characters notice and the rides brake for: everyone as at the end of the last tick, which is also what
         // the players have been told.
-        let seen: Vec<EntityState> = match self.inhabitants {
-            Some(_) => self.walkers().map(|walker| walker.state).collect(),
-            None => Vec::new(),
+        let seen: Vec<EntityState> = if self.inhabitants.is_some() || self.traffic.is_some() {
+            self.walkers().map(|walker| walker.state).collect()
+        } else {
+            Vec::new()
         };
         // In the order of their first input.
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
         for &input in inputs {
-            if input.seen < self.loaded || self.belongs_to_a_character(input.entity) {
+            if input.seen < self.loaded || self.belongs_to_the_zone(input.entity) {
                 continue;
             }
             if let Some(player) = self.players.get_mut(&input.entity) {
@@ -294,7 +312,8 @@ impl Simulation {
         self.walk_all(&seen);
         if let Some(traffic) = &mut self.traffic {
             let on_foot = seen.iter().filter(|state| state.id.0 < FIRST_RIDE);
-            traffic.step(on_foot.map(|state| state.position));
+            let on_foot: Vec<Vec3> = on_foot.map(|state| state.position).collect();
+            traffic.step(&on_foot);
         }
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
@@ -313,8 +332,9 @@ impl Simulation {
         left.retain(|_, &mut since| tick.0 - since.0 < REMEMBERED);
     }
 
-    fn belongs_to_a_character(&self, entity: EntityId) -> bool {
-        self.inhabitants.is_some() && entity.0 >= FIRST_CHARACTER
+    /// Whether the ID is one of a character or of a ride.
+    fn belongs_to_the_zone(&self, entity: EntityId) -> bool {
+        (self.inhabitants.is_some() || self.traffic.is_some()) && entity.0 >= FIRST_CHARACTER
     }
 
     /// Lets the characters decide, then walks them and the players.
@@ -384,9 +404,9 @@ impl Simulation {
     }
 
     /// Puts an entity at a place where its body is known to fit. Never one with the ID of a
-    /// character.
+    /// character or of a ride.
     pub fn enter(&mut self, input: &Input, position: Vec3) {
-        if self.belongs_to_a_character(input.entity) {
+        if self.belongs_to_the_zone(input.entity) {
             return;
         }
         self.left.remove(&input.entity);

@@ -1,4 +1,5 @@
-//! What goes along the lanes: it follows, gives way, brakes for people, and nothing ever overlaps.
+//! What goes along the lanes. Whatever drives, nothing overlaps, everyone gets somewhere and people are stopped for:
+//! those tests run on each of [`BOTH`]. The others are about how [`Following`] follows, gives way and brakes.
 
 #![allow(
     clippy::expect_used,
@@ -22,14 +23,45 @@ use common::walker;
 use grid::{Roads, STREET, TOP_SPEED, WIDTH, flat, length_of};
 use shapes::{fork, ring, street, two_rings};
 use worldsim_core::{
-    Character, EntityId, EntityState, KindId, Ride, Signs, StanceId, Tick, Universe, Vec3, Wish,
+    Character, EntityId, EntityState, KindId, Ride, Signs, StanceId, Tick, Traffic, Universe, Vec3,
+    Wish,
 };
 use worldsim_navigation::{Lanes, Way};
 use worldsim_urban_rules::Urban;
-use worldsim_zone_server::{FIRST_CHARACTER, FIRST_RIDE, Input, Simulation, load_world};
+use worldsim_zone_server::{
+    Blocks, FIRST_CHARACTER, FIRST_RIDE, Following, Input, Simulation, load_world,
+};
 
 const SECOND: usize = 20;
 
+/// One way to drive.
+#[derive(Clone, Copy, Debug)]
+struct Driving {
+    build: fn(&dyn Universe, Lanes, usize, Vec3) -> Box<dyn Traffic>,
+    /// Whether it may be held to braking gently.
+    brakes_gently: bool,
+}
+
+const FOLLOWING: Driving = Driving {
+    build: |universe, lanes, rides, start| Box::new(Following::new(universe, lanes, rides, start)),
+    brakes_gently: true,
+};
+const BLOCKS: Driving = Driving {
+    build: |universe, lanes, rides, start| Box::new(Blocks::new(universe, lanes, rides, start)),
+    brakes_gently: false,
+};
+const BOTH: [Driving; 2] = [FOLLOWING, BLOCKS];
+
+/// A simulation where `driving` drives, built as a universe with its own driving would.
+fn driven(driving: Driving, lanes: Lanes, rides: usize) -> Simulation {
+    let world = load_world("test", walker()).expect("the test world");
+    let traffic = (driving.build)(&Roads, lanes, rides, world.start);
+    Simulation::new(world, walker(), Tick(0))
+        .inhabited(Box::new(Roads), 0)
+        .driven_by(traffic)
+}
+
+/// As the zone server does it by itself: with [`Following`].
 fn simulation(lanes: Lanes, rides: usize) -> Simulation {
     let world = load_world("test", walker()).expect("the test world");
     Simulation::new(world, walker(), Tick(0))
@@ -110,6 +142,11 @@ fn assert_apart(states: &[EntityState], when: usize) {
 /// Runs, and checks after every tick that nothing overlaps, is too fast, brakes too hard, turns at once, or waits
 /// for too long. Returns how far each one went.
 fn watch(simulation: &mut Simulation, ticks: usize, most: f32) -> Vec<f32> {
+    watch_as(FOLLOWING, simulation, ticks, most)
+}
+
+/// [`watch`], which holds only those that brake gently to it.
+fn watch_as(driving: Driving, simulation: &mut Simulation, ticks: usize, most: f32) -> Vec<f32> {
     let mut before = rides(simulation);
     let mut gone = vec![0.0; before.len()];
     let mut still = vec![0_usize; before.len()];
@@ -123,7 +160,7 @@ fn watch(simulation: &mut Simulation, ticks: usize, most: f32) -> Vec<f32> {
             // In curves, the middle of a ride goes a little less fast than its front.
             let lost = speed(was) - speed(is);
             assert!(
-                lost <= 8.0 / 20.0 + 0.3,
+                !driving.brakes_gently || lost <= 8.0 / 20.0 + 0.3,
                 "tick {tick}: lost {lost} m/s, {is:?}"
             );
             let turned = (is.heading - was.heading)
@@ -148,35 +185,40 @@ fn watch(simulation: &mut Simulation, ticks: usize, most: f32) -> Vec<f32> {
 
 #[test]
 fn rides_go_around_a_ring() {
-    let mut simulation = simulation(ring(flat(0.0, 0.0), 60.0, 4, STREET), 10);
-    assert_eq!(simulation.rides(), 10);
-    assert_eq!(simulation.walkers().len(), 10);
-    assert_eq!(simulation.walkers().count(), 10);
-    let gone = watch(&mut simulation, 120 * SECOND, STREET);
-    assert!(gone.iter().all(|&far| far > 1000.0), "{gone:?}");
-    for (number, state) in (0..).zip(rides(&simulation)) {
-        assert_eq!(state.id, EntityId(FIRST_RIDE + number));
-        // On the ring, and looking along it.
-        assert!((state.position.x.hypot(state.position.y) - 60.0).abs() < 0.5);
-        let along = state.position.y.atan2(state.position.x) + TAU / 4.0;
-        assert!((state.heading - along).cos() > 0.99, "{state:?}");
+    // By blocks, half of the four lanes stays free.
+    for (driving, placed) in [(FOLLOWING, 10), (BLOCKS, 2)] {
+        let mut simulation = driven(driving, ring(flat(0.0, 0.0), 60.0, 4, STREET), 10);
+        assert_eq!(simulation.rides(), placed);
+        assert_eq!(simulation.walkers().len(), placed);
+        assert_eq!(simulation.walkers().count(), placed);
+        let gone = watch_as(driving, &mut simulation, 120 * SECOND, STREET);
+        assert!(gone.iter().all(|&far| far > 1000.0), "{gone:?}");
+        for (number, state) in (0..).zip(rides(&simulation)) {
+            assert_eq!(state.id, EntityId(FIRST_RIDE + number));
+            // On the ring, and looking along it.
+            assert!((state.position.x.hypot(state.position.y) - 60.0).abs() < 0.5);
+            let along = state.position.y.atan2(state.position.x) + TAU / 4.0;
+            assert!((state.heading - along).cos() > 0.99, "{state:?}");
+        }
     }
 }
 
 #[test]
 fn crossing_rings_give_way_to_each_other() {
-    let lanes = two_rings();
     assert_eq!(
-        lanes
+        two_rings()
             .iter()
             .filter(|lane| !lane.crosses().is_empty())
             .count(),
         4
     );
-    let mut simulation = simulation(lanes, 24);
-    assert!(simulation.rides() > 20);
-    let gone = watch(&mut simulation, 300 * SECOND, STREET);
-    assert!(gone.iter().all(|&far| far > 400.0), "{gone:?}");
+    // By blocks, one fits on each ring.
+    for (driving, least) in [(FOLLOWING, 21), (BLOCKS, 2)] {
+        let mut simulation = driven(driving, two_rings(), 24);
+        assert!(simulation.rides() >= least, "{}", simulation.rides());
+        let gone = watch_as(driving, &mut simulation, 300 * SECOND, STREET);
+        assert!(gone.iter().all(|&far| far > 400.0), "{driving:?} {gone:?}");
+    }
 }
 
 #[test]
@@ -279,24 +321,36 @@ fn a_slow_one_ahead_is_followed() {
 
 #[test]
 fn rides_come_after_the_characters_and_show_no_signs() {
-    let world = load_world("test", walker()).expect("the test world");
+    for (driving, fit) in [(FOLLOWING, 5), (BLOCKS, 5)] {
+        let world = load_world("test", walker()).expect("the test world");
+        let town = Urban::new().expect("a town");
+        let traffic = (driving.build)(&town, grid::grid(4, &[40.0]), 5, world.start);
+        let mut simulation = Simulation::new(world, walker(), Tick(0))
+            .inhabited(Box::new(town), 5)
+            .driven_by(traffic);
+        simulation.step(Tick(0), &[]);
+        let placed = simulation.rides();
+        assert_eq!(placed, fit);
+        assert_eq!(simulation.characters(), 5);
+        assert_eq!(simulation.walkers().len(), 5 + placed);
+        let states: Vec<EntityState> = simulation.walkers().map(|walker| walker.state).collect();
+        assert!(states.is_sorted_by_key(|state| state.id), "{states:?}");
+        let town = Urban::new().expect("a town");
+        let ridden = rides(&simulation);
+        assert_eq!(ridden.len(), placed);
+        assert!(
+            ridden
+                .iter()
+                .all(|state| town.signs(state) == Signs::default())
+        );
+    }
+    // What `with_traffic` places is what it always has.
     let town = Urban::new().expect("a town");
-    let mut simulation = Simulation::new(world, walker(), Tick(0))
+    let world = load_world("test", walker()).expect("the test world");
+    let simulation = Simulation::new(world, walker(), Tick(0))
         .inhabited(Box::new(town), 5)
         .with_traffic(grid::grid(4, &[40.0]), 5);
-    simulation.step(Tick(0), &[]);
-    assert_eq!((simulation.characters(), simulation.rides()), (5, 5));
-    assert_eq!(simulation.walkers().len(), 10);
-    let states: Vec<EntityState> = simulation.walkers().map(|walker| walker.state).collect();
-    assert!(states.is_sorted_by_key(|state| state.id), "{states:?}");
-    let town = Urban::new().expect("a town");
-    let ridden = rides(&simulation);
-    assert_eq!(ridden.len(), 5);
-    assert!(
-        ridden
-            .iter()
-            .all(|state| town.signs(state) == Signs::default())
-    );
+    assert_eq!(simulation.rides(), 5);
 }
 
 /// A player that stands at `at`. It says so at every tick, or it would leave.
@@ -328,7 +382,13 @@ fn short_of(state: &EntityState, point: Vec3) -> Option<f32> {
 
 #[test]
 fn a_ride_stops_for_whoever_stands_in_the_way_and_goes_on_once_it_has_left() {
-    let mut simulation = simulation(street(), 1);
+    for driving in BOTH {
+        stops_and_goes_on(driving);
+    }
+}
+
+fn stops_and_goes_on(driving: Driving) {
+    let mut simulation = driven(driving, street(), 1);
     let person = flat(30.0, 0.5);
     // Until the ride has set off, come close and stopped.
     let (mut waited, mut moved) = (0, false);
@@ -352,7 +412,7 @@ fn a_ride_stops_for_whoever_stands_in_the_way_and_goes_on_once_it_has_left() {
         simulation.step(Tick(0), &[]);
     }
     assert_eq!(simulation.walkers().len(), 1);
-    let gone = watch(&mut simulation, 10 * SECOND, STREET);
+    let gone = watch_as(driving, &mut simulation, 10 * SECOND, STREET);
     assert!(gone[0] > 50.0, "{gone:?}");
 }
 
@@ -386,39 +446,74 @@ fn whoever_stays_in_the_way_is_passed_slowly_after_8_s() {
 
 #[test]
 fn a_full_ring_takes_no_more_and_nothing_overlaps() {
-    let mut simulation = simulation(ring(flat(0.0, 0.0), 30.0, 6, STREET), 200);
-    let placed = simulation.rides();
-    // 188 m for rides of 4.3 m and gaps of 2 m.
-    assert!((15..30).contains(&placed), "{placed}");
-    watch(&mut simulation, 60 * SECOND, STREET);
-    // More than the grid holds: some may stand for good, but nothing overlaps and nothing breaks.
-    let mut jam = self::simulation(grid::grid(4, &[40.0]), 500);
-    for tick in 0..120 * SECOND {
-        jam.step(Tick(0), &[]);
-        assert_apart(&rides(&jam), tick);
+    // 188 m for rides of 4.3 m and gaps of 2 m, or six blocks.
+    for (driving, fits) in [(FOLLOWING, 15..30), (BLOCKS, 3..4)] {
+        let mut simulation = driven(driving, ring(flat(0.0, 0.0), 30.0, 6, STREET), 200);
+        let placed = simulation.rides();
+        assert!(fits.contains(&placed), "{placed}");
+        watch_as(driving, &mut simulation, 60 * SECOND, STREET);
+        // More than the grid holds: some may stand for good, but nothing overlaps and nothing breaks.
+        let mut jam = driven(driving, grid::grid(4, &[40.0]), 500);
+        for tick in 0..120 * SECOND {
+            jam.step(Tick(0), &[]);
+            assert_apart(&rides(&jam), tick);
+        }
     }
 }
 
 #[test]
 fn nobody_can_be_entered_with_the_id_of_a_ride() {
-    let mut simulation = simulation(ring(flat(0.0, 0.0), 60.0, 4, STREET), 3);
-    for id in [FIRST_CHARACTER, FIRST_RIDE, FIRST_RIDE + 1, u64::MAX] {
-        let input = Input {
-            entity: EntityId(id),
-            connection: 1,
-            sequence: 1,
-            seen: Tick(0),
-            wish: Wish::STAY,
-        };
-        simulation.enter(&input, Vec3::default());
-        simulation.step(Tick(0), &[input]);
+    let lanes = || ring(flat(0.0, 0.0), 60.0, 4, STREET);
+    for (driving, fit) in [(FOLLOWING, 3), (BLOCKS, 2)] {
+        let world = load_world("test", walker()).expect("the test world");
+        // Its own driving, and no universe at all.
+        let traffic = (driving.build)(&Roads, lanes(), 3, world.start);
+        let alone = Simulation::new(world, walker(), Tick(0)).driven_by(traffic);
+        for mut simulation in [driven(driving, lanes(), 3), alone] {
+            for id in [FIRST_CHARACTER, FIRST_RIDE, FIRST_RIDE + 1, u64::MAX] {
+                let input = Input {
+                    entity: EntityId(id),
+                    connection: 1,
+                    sequence: 1,
+                    seen: Tick(0),
+                    wish: Wish::STAY,
+                };
+                simulation.enter(&input, Vec3::default());
+                simulation.step(Tick(0), &[input]);
+            }
+            assert_eq!(simulation.walkers().len(), fit);
+            assert!(
+                simulation
+                    .walkers()
+                    .all(|walker| walker.controlled.is_none())
+            );
+        }
     }
-    assert_eq!(simulation.walkers().len(), 3);
-    assert!(
-        simulation
-            .walkers()
-            .all(|walker| walker.controlled.is_none())
-    );
+}
+
+/// With far more room than rides, nobody ever waits for long.
+#[test]
+fn at_low_density_on_a_grid_everyone_gets_somewhere() {
+    for driving in BOTH {
+        for (across, blocks) in [(6, &[40.0][..]), (6, &[60.0, 20.0][..]), (6, &[23.0][..])] {
+            let lanes = grid::grid(across, blocks);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a few dozen"
+            )]
+            let count = (grid::street_length(&lanes) / 150.0) as usize;
+            let mut simulation = driven(driving, lanes, count);
+            assert!(
+                simulation.rides() * 2 >= count,
+                "{driving:?} {}",
+                simulation.rides()
+            );
+            let gone = watch_as(driving, &mut simulation, 600 * SECOND, STREET);
+            let least = gone.iter().copied().fold(f32::INFINITY, f32::min);
+            assert!(least > 1000.0, "{driving:?} {blocks:?}: {least} m");
+        }
+    }
 }
 
 #[test]
@@ -430,19 +525,23 @@ fn without_a_universe_nothing_rides() {
 }
 
 #[test]
-fn the_same_states_on_1_and_4_threads() {
-    let run = |threads| {
-        let mut simulation = simulation(grid::grid(6, &[40.0]), 80)
-            .on_threads(NonZeroUsize::new(threads).expect("not zero"))
-            .expect("threads");
-        let mut all = Vec::new();
-        for _ in 0..30 * SECOND {
-            stands(&mut simulation, flat(20.0, -20.0), 1);
-            all.extend(rides(&simulation));
-        }
-        all
-    };
-    assert_eq!(run(1), run(4));
+fn the_same_states_on_1_and_4_threads_and_from_run_to_run() {
+    for driving in BOTH {
+        let run = |threads| {
+            let mut simulation = driven(driving, grid::grid(6, &[40.0]), 80)
+                .on_threads(NonZeroUsize::new(threads).expect("not zero"))
+                .expect("threads");
+            let mut all = Vec::new();
+            for _ in 0..30 * SECOND {
+                stands(&mut simulation, flat(20.0, -20.0), 1);
+                all.extend(rides(&simulation));
+            }
+            all
+        };
+        let once = run(1);
+        assert_eq!(once, run(1));
+        assert_eq!(once, run(4));
+    }
 }
 
 /// Thousands of ticks with one ride per 60 m of street, also where streets of 4 m between junctions hold none of
@@ -482,7 +581,10 @@ fn many_rides_never_overlap_nor_wait_for_long() {
 /// turns.
 #[test]
 fn nobody_brushes_past_whoever_waits_at_a_narrow_junction() {
-    for degrees in [30.0_f32, 45.0] {
+    for (driving, degrees) in BOTH
+        .into_iter()
+        .flat_map(|driving| [30.0_f32, 45.0].map(|degrees| (driving, degrees)))
+    {
         let ways: Vec<Way> = (1..)
             .zip([0.0, degrees, 180.0 + degrees / 2.0])
             .map(|(name, angle)| {
@@ -495,7 +597,7 @@ fn nobody_brushes_past_whoever_waits_at_a_narrow_junction() {
                 }
             })
             .collect();
-        let mut simulation = simulation(Lanes::along(&ways).expect("lanes"), 10);
+        let mut simulation = driven(driving, Lanes::along(&ways).expect("lanes"), 10);
         for tick in 1..=900 * SECOND {
             simulation.step(Tick(0), &[]);
             assert_apart(&rides(&simulation), tick);

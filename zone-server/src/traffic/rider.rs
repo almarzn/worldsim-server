@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use worldsim_core::{Ride, Vec3};
+use worldsim_core::{Ride, RideState, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{TICK, driving::Decision, grants::Junctions};
@@ -27,15 +27,12 @@ pub(super) struct Rider {
     /// The place in the route of the lane on which room is kept for it, until it gets there.
     pub(super) booked: Option<usize>,
     random: Random,
-    pub(super) position: Vec3,
-    pub(super) velocity: Vec3,
-    pub(super) heading: f32,
 }
 
 impl Rider {
     /// Stands with its front `front` meters along `lane`, which is not a turn.
-    pub(super) fn new(ride: Ride, lanes: &Lanes, lane: LaneId, front: f32, random: Random) -> Self {
-        let mut rider = Self {
+    pub(super) fn new(ride: Ride, lane: LaneId, front: f32, random: Random) -> Self {
+        Self {
             ride,
             route: VecDeque::from([lane]),
             clear: 1,
@@ -45,12 +42,7 @@ impl Rider {
             held_up: 0,
             booked: None,
             random,
-            position: Vec3::default(),
-            velocity: Vec3::default(),
-            heading: 0.0,
-        };
-        rider.pose(lanes);
-        rider
+        }
     }
 
     /// From the start of the first lane to the start of the one at `index`, in meters.
@@ -143,13 +135,6 @@ impl Rider {
             self.clear -= 1;
             self.booked = self.booked.map(|index| index.saturating_sub(1));
         }
-        let from = self.position;
-        self.pose(lanes);
-        self.velocity = Vec3::new(
-            (self.position.x - from.x) / TICK,
-            (self.position.y - from.y) / TICK,
-            (self.position.z - from.z) / TICK,
-        );
     }
 
     /// The point `along` meters from the start of the first lane.
@@ -165,16 +150,39 @@ impl Rider {
         Vec3::default()
     }
 
-    /// In the middle between two points of the route, a third of its length from its center on each side.
-    fn pose(&mut self, lanes: &Lanes) {
+    /// Where it is, standing still.
+    pub(super) fn standing(&self, lanes: &Lanes) -> RideState {
+        let (position, heading) = self.pose(lanes);
+        RideState {
+            kind: self.ride.kind,
+            position,
+            velocity: Vec3::default(),
+            heading,
+        }
+    }
+
+    /// Brings `state`, which was one tick ago, to where it is now.
+    pub(super) fn follow(&self, lanes: &Lanes, state: &mut RideState) {
+        let from = state.position;
+        (state.position, state.heading) = self.pose(lanes);
+        state.velocity = Vec3::new(
+            (state.position.x - from.x) / TICK,
+            (state.position.y - from.y) / TICK,
+            (state.position.z - from.z) / TICK,
+        );
+    }
+
+    /// Its position and heading: in the middle between two points of the route, a third of its length from its
+    /// center on each side.
+    fn pose(&self, lanes: &Lanes) -> (Vec3, f32) {
         let center = self.front - self.ride.length / 2.0;
         let back = self.point(lanes, center - self.ride.length / 3.0);
         let fore = self.point(lanes, center + self.ride.length / 3.0);
-        self.position = Vec3::new(
+        let position = Vec3::new(
             f32::midpoint(back.x, fore.x),
             f32::midpoint(back.y, fore.y),
             f32::midpoint(back.z, fore.z),
         );
-        self.heading = (fore.y - back.y).atan2(fore.x - back.x);
+        (position, (fore.y - back.y).atan2(fore.x - back.x))
     }
 }

@@ -52,11 +52,13 @@ fn makes_sense(ride: &Ride) -> bool {
 }
 
 /// Up to `count` rides, standing on lanes that are not turns, never closer to each other than the standstill gap.
+/// `claim` gets the lane of a free place, and may refuse it.
 pub(super) fn riders(
     universe: &dyn Universe,
     lanes: &Lanes,
     count: usize,
     start: Vec3,
+    mut claim: impl FnMut(LaneId) -> bool,
 ) -> Vec<Rider> {
     let (mut near, mut far) = (Ground::default(), Ground::default());
     for (id, lane) in (0..).map(LaneId).zip(lanes.iter()) {
@@ -78,11 +80,11 @@ pub(super) fn riders(
         };
         let mut random = Random::new(PLACE, number);
         let spot = [&near, &far].into_iter().find_map(|ground| {
-            (0..TRIES).find_map(|_| spot(lanes, ground, &ride, &mut taken, &mut random))
+            (0..TRIES).find_map(|_| spot(lanes, ground, &ride, &mut taken, &mut random, &mut claim))
         });
         if let Some((lane, front)) = spot {
             let route = Random::new(ROUTE, number);
-            riders.push(Rider::new(ride, lanes, lane, front, route));
+            riders.push(Rider::new(ride, lane, front, route));
         }
     }
     riders
@@ -95,6 +97,7 @@ fn spot(
     ride: &Ride,
     taken: &mut [Vec<(f32, f32)>],
     random: &mut Random,
+    claim: &mut impl FnMut(LaneId) -> bool,
 ) -> Option<(LaneId, f32)> {
     let id = ground.pick(random)?;
     let slack = lanes.lane(id).length() - ride.length - STANDSTILL;
@@ -109,7 +112,7 @@ fn spot(
     let clear_ahead = on
         .get(at)
         .is_none_or(|&(other, _)| front + STANDSTILL <= other);
-    (clear_behind && clear_ahead).then(|| {
+    (clear_behind && clear_ahead && claim(id)).then(|| {
         on.insert(at, (rear, front));
         (id, front)
     })
