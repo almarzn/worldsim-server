@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use worldsim_core::{EntityId, Tick, Wish};
+use worldsim_core::{EntityId, StanceId, Tick, Wish};
 use worldsim_network::{Client, Connection, Datagrams, FromClient, Refusal, Sequence, Sighting};
 
 /// A wish that the page does not repeat within this time is over. A page that freezes stops its player.
@@ -20,11 +20,12 @@ pub enum FromPage {
     Wish {
         east: f32,
         north: f32,
+        /// Absent is the usual one.
+        #[serde(default)]
+        stance: u16,
     },
     /// Take the player back from the device that took it.
-    TakeBack {
-        take_back: bool,
-    },
+    TakeBack { take_back: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -52,16 +53,21 @@ pub struct ToPage {
     pub age: Option<u64>,
     /// From an input to the first state that answers it.
     pub delay: Option<u64>,
-    /// `[x, y, east velocity, north velocity, heading]`.
-    pub own: Option<[f32; 5]>,
-    /// `[entity, tick, x, y, east velocity, north velocity, heading]`.
-    pub others: Vec<(u64, u64, f32, f32, f32, f32, f32)>,
+    /// `[x, y, east velocity, north velocity, heading, kind, stance, health]`.
+    pub own: Option<Own>,
+    /// `[entity, tick, x, y, east velocity, north velocity, heading, kind, stance, health]`.
+    pub others: Vec<Other>,
 }
+
+pub type Own = (f32, f32, f32, f32, f32, u16, u16, u8);
+pub type Other = (u64, u64, f32, f32, f32, f32, f32, u16, u16, u8);
 
 #[derive(Debug)]
 pub struct Relay {
     client: Client,
     wished: Option<Duration>,
+    /// It holds until the page says otherwise, even when the walk is over.
+    stance: StanceId,
     /// The inputs that left, oldest first.
     sent: VecDeque<(Sequence, Duration)>,
     /// When the newest applied input left, and how long its answer took.
@@ -75,6 +81,7 @@ impl Relay {
         Self {
             client: Client::new(entity, gateways, seed),
             wished: None,
+            stance: StanceId::default(),
             sent: VecDeque::new(),
             applied: None,
             newest: (Tick(0), Duration::ZERO),
@@ -84,10 +91,15 @@ impl Relay {
 
     pub fn hear(&mut self, now: Duration, message: FromPage) {
         match message {
-            FromPage::Wish { east, north } => {
+            FromPage::Wish {
+                east,
+                north,
+                stance,
+            } => {
                 if let Some(wish) = Wish::new(east, north) {
                     self.wished = Some(now);
-                    self.client.wish(wish);
+                    self.stance = StanceId(stance);
+                    self.client.wish(wish.with_stance(self.stance));
                 }
             }
             FromPage::TakeBack { take_back } => {
@@ -98,10 +110,10 @@ impl Relay {
         }
     }
 
-    /// Stops the player, when nobody looks at it any more.
+    /// Stops the player, when nobody looks at it any more. It keeps its stance.
     pub fn stay(&mut self) {
         self.wished = None;
-        self.client.wish(Wish::STAY);
+        self.client.wish(Wish::STAY.with_stance(self.stance));
     }
 
     /// Call often. Returns what the page must be told now.
@@ -163,19 +175,22 @@ impl Relay {
     }
 }
 
-fn own(Sighting { state, .. }: &Sighting) -> [f32; 5] {
+fn own(Sighting { state, .. }: &Sighting) -> Own {
     let (position, velocity) = (state.position, state.velocity);
-    [
+    (
         position.x,
         position.y,
         velocity.x,
         velocity.y,
         state.heading,
-    ]
+        state.kind.0,
+        state.stance.0,
+        state.health.percent(),
+    )
 }
 
-fn other(sighting: &Sighting) -> (u64, u64, f32, f32, f32, f32, f32) {
-    let [x, y, east, north, heading] = own(sighting);
+fn other(sighting: &Sighting) -> Other {
+    let (x, y, east, north, heading, kind, stance, health) = own(sighting);
     (
         sighting.state.id.0,
         sighting.tick.0,
@@ -184,6 +199,9 @@ fn other(sighting: &Sighting) -> (u64, u64, f32, f32, f32, f32, f32) {
         east,
         north,
         heading,
+        kind,
+        stance,
+        health,
     )
 }
 

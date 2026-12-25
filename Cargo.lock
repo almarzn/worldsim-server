@@ -2597,6 +2597,7 @@ dependencies = [
  "worldsim-gateway",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-urban-rules",
  "worldsim-world-messages",
  "worldsim-zone-server",
  "worldsim-zones",
