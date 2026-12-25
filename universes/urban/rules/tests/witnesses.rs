@@ -124,6 +124,25 @@ fn a_second_sighting_cuts_the_call() {
 }
 
 #[test]
+fn nobody_calls_while_others_scream_around() {
+    let world = world();
+    let mut character = world.character(caller(&world, "fleeing"));
+    let scream = body(2, "pedestrian", "fleeing", 12.0);
+    let quiet_at = 6 * SECOND;
+    let (orders, words) = live(&mut *character, (0, 20 * SECOND), |now| {
+        let weapon = (now == 0).then_some((armed(1, 10.0), Sense::Sight));
+        // One scream more comes in the middle of the first call.
+        let screams = now < quiet_at || now == 14 * SECOND;
+        let heard = screams.then_some((scream, Sense::Hearing));
+        weapon.into_iter().chain(heard).collect()
+    });
+    let called = calling(&orders);
+    assert!(called[0] as u64 > quiet_at, "{called:?}");
+    assert!(words.len() <= 1, "{words:?}");
+    assert!(called.iter().all(|&tick| orders[tick].go == Go::Stay));
+}
+
+#[test]
 fn nobody_calls_about_what_it_only_heard() {
     let world = world();
     for seed in 0..100 {
@@ -144,10 +163,10 @@ fn nobody_calls_about_what_it_only_heard() {
 }
 
 #[test]
-fn a_subject_is_reported_again_only_once_forgotten() {
+fn a_subject_is_reported_again_only_for_a_new_offence() {
     let world = world();
     let mut character = world.character(caller(&world, "fleeing"));
-    // Still remembered at 200. Every memory has faded by 2000.
+    // At 200, it is still about the same weapon. At 2000, it is not.
     let (_, words) = live(&mut *character, (0, 120 * SECOND), |now| {
         [0, 200, 2000]
             .contains(&now)

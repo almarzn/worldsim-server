@@ -14,7 +14,10 @@ use worldsim_core::{
 };
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
-use crate::{ARMED, OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_SEEN, USUAL, ticks};
+use crate::{
+    ARMED, OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
+    ticks,
+};
 
 /// Meters per second.
 const PATROL_SPEED: f32 = 1.4;
@@ -37,6 +40,14 @@ const SUSPECT_NEWS: u64 = 3 * TICKS_PER_SECOND;
 const PATIENCE: u64 = 8 * TICKS_PER_SECOND;
 /// Ticks of searching inside the disk after which there is nothing more to do.
 const THOROUGH: u64 = 20 * TICKS_PER_SECOND;
+
+/// A suspect without a weapon in hand, seen this near, in meters, for this many ticks, is caught.
+const HELD_WITHIN: f32 = 3.0;
+const HELD_FOR: u64 = 5 * TICKS_PER_SECOND;
+/// Ticks since it last saw a suspect after which it does not hold them any more: 1 s, more than from a look to the next.
+const OUT_OF_HAND: u64 = TICKS_PER_SECOND;
+/// Ticks that an officer lets someone be after it caught them, unless they take out a weapon.
+const LET_BE: u64 = 60 * TICKS_PER_SECOND;
 
 const SEARCH_DICE: u64 = 0x7365_6172_6368_0001;
 
@@ -185,13 +196,24 @@ fn flat(from: Vec3, to: Vec3) -> f32 {
     (to.x - from.x).hypot(to.y - from.y)
 }
 
+/// What an officer goes by. A passer-by in the same clothes as a player is not taken for them.
+type Described = (KindId, LookId);
+
+fn described(sight: &Sight) -> Described {
+    (sight.kind, sight.look)
+}
+
 pub(crate) struct Officer {
     force: Arc<Force>,
     seed: u64,
     /// The suspects, by what they wear: an officer never knows who they are.
     memory: Memory<LookId, Glimpsed>,
     /// The one it is after, as of its last thought.
-    chasing: Option<LookId>,
+    chasing: Option<Described>,
+    /// Since when it has the suspect that it is after within reach.
+    held_since: Option<Tick>,
+    /// The last one it caught, and until when it lets them be.
+    caught: Option<(Described, Tick)>,
     search: Option<Search>,
     /// The last errand it took, over or not.
     asked: Option<ErrandId>,
@@ -210,6 +232,8 @@ impl Officer {
             seed,
             memory,
             chasing: None,
+            held_since: None,
+            caught: None,
             search: None,
             asked: None,
             thought: None,
@@ -220,10 +244,56 @@ impl Officer {
         }
     }
 
-    /// The look that its errand names, for as long as the errand counts.
-    fn named(&self, now: Tick) -> Option<LookId> {
+    /// Who its errand is about, for as long as the errand counts.
+    fn named(&self, now: Tick) -> Option<Described> {
         let errand = &self.search.as_ref()?.errand;
-        (now < errand.until).then_some(errand.sight.look)
+        (now < errand.until).then_some(described(&errand.sight))
+    }
+
+    /// Who it is looking for.
+    fn wanted(&self) -> Option<Described> {
+        let errand = self.search.as_ref().map(|search| &search.errand);
+        self.chasing
+            .or_else(|| errand.map(|errand| described(&errand.sight)))
+    }
+
+    /// Whether it lets be whoever it saw like this.
+    fn lets_be(&self, now: Tick, sight: &Sight) -> bool {
+        sight.stance != ARMED
+            && self
+                .caught
+                .is_some_and(|(who, until)| who == described(sight) && now < until)
+    }
+
+    /// Whether it has had the suspect within reach for long enough.
+    fn catches(&mut self, now: Tick, own: &EntityState, suspect: &Sight) -> bool {
+        let held = suspect.stance != ARMED
+            && now.0.saturating_sub(suspect.at.0) <= OUT_OF_HAND
+            && flat(own.position, suspect.place) <= HELD_WITHIN;
+        if !held {
+            self.held_since = None;
+            return false;
+        }
+        let since = *self.held_since.get_or_insert(now);
+        now.0.saturating_sub(since.0) >= HELD_FOR
+    }
+
+    /// Lets the world know that it caught the suspect, and is through with them.
+    fn catch(&mut self, now: Tick, suspect: Sight) {
+        self.words.say(Word::News {
+            topic: SUSPECT_CAUGHT,
+            sight: Some(suspect),
+        });
+        if self.named(now) == Some(described(&suspect))
+            && let Some(search) = self.search.take()
+        {
+            self.words.say(Word::Ended {
+                errand: search.errand.id,
+                done: true,
+            });
+        }
+        self.caught = Some((described(&suspect), Tick(now.0 + LET_BE)));
+        self.held_since = None;
     }
 
     /// The suspect to go after: the surest, then the nearest.
@@ -231,7 +301,10 @@ impl Officer {
         let named = self.named(now);
         self.memory
             .all(now)
-            .filter(|(trace, _)| trace.known.armed || named == Some(trace.subject))
+            .filter(|(Trace { known, .. }, _)| {
+                (known.armed || named == Some(described(&known.sight)))
+                    && !self.lets_be(now, &known.sight)
+            })
             .max_by(|(a, sure_a), (b, sure_b)| {
                 sure_a
                     .get()
@@ -283,8 +356,15 @@ impl Character for Officer {
         }
         let look = look_of(other);
         let armed = other.stance == ARMED;
-        if !(armed || self.seeks() == Some(look)) {
+        if !(armed || self.wanted() == Some((other.kind, look))) {
             return;
+        }
+        if armed
+            && self
+                .caught
+                .is_some_and(|(who, _)| who == (other.kind, look))
+        {
+            self.caught = None;
         }
         // A weapon that was put away is not forgotten.
         let armed = armed
@@ -314,9 +394,19 @@ impl Character for Officer {
         {
             self.search = None;
         }
-        let suspect = self.suspect(now);
-        self.chasing = suspect.map(|(_, known)| known.sight.look);
+        let mut suspect = self.suspect(now);
         self.report(now, suspect.map(|(_, known)| known.sight));
+        let chasing = suspect.map(|(_, known)| described(&known.sight));
+        if chasing != self.chasing {
+            self.held_since = None;
+        }
+        if let Some((_, known)) = suspect
+            && self.catches(now, own, &known.sight)
+        {
+            self.catch(now, known.sight);
+            suspect = self.suspect(now);
+        }
+        self.chasing = suspect.map(|(_, known)| described(&known.sight));
         self.thought = Some(now);
 
         let facts = Knows {
@@ -358,8 +448,7 @@ impl Character for Officer {
     }
 
     fn seeks(&self) -> Option<LookId> {
-        self.chasing
-            .or_else(|| self.search.as_ref().map(|search| search.errand.sight.look))
+        self.wanted().map(|(_, look)| look)
     }
 }
 

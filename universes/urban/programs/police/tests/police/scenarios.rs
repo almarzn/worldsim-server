@@ -33,6 +33,7 @@ fn it_listens_to_its_topics_intentions_and_outcomes() {
             "world.on_patrol.*",
             "world.weapon_reported.*",
             "world.suspect_seen.*",
+            "world.suspect_caught.*",
             "world.intent.*",
             "world.outcome.*",
         ]
@@ -172,6 +173,33 @@ fn a_suspect_lost_and_found_twice_is_hunted() {
     town.seen(1, 1, at(0.0, 0.0));
     town.wait(1);
     assert_eq!(levels(&town), [Level::Manhunt]);
+}
+
+#[test]
+fn a_caught_suspect_closes_the_case_until_a_later_offence() {
+    let mut town = patrolled(6);
+    town.call(1, at(0.0, 0.0));
+    town.wait(2);
+    assert_eq!(levels(&town), [Level::Reported]);
+    let caught = town.sighting(1, at(2.0, 0.0));
+    town.event("suspect_caught", 1, at(0.0, 0.0), Some(caught));
+    town.wait(1);
+    assert_eq!(town.cases(), []);
+    let sent = town.said().count();
+    // The others have not heard yet, and a late call comes in.
+    town.seen(2, 1, at(3.0, 0.0));
+    town.call(1, at(3.0, 0.0));
+    town.wait(5);
+    assert_eq!(town.cases(), []);
+    assert_eq!(town.said().count(), sent);
+    // Someone else who looks different is not the one who was caught.
+    town.call(2, at(3.0, 0.0));
+    town.wait(1);
+    assert_eq!(town.cases().len(), 1);
+    town.wait(20);
+    town.call(1, at(3.0, 0.0));
+    town.wait(1);
+    assert_eq!(town.cases().len(), 2);
 }
 
 #[test]

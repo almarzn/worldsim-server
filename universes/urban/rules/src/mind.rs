@@ -11,8 +11,8 @@ use worldsim_core::{
 
 use crate::officer::Officer;
 use crate::{
-    ARMED, CALLING, CONFRONTING, ERRANDS, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER, Person,
-    Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
+    ARMED, BELIEVED, CALLING, CONFRONTING, ERRANDS, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER,
+    Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
 };
 
 /// Meters.
@@ -40,12 +40,14 @@ const CALLERS: f32 = 0.4;
 const QUIET: u64 = 2 * TICKS_PER_SECOND;
 /// Ticks that a call takes.
 const CALL: u64 = 3 * TICKS_PER_SECOND;
+/// Ticks without a weapon in someone's hands after which the next one is worth another call: 20 s.
+const NEW_OFFENCE: u64 = 20 * TICKS_PER_SECOND;
 /// What one has to say and nobody has asked for. The oldest is dropped beyond.
 const WORDS: usize = 8;
 
 // Each draw that came after the first characters has dice of its own, so that the older draws give what they gave.
 const OUTFIT_DICE: u64 = 0x6f75_7466_6974_0001;
-const CALLER_DICE: u64 = 0x6361_6c6c_6572_0002;
+const CALLER_DICE: u64 = 0x6361_6c6c_6572_0001;
 const OFFICER_DICE: u64 = 0x6f66_6669_6365_0001;
 
 impl Universe for Urban {
@@ -229,7 +231,7 @@ impl Character for Townsperson {
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
         let weapon = other.stance == ARMED && sense == Sense::Sight;
         let (memory, certainty) = if weapon {
-            // Forgotten and seen again is new: it can be reported again.
+            // Forgotten and seen again is new.
             self.witness.forget(&self.person.memory, now);
             (&mut self.person.memory, Score::ONE)
         } else if other.stance == FLEEING {
@@ -256,7 +258,10 @@ impl Character for Townsperson {
             self.witness
                 .seen
                 .entry(Someone(other.id))
-                .and_modify(|seen| seen.sight = sight)
+                .and_modify(|seen| {
+                    seen.reported &= now.0.saturating_sub(seen.sight.at.0) < NEW_OFFENCE;
+                    seen.sight = sight;
+                })
                 .or_insert(Seen {
                     sight,
                     reported: false,
@@ -290,7 +295,12 @@ impl Character for Townsperson {
         #[expect(clippy::cast_precision_loss, reason = "a memory holds a few")]
         let to_report = doing.witness.to_report(now) as f32;
         let mut facts = self.world.facts(&self.person, now);
-        facts.to_report = to_report;
+        // Nobody stops to call while others scream around.
+        facts.to_report = if facts.alarm < BELIEVED {
+            to_report
+        } else {
+            0.0
+        };
         facts.confronting = f32::from(u8::from(self.confronting));
         let input = Input {
             now,

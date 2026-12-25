@@ -53,6 +53,9 @@ const HUNTED_FOR: Duration = Duration::from_secs(60);
 const LOST_AFTER: Duration = Duration::from_secs(10);
 /// A suspect found this many times after being lost is hunted.
 const FOUND_AGAIN: u32 = 2;
+/// What is still said of a suspect for this long after they were caught is about the same case. Other officers may not
+/// know yet.
+const SETTLES: Duration = Duration::from_secs(20);
 /// How far apart two sightings of one suspect can be, in meters, plus [`SPEED`] for each second between them.
 const NEAR: f32 = 30.0;
 /// Meters per second.
@@ -85,18 +88,22 @@ pub struct Case {
     /// The first and the last time that an officer saw the suspect.
     seen_by_officers: Option<(Timestamp, Timestamp)>,
     found_again: u32,
+    caught: Option<Timestamp>,
 }
 
 impl Case {
     pub(crate) fn is_open(&self, now: Timestamp) -> bool {
-        since(now, self.sighting.seen_at) <= self.level.gives_up()
+        self.caught.is_none() && since(now, self.sighting.seen_at) <= self.level.gives_up()
     }
 
     fn takes(&self, sighting: &Sighting) -> bool {
         let gap = since(sighting.seen_at, self.sighting.seen_at);
         self.sighting.look == sighting.look
             && self.sighting.kind == sighting.kind
-            && gap <= self.level.gives_up()
+            && match self.caught {
+                Some(at) => since(sighting.seen_at, at) <= SETTLES,
+                None => gap <= self.level.gives_up(),
+            }
             && distance(self.sighting.position, sighting.position)
                 <= NEAR + SPEED * gap.as_secs_f32()
     }
@@ -106,6 +113,9 @@ impl Case {
         self.sighting = clue.sighting;
         self.newest = key;
         self.level = self.level.max(clue.level);
+        if clue.ends {
+            self.caught.get_or_insert(clue.sighting.seen_at);
+        }
         if !clue.by_officer {
             return;
         }
@@ -129,6 +139,7 @@ pub(crate) type ClueKey = (Timestamp, EventId);
 pub(crate) struct Clue {
     pub sighting: Sighting,
     pub by_officer: bool,
+    pub ends: bool,
     /// What the topic starts a case at, then the highest level that its case had when it was the newest.
     pub level: Level,
 }
@@ -166,6 +177,7 @@ pub(crate) fn group(clues: &BTreeMap<ClueKey, Clue>) -> Grouped {
                 newest: key,
                 seen_by_officers: None,
                 found_again: 0,
+                caught: None,
             });
             cases.len() - 1
         });

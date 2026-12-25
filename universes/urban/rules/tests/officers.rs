@@ -120,7 +120,12 @@ fn the_names_are_those_that_the_others_go_by() {
     assert_eq!(world.topics(), TOPICS);
     assert_eq!(
         world.topics(),
-        ["on_patrol", "weapon_reported", "suspect_seen"]
+        [
+            "on_patrol",
+            "weapon_reported",
+            "suspect_seen",
+            "suspect_caught"
+        ]
     );
     assert_eq!(world.errands(), ERRANDS);
     assert_eq!(world.errands(), ["search"]);
@@ -443,4 +448,75 @@ fn the_same_seed_gives_the_same_run() {
             );
         }
     }
+}
+
+/// The ticks at which the officer says that it caught someone, `x` meters away from them all along.
+fn catches(x: f32, sees: impl Fn(u64) -> Option<EntityState>) -> Vec<u64> {
+    let mut officer = world().character(3);
+    let mut at = Vec::new();
+    for now in 0..30 * SECOND {
+        if now % 4 == 0
+            && let Some(other) = sees(now)
+        {
+            officer.notice(Tick(now), &me(other.position.x - x), &other, Sense::Sight);
+        }
+        let words = think(&mut *officer, now, 10.0 - x).1;
+        at.extend(
+            words
+                .iter()
+                .filter(|word| is(word, "suspect_caught"))
+                .map(|_| now),
+        );
+    }
+    at
+}
+
+#[test]
+fn a_suspect_held_without_a_weapon_is_caught_once() {
+    let unarmed = body(1, "player", "usual", 10.0);
+    let put_away_at = |tick| move |now| Some(if now < tick { armed(1, 10.0) } else { unarmed });
+    // Seen without a weapon at 40, then held for 5 s.
+    assert_eq!(catches(2.0, put_away_at(40)), [40 + 5 * SECOND]);
+    assert_eq!(catches(2.0, |_| Some(armed(1, 10.0))), [0; 0], "armed");
+    assert_eq!(catches(5.0, put_away_at(40)), [0; 0], "too far");
+    let slips = |now: u64| (now % 80 < 40).then(|| if now == 0 { armed(1, 10.0) } else { unarmed });
+    assert_eq!(catches(2.0, slips), [0; 0], "out of sight in between");
+    // It takes out the weapon again, and it all starts over.
+    let again = |now| {
+        let holds = now == 0 || (200..240).contains(&now);
+        Some(if holds { armed(1, 10.0) } else { unarmed })
+    };
+    assert_eq!(catches(2.0, again), [4 + 5 * SECOND, 240 + 5 * SECOND]);
+}
+
+#[test]
+fn the_errand_about_a_caught_suspect_is_done() {
+    let world = world();
+    let suspect = body(1, "player", "usual", 10.0);
+    let mut officer = world.character(3);
+    assert!(officer.ask(Tick(0), &errand(7, world.look(&suspect), 1000)));
+    let mut all = Vec::new();
+    for now in 0..10 * SECOND {
+        if now % 4 == 0 {
+            officer.notice(Tick(now), &me(8.0), &suspect, Sense::Sight);
+        }
+        let (order, words) = think(&mut *officer, now, 8.0);
+        all.extend(words);
+        assert_eq!(is_patrol(order), now >= 5 * SECOND, "at {now}");
+    }
+    assert!(all.contains(&done(7)));
+}
+
+#[test]
+fn a_passer_by_in_the_same_clothes_is_not_the_suspect() {
+    let world = world();
+    let look = world.look(&armed(1, 10.0));
+    let passer = (2..1000)
+        .map(|id| body(id, "pedestrian", "usual", 10.0))
+        .find(|passer| world.look(passer) == look)
+        .unwrap();
+    let mut officer = world.character(3);
+    assert!(officer.ask(Tick(0), &errand(7, look, 1000)));
+    show(&mut *officer, 0, &passer);
+    assert_eq!(think(&mut *officer, 0, 0.0).0.stance, stance("searching"));
 }

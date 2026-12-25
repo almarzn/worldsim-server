@@ -28,24 +28,35 @@ struct Topic {
     by_officer: bool,
     /// The level that a sighting with it opens a case at. `None` if it says nothing about a suspect.
     starts: Option<Level>,
+    /// The suspect is caught, so the case is over.
+    ends: bool,
 }
 
 /// A new kind of offence is one row.
-const TOPICS: [Topic; 3] = [
+const TOPICS: [Topic; 4] = [
     Topic {
         name: "on_patrol",
         by_officer: true,
         starts: None,
+        ends: false,
     },
     Topic {
         name: "weapon_reported",
         by_officer: false,
         starts: Some(Level::Reported),
+        ends: false,
     },
     Topic {
         name: "suspect_seen",
         by_officer: true,
         starts: Some(Level::Confirmed),
+        ends: false,
+    },
+    Topic {
+        name: "suspect_caught",
+        by_officer: true,
+        starts: Some(Level::Confirmed),
+        ends: true,
     },
 ];
 
@@ -184,6 +195,7 @@ impl Police {
             let clue = Clue {
                 sighting,
                 by_officer: topic.by_officer,
+                ends: topic.ends,
                 level,
             };
             self.clues.insert((sighting.seen_at, event.id), clue);
