@@ -631,7 +631,7 @@ fn each_player_of_a_crowd_stays_within_its_budget_and_none_starves() {
     assert!(first_served.len() > 5, "{first_served:?}");
 }
 
-/// A client draws an entity without a stop as long as its states are at most 4 ticks apart.
+/// A client draws an entity without a stop when its states are at most 4 ticks apart, even if one is lost.
 #[test]
 fn a_crowd_too_large_for_one_round_takes_turns_and_nobody_waits_long() {
     let mut run = run();

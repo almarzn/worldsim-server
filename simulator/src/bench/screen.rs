@@ -7,7 +7,12 @@ use worldsim_network::View;
 /// Others are shown this far behind the newest state, so that there is one on each side.
 pub(crate) const BEHIND_MS: f64 = 100.0;
 /// Past the newest state, an entity goes on at its velocity for this long at most.
-pub(crate) const EXTRAPOLATE_MS: f64 = 100.0;
+pub(crate) const EXTRAPOLATE_MS: f64 = 300.0;
+/// A new state can put an entity elsewhere than where it was drawn. The gap fades with this time constant.
+const FADE_MS: f64 = 100.0;
+/// A gap longer than this, in meters, plus what the entity covers while it is guessed, is shown at once: the world has
+/// put it elsewhere.
+const SNAP_M: f64 = 4.0;
 
 /// How many states of an entity it keeps.
 const KEPT: usize = 8;
@@ -33,6 +38,45 @@ struct Sample {
     velocity: [f64; 2],
 }
 
+/// Another entity on the screen.
+#[derive(Debug, Default)]
+struct Other {
+    samples: Vec<Sample>,
+    /// From where the samples say to where it was drawn, when the last one came.
+    gap: [f64; 2],
+    /// When that was, in milliseconds.
+    since: f64,
+}
+
+impl Other {
+    fn hear(&mut self, sample: Sample) {
+        self.samples.push(sample);
+        if self.samples.len() > KEPT {
+            self.samples.remove(0);
+        }
+    }
+
+    /// From now on, the gap goes from the place at `at` to `drawn`.
+    fn keep(&mut self, now: f64, at: f64, drawn: [f64; 2]) {
+        self.since = now;
+        self.gap = [0.0; 2];
+        if let (Some(place), Some(newest)) = (between(&self.samples, at), self.samples.last()) {
+            let gap = [drawn[0] - place[0], drawn[1] - place[1]];
+            let speed = newest.velocity[0].hypot(newest.velocity[1]);
+            if gap[0].hypot(gap[1]) <= SNAP_M + speed * EXTRAPOLATE_MS / 1000.0 {
+                self.gap = gap;
+            }
+        }
+    }
+
+    /// Where it is in a picture drawn at `now`, that shows the time `at` of the world.
+    fn drawn(&self, now: f64, at: f64) -> Option<[f64; 2]> {
+        let [x, y] = between(&self.samples, at)?;
+        let left = (-(now - self.since) / FADE_MS).exp();
+        Some([x + self.gap[0] * left, y + self.gap[1] * left])
+    }
+}
+
 /// Where the page would draw the other players: the rule of `play/page/app.js`, without the picture.
 ///
 /// The player's own character is not here. The page guesses it from the keys and the walls, and that rule only exists
@@ -42,12 +86,13 @@ pub struct Screen {
     newest: u64,
     /// The time of the world less the time here, in milliseconds.
     clock: Option<f64>,
-    others: BTreeMap<EntityId, Vec<Sample>>,
+    others: BTreeMap<EntityId, Other>,
 }
 
 impl Screen {
     /// Takes what the client knows now.
     pub fn hear(&mut self, now: Duration, view: &View) {
+        let shown = self.shows(now);
         let tick = view.tick().0;
         if tick > self.newest {
             self.newest = tick;
@@ -59,22 +104,25 @@ impl Screen {
                 _ => offset,
             });
         }
+        let next = self.shows(now);
+        let now = milliseconds(now);
         let mut others = BTreeMap::new();
         for sighting in view.others() {
             let state = sighting.state;
-            let mut samples = self.others.remove(&state.id).unwrap_or_default();
+            let mut other = self.others.remove(&state.id).unwrap_or_default();
             let at = world_time(sighting.tick.0);
-            if samples.last().is_none_or(|last| last.at < at) {
-                samples.push(Sample {
+            if other.samples.last().is_none_or(|last| last.at < at) {
+                let drawn = shown.and_then(|shown| other.drawn(now, shown));
+                other.hear(Sample {
                     at,
                     position: [state.position.x, state.position.y].map(f64::from),
                     velocity: [state.velocity.x, state.velocity.y].map(f64::from),
                 });
-                if samples.len() > KEPT {
-                    samples.remove(0);
+                if let (Some(drawn), Some(next)) = (drawn, next) {
+                    other.keep(now, next, drawn);
                 }
             }
-            others.insert(state.id, samples);
+            others.insert(state.id, other);
         }
         self.others = others;
     }
@@ -84,11 +132,17 @@ impl Screen {
         Some(milliseconds(now) + self.clock? - BEHIND_MS)
     }
 
-    /// Where each other entity is in a picture of the time `at`. Without those that appeared later than that.
-    pub fn picture(&self, at: f64) -> impl Iterator<Item = (EntityId, [f64; 2])> + '_ {
+    /// Where each other entity is in a picture drawn at `now`, that shows the time `at` of the world. Without those that
+    /// appeared later than that.
+    pub fn picture(
+        &self,
+        now: Duration,
+        at: f64,
+    ) -> impl Iterator<Item = (EntityId, [f64; 2])> + '_ {
+        let now = milliseconds(now);
         self.others
             .iter()
-            .filter_map(move |(&id, samples)| Some((id, between(samples, at)?)))
+            .filter_map(move |(&id, other)| Some((id, other.drawn(now, at)?)))
     }
 }
 
@@ -114,4 +168,94 @@ fn between(samples: &[Sample], at: f64) -> Option<[f64; 2]> {
     let along =
         |axis: usize| before.position[axis] + (next.position[axis] - before.position[axis]) * share;
     Some([along(0), along(1)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture every 10 ms. The states of `path` come every 4 ticks, as in a crowd, without the one that starts at
+    /// `lost`. `path` gives the place and the velocity at a time in seconds. Returns how far each picture is from the
+    /// truth, and how much each step differs from the true one, at most.
+    fn follow(lost: u32, path: impl Fn(f64) -> ([f64; 2], [f64; 2])) -> (f64, f64) {
+        let mut other = Other::default();
+        let mut before: Option<[f64; 2]> = None;
+        let (mut farthest, mut worst_step) = (0.0_f64, 0.0_f64);
+        for step in 0..500_u32 {
+            let now = f64::from(step) * 10.0;
+            let at = now - BEHIND_MS;
+            if step % 20 == 0 && step != lost {
+                let (position, velocity) = path(now / 1000.0);
+                let drawn = other.drawn(now, at);
+                other.hear(Sample {
+                    at: now,
+                    position,
+                    velocity,
+                });
+                if let Some(drawn) = drawn {
+                    other.keep(now, at, drawn);
+                }
+            }
+            let Some(drawn) = other.drawn(now, at) else {
+                continue;
+            };
+            let truth = path(at / 1000.0).0;
+            let gap = [drawn[0] - truth[0], drawn[1] - truth[1]];
+            if let Some(before) = before {
+                worst_step = worst_step.max((gap[0] - before[0]).hypot(gap[1] - before[1]));
+            }
+            before = Some(gap);
+            farthest = farthest.max(gap[0].hypot(gap[1]));
+        }
+        (farthest, worst_step)
+    }
+
+    /// From 14 m/s to 0 in 2 s, from the second 1 on.
+    fn braking(time: f64) -> ([f64; 2], [f64; 2]) {
+        let brakes = (time - 1.0).clamp(0.0, 2.0);
+        let driven = 14.0 * time.min(1.0) + 14.0 * brakes - 3.5 * brakes * brakes;
+        ([driven, 0.0], [14.0 - 7.0 * brakes, 0.0])
+    }
+
+    /// Around a corner of 8 m at 6 m/s.
+    fn cornering(time: f64) -> ([f64; 2], [f64; 2]) {
+        let (sin, cos) = (time * 6.0 / 8.0).sin_cos();
+        ([8.0 * cos, 8.0 * sin], [-6.0 * sin, 6.0 * cos])
+    }
+
+    /// The guess goes straight on, so it overshoots the most when a state is lost while the entity brakes or turns.
+    /// Without the fade, some steps here are 38 cm off, and 1.8 m with a guess of 100 ms.
+    #[test]
+    fn who_brakes_or_turns_does_not_jump_even_when_a_state_is_lost() {
+        for (name, path) in [
+            ("braking", &braking as &dyn Fn(f64) -> _),
+            ("cornering", &cornering),
+        ] {
+            for lost in [u32::MAX, 160, 240, 280, 300] {
+                let (farthest, worst_step) = follow(lost, path);
+                assert!(farthest < 0.5, "{name}, {lost}: {farthest} m away");
+                assert!(
+                    worst_step < 0.12,
+                    "{name}, {lost}: a step of {worst_step} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn who_is_put_elsewhere_is_there_at_once() {
+        let mut other = Other::default();
+        let still = |at, x| Sample {
+            at,
+            position: [x, 0.0],
+            velocity: [0.0; 2],
+        };
+        other.hear(still(0.0, 0.0));
+        for (at, x) in [(200.0, 500.0), (250.0, 500.0)] {
+            let drawn = other.drawn(at, at).unwrap();
+            other.hear(still(at, x));
+            other.keep(at, at, drawn);
+        }
+        assert_eq!(other.drawn(260.0, 250.0), Some([500.0, 0.0]));
+    }
 }

@@ -7,8 +7,8 @@ use worldsim_core::{EntityId, Tick};
 use crate::nearby::Found;
 
 /// How many rounds a crowd may be spread over. With more, a player sees more of the crowd, but hears of each one less
-/// often. A client draws 100 ms in the past, and goes on at the last velocity for 100 ms: up to 4 ticks between two
-/// states of an entity, it moves without a stop.
+/// often. A client draws 100 ms in the past, and goes on at the last velocity for 300 ms: with 4 ticks between two
+/// states of an entity, it moves without a stop even when one of them is lost.
 const ROUNDS: usize = 4;
 
 /// An entity that was not in this many ticks has lost its place. Its client forgets it by then too.
