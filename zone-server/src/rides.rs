@@ -389,6 +389,7 @@ impl Rides {
                 wall.is_none().then_some(spot)
             });
         player.pose = Pose::new(spot.unwrap_or(middle), parked.state.heading);
+        player.up_since = tick;
     }
 
     /// Takes the rides that were left long ago back to their places, once nothing else stands there.

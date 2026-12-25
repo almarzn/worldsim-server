@@ -38,8 +38,9 @@ pub(crate) struct Player {
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
     pub(crate) life: Life,
-    /// The tick at which it appeared or last got up. What it aimed at before, it aimed at from somewhere else.
-    up_since: Tick,
+    /// The tick at which it appeared, last got up or got out of a ride. What it aimed at before, it aimed at from
+    /// somewhere else.
+    pub(crate) up_since: Tick,
     /// The last shot answered.
     answered: ShotNumber,
     /// Accepted, and still to fire.
