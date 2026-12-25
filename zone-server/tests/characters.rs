@@ -58,6 +58,8 @@ enum Mind {
         near: f32,
     },
     Wanders,
+    /// Changes its mind at every tick, so that it always waits for a way. Every other one wanders.
+    Restless,
     /// Each character does one of the three above.
     Any,
 }
@@ -85,6 +87,7 @@ impl Universe for Town {
                 near: 2.0,
             },
             (Mind::Any, _) => Mind::Wanders,
+            (Mind::Restless, _) if seed % 2 == 0 => Mind::Wanders,
             (mind, _) => mind,
         };
         Box::new(Person {
@@ -145,6 +148,11 @@ impl Character for Person {
             },
             Mind::GoesTo { goal, near } => (Go::To { goal, near }, 4.0, USUAL),
             Mind::Wanders => (Go::Wander, 1.5, USUAL),
+            Mind::Restless => {
+                self.saw = !self.saw;
+                let side = if self.saw { 50.0 } else { -50.0 };
+                (Go::AwayFrom(Vec3::new(side, 0.0, 0.0)), 1.5, FLEEING)
+            }
         };
         Order { go, speed, stance }
     }
@@ -482,6 +490,9 @@ fn a_player_cannot_take_a_character() {
     }
     let all = |s: &Simulation| s.walkers().collect::<Vec<_>>();
     assert_eq!(all(&left_alone), all(&attacked));
+    let place = Vec3::default();
+    attacked.enter(&input(taken, 99, east), place);
+    assert_eq!(all(&left_alone), all(&attacked));
     // The one below is a player like any other.
     step(&mut attacked, &[input(FIRST_CHARACTER - 1, 1, east)]);
     assert_eq!(player(&attacked).id, EntityId(FIRST_CHARACTER - 1));
@@ -569,6 +580,21 @@ fn every_wanderer_gets_its_turn_to_search() {
         .iter()
         .zip(&from)
         .filter(|(now, before)| flat(now.position, before.position) < 0.05)
+        .count();
+    assert_eq!(still, 0, "of {}", from.len());
+}
+
+#[test]
+fn those_that_keep_asking_for_a_way_do_not_hold_up_the_others() {
+    let mut simulation = town(square(200.0, &[]), Mind::Restless, 600);
+    let from = characters(&simulation);
+    for _ in 0..80 {
+        step(&mut simulation, &[]);
+    }
+    let still = characters(&simulation)
+        .iter()
+        .zip(&from)
+        .filter(|(now, before)| now.stance == USUAL && flat(now.position, before.position) < 0.05)
         .count();
     assert_eq!(still, 0, "of {}", from.len());
 }
