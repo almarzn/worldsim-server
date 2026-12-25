@@ -7,7 +7,10 @@ mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
 pub use space::{Vec3, ZoneId};
-pub use universe::{Character, Go, Order, Places, Sense, Signs, Universe};
+pub use universe::{
+    Character, Errand, ErrandId, ErrandKind, Go, LookId, Order, Places, Sense, Sight, Signs,
+    TopicId, Universe, Word,
+};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 
