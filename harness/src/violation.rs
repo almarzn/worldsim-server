@@ -9,10 +9,12 @@ pub struct RuleNumber(pub u8);
 impl RuleNumber {
     /// The rule that a forbidden edge breaks, when one speaks about it.
     pub(crate) fn for_edge(from: Layer, to: Layer, to_dir: &str) -> Option<Self> {
-        use Layer::{FastRules, IoPart, Kernel, Mapping, SlowModule, TickPart};
+        use Layer::{FastRules, IoPart, Kernel, Mapping, ModuleProgram, SlowModule, TickPart};
         let number = match (from, to) {
             (SlowModule, SlowModule) => 15,
             (SlowModule, _) => 10,
+            // It is part of the universe already, so rule 1 would not say what is wrong.
+            (ModuleProgram, FastRules) => return None,
             (FastRules, FastRules | SlowModule) => 2,
             (_, FastRules | SlowModule) => 1,
             (Layer::EdgeProgram, Mapping) => 13,
