@@ -317,16 +317,25 @@ fn an_errand_that_ends_is_sent_again_but_not_at_once() {
 }
 
 #[test]
-fn the_outcome_of_an_intention_can_come_before_it() {
-    let mut town = patrolled(1);
+fn an_outcome_read_before_its_intention_still_ends_it() {
+    // What another run of this town sends first.
+    let mut other = patrolled(1);
+    other.call(1, at(0.0, 0.0));
+    other.wait(1);
+    let first = other.sent_to(1)[0].clone();
+
+    let mut town = Town::new();
+    town.wait(1);
     town.call(1, at(0.0, 0.0));
     town.wait(1);
-    let first = town.sent_to(1)[0].clone();
-    town.restart();
-    // The new instance reads the outcome among the rest.
     town.end(&first, Ending::Done);
+    town.wait(1);
+    let word = WorldMessage::Intention(first);
+    town.network.inject(&word.subject(), &word.encode());
+    town.patrol(1, at(10.0, 0.0));
+    // It is over, so another one goes 5 s after the first, not the 25 s that an open one would get.
     town.wait(6);
-    assert_eq!(town.sent_to(1).len(), 2);
+    assert_eq!(town.sent_to(1).len(), 1);
 }
 
 #[test]
@@ -415,4 +424,37 @@ fn a_case_keeps_the_number_that_officers_were_sent_with() {
     town.wait(1);
     assert_eq!(town.cases().len(), 1);
     assert_eq!(town.cases()[0].number, number);
+}
+
+#[test]
+fn a_late_sighting_that_fills_a_gap_does_not_lower_a_level() {
+    let mut town = Town::new();
+    let mut late = Vec::new();
+    for _ in 0..2 {
+        town.seen(1, 1, at(0.0, 0.0));
+        town.wait(6);
+        late.push(town.sighting(1, at(0.0, 0.0)));
+        town.wait(6);
+    }
+    town.seen(1, 1, at(0.0, 0.0));
+    town.wait(1);
+    assert_eq!(levels(&town), [Level::Manhunt]);
+    for sighting in late {
+        town.event("suspect_seen", 1, at(0.0, 0.0), Some(sighting));
+    }
+    town.wait(1);
+    assert_eq!(town.cases()[0].reports, 5);
+    assert_eq!(levels(&town), [Level::Manhunt]);
+}
+
+#[test]
+fn an_old_word_that_comes_again_does_not_keep_an_officer() {
+    let mut town = Town::new();
+    let word = WorldMessage::Event(town.event("on_patrol", 1, at(0.0, 0.0), None));
+    town.wait(25);
+    town.network.inject(&word.subject(), &word.encode());
+    town.wait(10);
+    town.call(1, at(0.0, 0.0));
+    town.wait(1);
+    assert_eq!(town.said().count(), 0);
 }
