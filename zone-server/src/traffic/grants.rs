@@ -9,7 +9,7 @@ use super::{STANDSTILL, driving, rider::Rider, road::Road, seconds};
 
 /// After this long in vain, a ride that only waits for held turns keeps others off the turns that cross them, so
 /// that a steady flow cannot starve it.
-const PATIENCE: u32 = seconds(10);
+const PATIENCE: u32 = seconds(5);
 /// A ride that finds no room for this long picks another way, so that a ring of full lanes comes apart.
 const THINKS_AGAIN: u32 = seconds(10);
 
