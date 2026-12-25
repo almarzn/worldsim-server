@@ -1,7 +1,7 @@
 //! The real client against the real gateway, on a network in memory that goes wrong.
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{EntityId, EntityState, Tick, Vec3};
 use worldsim_gateway::{Config, Gateway};
@@ -23,12 +23,20 @@ struct Server {
     address: SocketAddr,
 }
 
-/// A zone that only knows who sent input, and stands each entity one meter from the one before.
+/// A zone that only knows who sent input, and stands each entity one meter from the one before. It does two things
+/// as a zone server does: it ignores input sent before the player saw a tick since its load, and it removes an entity
+/// that has had no input for 10 s.
 struct Zone {
     socket: MemorySocket,
     gateways: Vec<SocketAddr>,
     entities: Vec<ZoneEntity>,
+    /// When each entity last had input.
+    heard: BTreeMap<EntityId, Duration>,
+    /// The tick that it started at.
+    load: Tick,
     silent: bool,
+    /// No input reaches it.
+    deaf: bool,
 }
 
 struct World {
@@ -65,12 +73,7 @@ impl World {
             })
             .collect();
         Self {
-            zone: Zone {
-                socket: net.socket(zone_address),
-                gateways: Vec::new(),
-                entities: Vec::new(),
-                silent: false,
-            },
+            zone: Zone::start(net.socket(zone_address), now),
             net,
             now,
             servers,
@@ -116,7 +119,23 @@ impl World {
     }
 }
 
+fn tick_at(now: Duration) -> Tick {
+    Tick(u64::try_from(now.as_millis() / 50).unwrap())
+}
+
 impl Zone {
+    fn start(socket: MemorySocket, now: Duration) -> Self {
+        Self {
+            socket,
+            gateways: Vec::new(),
+            entities: Vec::new(),
+            heard: BTreeMap::new(),
+            load: tick_at(now),
+            silent: false,
+            deaf: false,
+        }
+    }
+
     fn step(&mut self, now: Duration) {
         while let Some((from, bytes)) = self.socket.receive() {
             match ToZone::decode(&bytes).unwrap() {
@@ -129,15 +148,24 @@ impl Zone {
                     entity,
                     connection,
                     sequence,
+                    seen,
                     ..
-                } => self.apply(entity, connection, sequence),
+                } => {
+                    if !self.deaf && seen >= self.load {
+                        self.heard.insert(entity, now);
+                        self.apply(entity, connection, sequence);
+                    }
+                }
             }
         }
+        let heard = &self.heard;
+        self.entities
+            .retain(|one| now.saturating_sub(heard[&one.state.id]) < 10 * SECOND);
         // One tick each 50 ms.
         if self.silent || now.as_millis() % 50 != 0 {
             return;
         }
-        let tick = Tick(u64::try_from(now.as_millis() / 50).unwrap());
+        let tick = tick_at(now);
         let states = self.entities.clone();
         for datagram in (FromZone::States { tick, states }).encode() {
             for &gateway in &self.gateways {
@@ -257,4 +285,65 @@ fn a_client_whose_address_changes_is_back_at_once() {
     world.run(SECOND / 2);
     assert_eq!(world.connection(n), Connection::Connected);
     assert!(world.sees_all(n));
+}
+
+#[test]
+fn players_appear_in_an_empty_zone() {
+    let mut world = World::new(bad_network(), 1);
+    world.connect(1, 0);
+    world.run(SECOND);
+    assert!(world.sees_all(0));
+}
+
+#[test]
+fn players_come_back_by_themselves_when_the_zone_restarts_empty() {
+    let mut world = World::new(bad_network(), 1);
+    for entity in 1..=3 {
+        world.connect(entity, 0);
+    }
+    world.run(2 * SECOND);
+    for down in [3 * SECOND, SECOND / 2, SECOND / 10] {
+        world.zone.silent = true;
+        world.run(down);
+        world.zone = Zone::start(world.net.socket(address(100)), world.now);
+        world.run(2 * SECOND);
+        for n in 0..3 {
+            assert_eq!(world.connection(n), Connection::Connected);
+            assert!(world.sees_all(n), "client {n} after {down:?}");
+        }
+    }
+}
+
+/// Alone or not, a player whose phone sleeps long enough to be removed is back when it wakes.
+#[test]
+fn a_player_removed_for_silence_plays_again() {
+    for others in [0, 1] {
+        let mut world = World::new(bad_network(), 1);
+        world.connect(1, 0);
+        for entity in 0..others {
+            world.connect(2 + entity, 0);
+        }
+        world.run(2 * SECOND);
+        let (client, socket) = world.clients.remove(0);
+        world.run(12 * SECOND);
+        assert_eq!(world.zone.entities.len(), usize::try_from(others).unwrap());
+        world.clients.insert(0, (client, socket));
+        world.run(2 * SECOND);
+        assert_eq!(world.connection(0), Connection::Connected);
+        assert!(world.sees_all(0), "with {others} others");
+    }
+}
+
+/// The zone can also remove a player who is still connected, when its input stops reaching the zone.
+#[test]
+fn a_player_whose_input_was_lost_on_the_way_to_the_zone_plays_again() {
+    let mut world = World::new(Faults::NONE, 1);
+    world.connect(1, 0);
+    world.run(2 * SECOND);
+    world.zone.deaf = true;
+    world.run(12 * SECOND);
+    assert_eq!(world.zone.entities.len(), 0);
+    world.zone.deaf = false;
+    world.run(SECOND);
+    assert!(world.sees_all(0));
 }

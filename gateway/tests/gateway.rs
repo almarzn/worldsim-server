@@ -563,6 +563,26 @@ fn each_player_of_a_crowd_stays_within_its_budget_and_none_starves() {
 }
 
 #[test]
+fn a_player_without_an_entity_learns_the_tick_of_the_zone() {
+    let mut run = run();
+    run.join(1, 1);
+    let nothing = |tick| ToClient::State {
+        tick: Tick(tick),
+        applied: None,
+        entities: Vec::new(),
+    };
+    run.heard();
+    run.pass(Duration::from_millis(200));
+    assert_eq!(run.heard_by(address(1)), [ToClient::Alive], "no zone yet");
+    let round = run.tick(100, Vec::new());
+    assert_eq!(round, [(address(1), nothing(100))]);
+    let round = run.tick(101, vec![entity(2, 0.0, 0.0)]);
+    assert_eq!(round, [(address(1), nothing(101))]);
+    // The same tick again is not news.
+    assert_eq!(run.tick(101, Vec::new()), []);
+}
+
+#[test]
 fn something_arrives_every_200_ms_and_a_silent_zone_disconnects_nobody() {
     let mut run = run();
     let session = run.join(1, 1);

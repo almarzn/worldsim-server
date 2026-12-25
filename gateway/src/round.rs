@@ -28,6 +28,8 @@ pub(crate) struct Heards {
     entities: BTreeMap<EntityId, Heard>,
     fresh: BTreeSet<EntityId>,
     newest: Tick,
+    /// A tick later than any before came since the last round, with entities or without.
+    ticked: bool,
 }
 
 impl Heards {
@@ -35,7 +37,10 @@ impl Heards {
         if tick.0 + LATE < self.newest.0 {
             return;
         }
-        self.newest = self.newest.max(tick);
+        if tick > self.newest {
+            self.newest = tick;
+            self.ticked = true;
+        }
         for entity in states {
             let id = entity.state.id;
             if self
@@ -62,12 +67,13 @@ impl Heards {
     }
 
     pub(crate) fn has_news(&self) -> bool {
-        !self.fresh.is_empty()
+        self.ticked || !self.fresh.is_empty()
     }
 
     /// What this round may send. It takes the news: the next round only has what comes after.
     pub(crate) fn round(&mut self) -> Round {
         let newest = self.newest;
+        self.ticked = false;
         self.entities
             .retain(|_, heard| heard.tick.0 + FORGOTTEN >= newest.0);
         let mut shares = Vec::with_capacity(self.fresh.len());
@@ -82,6 +88,7 @@ impl Heards {
         }
         let total: usize = shares.iter().map(|share| share.size).sum();
         Round {
+            newest,
             // At least 1, so that it can divide.
             typical_size: (total / shares.len().max(1)).max(1),
             nearby: Nearby::build(points),
@@ -141,6 +148,7 @@ fn length(tick: Tick, applied: Option<Sequence>, entities: Vec<EntityState>) -> 
 }
 
 pub(crate) struct Round {
+    newest: Tick,
     shares: Vec<Share>,
     nearby: Nearby,
     typical_size: usize,
@@ -161,8 +169,14 @@ impl Round {
         header: usize,
         found: &mut Vec<Found>,
     ) -> Vec<Vec<u8>> {
+        // A player with no entity still has to learn the tick: the zone ignores input from before it last loaded.
         let Some(own) = heard.own(entity) else {
-            return Vec::new();
+            return ToClient::State {
+                tick: self.newest,
+                applied: None,
+                entities: Vec::new(),
+            }
+            .encode();
         };
         let applied = own
             .entity
