@@ -316,7 +316,9 @@ pub trait SnapshotStore {
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
-If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
+If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
+
+If one NATS machine loses power, a program gives up on it after 1.5 s, and is connected to another within 2.5 s. If that machine led a stream, NATS elects another leader first. Storing a message then took up to 7.5 s in our tests.
 
 ## What is kept where
 
@@ -349,6 +351,8 @@ One bus, three branches of subjects. The message type always comes second, so a 
 - `world.murder.*` returns every murder, `world.*.gang-7` the whole story of one gang.
 - Messages use Protobuf, through the Rust library `prost`.
 - A module that restarts picks up where it stopped, and tolerates receiving the same message twice.
+- A module holds 100 messages without an answer at most, and has 5 s to answer each. A zone server holds 1,000.
+- The bus recognizes a copy for 2 minutes. A later copy reaches the readers again.
 
 ### Intentions
 
@@ -357,10 +361,10 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
+- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and says nothing more about it. It remembers how it ended for 15 s more, until the deadline has passed on every clock. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
 
 - **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
-- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs must agree to within a few seconds, well under the 15 s.
+- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs, NATS servers included, must agree to within 5 s, well under the 15 s. An intention that says it left more than 5 s after the bus stored it is refused.
 
 An intention reaches every zone server. The one that has the character carries it out.
 
@@ -371,10 +375,13 @@ An intention reaches every zone server. The one that has the character carries i
 | A module waits a while after the zones have stopped, then reads what the bus holds | A zone carries out what the module gave up on, or an outcome is ignored |
 | A zone keeps every intention until it stops carrying it out, and a new server reads the recent ones again | Nobody carries it out |
 | A zone carries nothing out in the last 15 s | The character does what the module gave up on |
-| The saved state of the character says how the intention ended, until the deadline | It is carried out twice |
+| The saved state of the character says how the intention ended, until 15 s after the deadline | It is carried out twice, or a zone whose clock is behind says that something done has expired |
+| A zone ends nothing once the deadline has passed | It forgot that the character did it, and says that it expired |
 | A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
 
 The model in `proofs/intention` breaks as soon as one is removed.
+
+The check of the clock is not in the model. The tests of the bus cover it: without it, an intention from a clock that runs ahead stays alive for longer than its lifetime.
 
 **One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
@@ -593,7 +600,7 @@ Five protocols are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+| Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code.
 
@@ -605,6 +612,7 @@ They live in [rules.md](rules.md).
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
+- [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.

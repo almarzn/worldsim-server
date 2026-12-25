@@ -13,7 +13,7 @@ Five protocols can lose, duplicate or separate entities, cut a player off, or ca
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
-| `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once | "Bus" and "Intentions" |
+| `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 
 ## Run
 
@@ -45,6 +45,11 @@ Never remove a promise, a message loss or a zone to make a run pass.
 
 | Model | Code | Compared at |
 |---|---|---|
-| `Intention.tla`, the module side | `world-messages/src/open_intentions.rs` | `76f7ee5` |
+| `Intention.tla`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
+| `Intention.tla`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
+| `Gateway.tla`, the gateway side, without shots nor crossings | `gateway/src/lib.rs`, `gateway/src/round.rs` | `125a8d1` |
+| `Gateway.tla`, the zone side, without shots nor crossings | `zone-server/src/simulation.rs` | `43700a1` |
+
+`Gateway.tla` does not know yet that a connection takes over with its first input, nor that the gateway tells the earlier one it was replaced. Only the tests in `gateway/tests` cover that.
 
 No other code implements these protocols yet. When it does, list here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
