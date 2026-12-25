@@ -402,14 +402,10 @@ impl Police {
                 clue.level = clue.level.max(case.level);
             }
         }
-        // A closed case goes whole, so that what is left groups as before.
-        for (key, &index) in &case_of {
-            let case = &cases[index];
-            if !case.is_open(now) && since(now, case.sighting.seen_at) > Self::REMEMBERS {
-                self.clues.remove(key);
-            }
-        }
-        cases.retain(|case| since(now, case.sighting.seen_at) <= Self::REMEMBERS);
+        // Long closed. A case goes whole, so that what is left groups as before.
+        let old = |case: &Case| since(now, case.sighting.seen_at) > Self::REMEMBERS;
+        self.clues.retain(|key, _| !old(&cases[case_of[key]]));
+        cases.retain(|case| !old(case));
         self.cases = cases;
     }
 }
