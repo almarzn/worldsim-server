@@ -2366,6 +2366,11 @@ dependencies = [
 [[package]]
 name = "worldsim-zone-server"
 version = "0.1.0"
+dependencies = [
+ "worldsim-core",
+ "worldsim-navigation",
+ "worldsim-network",
+]
 
 [[package]]
 name = "worldsim-zones"
