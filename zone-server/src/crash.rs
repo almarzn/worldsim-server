@@ -5,7 +5,7 @@ use worldsim_core::{Ride, RideState, TICKS_PER_SECOND, Vec3};
 
 use crate::{
     World,
-    judge::{clear, hangs},
+    judge::{CLIMBS, clear, hangs},
     walk::on_ground_within,
 };
 
@@ -25,8 +25,8 @@ const LEVEL: f32 = 2.0;
 const STRIDE: f32 = 0.7;
 /// How fast a ride that was hit loses speed, in meters per second, per second.
 const SLIDES: f32 = 6.0;
-/// How far the ground may go up or down in one tick under a ride that slides, in meters.
-const STEP: f32 = 1.0;
+/// How far the ground may go down in one tick under a ride that slides, in meters.
+const DROPS: f32 = 1.0;
 /// In seconds.
 #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
 const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
@@ -144,7 +144,10 @@ pub(crate) fn crash(one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
     let closing = (was.x - its.x) * x + (was.y - its.y) * y;
     let toward = |velocity: Vec3| (velocity.x * x + velocity.y * y).abs();
     let slower = toward(was).min(toward(its));
-    if depth <= BRUSH || (closing <= GENTLE && depth <= STUCK + slower * TICK) {
+    // At most half of a ride, so that they never pass through each other.
+    let half = one.ride.width.min(other.ride.width) / 2.0;
+    let stuck = (STUCK + slower * TICK).min(half);
+    if depth <= BRUSH || (closing <= GENTLE && depth <= stuck) {
         return None;
     }
     let weight = |placed: &Placed| placed.ride.length * placed.ride.width;
@@ -226,7 +229,7 @@ pub(crate) fn slide(world: &World, placed: &mut Placed) -> bool {
 
 /// Puts a ride at `position`, on the ground there, if it can stand there.
 pub(crate) fn stands(world: &World, placed: &mut Placed, position: Vec3) -> bool {
-    let Some(z) = on_ground_within(world.collisions.as_ref(), position, STEP, STEP) else {
+    let Some(z) = on_ground_within(world.collisions.as_ref(), position, CLIMBS, DROPS) else {
         return false;
     };
     let ground = Vec3 { z, ..position };

@@ -881,10 +881,10 @@ fn a_ride_drops_off_a_ledge_however_slowly_and_does_not_climb_it() {
     // Onto the face of the drop, where nobody stands.
     let face = Vec3::new(62.1, 10.0, 1.0);
     game.take_to(RIDE, face, 0.0);
-    // Its back wheels still stand on the top.
+    // Its back still stands on the top.
     game.take_to(RIDE, Vec3::new(61.5, 10.0, 1.15), 0.0);
     game.take_to(RIDE, face, 0.0);
-    // So it hangs there until they are over the edge, too.
+    // So it hangs there until all of it is over the edge.
     game.take_to(RIDE, Vec3::new(63.0, 10.0, 0.7), 0.0);
     assert!(game.state(RIDE).position.z > 1.0);
     game.take_to(RIDE, Vec3::new(61.5, 10.0, 1.15), 0.0);
@@ -1018,7 +1018,7 @@ fn a_late_ride_is_shown_in_no_wall_and_not_under_the_ground() {
         let state = game.state(RIDE);
         // It says that it falls, too.
         let falls = Vec3 {
-            z: -10.0,
+            z: state.velocity.z - 0.4,
             ..state.velocity
         };
         game.say(RIDE, ahead(&state, 1.4), falls, 0.0);
@@ -1029,5 +1029,95 @@ fn a_late_ride_is_shown_in_no_wall_and_not_under_the_ground() {
         assert!(ride.position.x + half <= WALL_X - 1.0 + 0.06, "{ride:?}");
         assert!(ride.position.z.abs() < 0.01, "{ride:?}");
         assert_eq!(driver, ride.position);
+    }
+}
+
+#[test]
+fn a_ride_leaves_a_dock_at_an_angle() {
+    const TOP: f32 = 1.0;
+    // The dock is solid, and ends at 40 m.
+    for degrees in [0.0_f32, 45.0, 60.0] {
+        let mut ground = geometry(&[[-420.0, -30.0, 420.0, 30.0]], &[]);
+        ground.obstacles = vec![Block::new((-190.0, 0.0), (230.0, 30.0), 0.0).up_to(TOP)];
+        let mut world = world(&ground, walker());
+        world.start.z = TOP;
+        let ends = [-400.0, 0.0].map(|x| Vec3::new(x, 10.0, TOP));
+        let way = Way {
+            line: ends.to_vec(),
+            ends: [1, 2],
+            speed: 14.0,
+            both_ways: true,
+        };
+        world.lanes = Lanes::along(&[way]).expect("a road");
+        let mut game = Game::within(world, Box::new(Roads), 1);
+        let ride = game.state(RIDE).position;
+        let input = game.input(DRIVER, None, None);
+        let beside = Vec3::new(ride.x, ride.y + 2.0, TOP);
+        game.simulation.enter(&input, beside);
+        game.idle(Some(RIDE));
+        let heading = degrees.to_radians();
+        game.take_to(RIDE, Vec3::new(35.0, -25.0, TOP), 0.0);
+        game.take_to(RIDE, Vec3::new(35.0, -25.0, TOP), heading);
+        let placed = game.placed(DRIVER);
+        let mut at = game.state(RIDE).position;
+        let (mut goes, mut falls) = (0.0_f32, 0.0_f32);
+        while at.x < 48.0 {
+            goes = (goes + 5.0 * TICK).min(10.0);
+            falls += 9.81 * TICK;
+            at.x += goes * heading.cos() * TICK;
+            at.y += goes * heading.sin() * TICK;
+            let floor = if at.x < 40.0 { TOP } else { 0.0 };
+            at.z -= falls * TICK;
+            if at.z <= floor {
+                (at.z, falls) = (floor, 0.0);
+            }
+            let velocity = Vec3::new(goes * heading.cos(), goes * heading.sin(), -falls);
+            game.say(RIDE, at, velocity, heading);
+            assert_eq!(game.placed(DRIVER), placed, "{degrees} at {at:?}");
+        }
+        assert!(game.state(RIDE).position.z.abs() < 0.01);
+    }
+}
+
+#[test]
+fn a_fall_that_it_makes_up_gives_a_ride_no_speed() {
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    game.wait(Some(RIDE), 9);
+    let (at, placed) = (game.state(RIDE).position, game.placed(DRIVER));
+    game.say(RIDE, at, Vec3::new(0.0, 0.0, -30.0), 0.0);
+    assert_ne!(game.placed(DRIVER), placed);
+    let placed = game.placed(DRIVER);
+    game.say(RIDE, at, Vec3::new(0.0, 0.0, -0.4), 0.0);
+    assert_eq!(game.placed(DRIVER), placed);
+    game.say(RIDE, at, Vec3::new(20.0, 0.0, 0.0), 0.0);
+    assert_ne!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn a_late_ride_is_not_shown_on_top_of_a_low_wall() {
+    let mut ground = geometry(&[[-420.0, -30.0, 420.0, 30.0]], &[]);
+    ground.obstacles = vec![Block::new((0.0, 20.5), (400.0, 0.5), 0.0).up_to(0.9)];
+    let mut world = world(&ground, walker());
+    world.lanes = road();
+    let mut game = Game::within(world, Box::new(Roads), 1);
+    game.board(DRIVER, RIDE);
+    let x = game.state(RIDE).position.x;
+    game.take_to(RIDE, Vec3::new(x, -28.0, 0.0), 0.0);
+    // It slides sideways.
+    let mut goes = 0.0_f32;
+    while game.state(RIDE).position.y + goes * TICK < 20.0 - WIDTH / 2.0 {
+        let at = game.state(RIDE).position;
+        goes = (goes + 0.25).min(28.0);
+        let to = Vec3::new(x, at.y + goes * TICK, 0.0);
+        game.say(RIDE, to, Vec3::new(0.0, goes, 0.0), 0.0);
+    }
+    for _ in 0..4 {
+        game.idle(Some(RIDE));
+        let shown = game.state(RIDE).position;
+        assert!(
+            shown.y < 20.0 - WIDTH / 2.0 + 0.1 && shown.z.abs() < 0.01,
+            "{shown:?}"
+        );
     }
 }

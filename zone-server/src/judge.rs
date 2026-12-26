@@ -10,16 +10,18 @@ use crate::{World, walk::on_ground_within};
 /// zone do not count the same ticks.
 const SPEED_SLACK: f32 = 1.1;
 const GAIN_SLACK: f32 = 1.25;
+/// In meters per second, per second.
+const GRAVITY: f32 = 9.81;
 /// How far above the ground a motion may say that the ride is, and how far below, in meters.
 const ABOVE: f32 = 3.0;
 const BELOW: f32 = 1.0;
 /// The overlap with a wall that still counts as touching, in meters: what is on the wire is rounded.
 const SCRAPE: f32 = 0.05;
-/// How much higher than the way of its middle the back or the front of a ride can stand at the top of a ledge, in meters.
+/// How much higher or lower than its middle a corner of a ride can stand at the top of a ledge, in meters.
 const CREST: f32 = 0.25;
 /// How far the ground may go up and down from one place on the way to the next, in meters. They are a quarter of the
 /// width of the ride apart, so it climbs any ground flat enough to stand on, but not onto a low wall.
-const CLIMBS: f32 = 0.5;
+pub(crate) const CLIMBS: f32 = 0.5;
 const DROPS: f32 = 3.0;
 
 /// Judges one motion of a ride. The same calls give the same answers (rule 23).
@@ -59,17 +61,19 @@ impl Judge for Speeds {
         if !(far.is_finite() && speed.is_finite() && motion.heading.is_finite()) || speed > top {
             return None;
         }
-        // What it falls faster costs the engine nothing.
+        // Gravity makes it fall, not its engine.
         let climbs = |v: Vec3| {
             length(Vec3 {
                 z: v.z.max(0.0),
                 ..v
             })
         };
-        let gained = (speed - length(from.velocity))
-            .min(climbs(motion.velocity) - climbs(from.velocity))
-            .max(0.0);
-        let needed = (far / top).max(gained / (GAIN_SLACK * ride.most_gains));
+        let falls = |v: Vec3| (-v.z).max(0.0);
+        let gained = climbs(motion.velocity) - climbs(from.velocity);
+        let fell = falls(motion.velocity) - falls(from.velocity);
+        let needed = (far / top)
+            .max(gained / (GAIN_SLACK * ride.most_gains))
+            .max(fell / (GAIN_SLACK * ride.most_gains.max(GRAVITY)));
         (needed <= time).then_some(needed)
     }
 }
@@ -139,7 +143,7 @@ fn leads_to(world: &World, ride: &Ride, was: Vec3, motion: &Motion) -> Option<f3
 
 /// How high a ride that comes from the height `was` is with its middle over `ground`.
 ///
-/// Past a ledge, it hangs on the top until its other end is over, too. On the ground below, a part of it would be inside
+/// Past a ledge, it hangs on the top until all of it is over. On the ground below, a part of it would be inside
 /// the ledge, and the engine of the client would push it out again and again.
 pub(crate) fn hangs(
     collisions: &dyn Collisions,
@@ -148,19 +152,28 @@ pub(crate) fn hangs(
     heading: f32,
     was: f32,
 ) -> f32 {
+    let steep = !has_ground(collisions, ground);
+    if !steep && was - ground.z <= CLIMBS - CREST {
+        return ground.z;
+    }
     ends(collisions, ride, Vec3 { z: was, ..ground }, heading)
-        .filter(|top| top - ground.z > CLIMBS || !has_ground(collisions, ground))
+        .filter(|top| steep || top - ground.z > CLIMBS)
         .map_or(ground.z, |top| top.max(ground.z))
 }
 
-/// The ground that the back or the front of a ride stands on, if it is about as high as `middle`.
+/// The highest ground that a corner of a ride stands on, if it is about as high as `middle`.
 fn ends(collisions: &dyn Collisions, ride: &Ride, middle: Vec3, heading: f32) -> Option<f32> {
     let (sin, cos) = heading.sin_cos();
-    [-ride.length / 2.0, ride.length / 2.0]
+    let (long, wide) = (ride.length / 2.0, ride.width / 2.0);
+    [(-long, -wide), (-long, wide), (long, -wide), (long, wide)]
         .into_iter()
-        .filter_map(|along| {
-            let end = Vec3::new(middle.x + cos * along, middle.y + sin * along, middle.z);
-            on_ground_within(collisions, end, CREST, CREST)
+        .filter_map(|(ahead, left)| {
+            let corner = Vec3::new(
+                middle.x + cos * ahead - sin * left,
+                middle.y + sin * ahead + cos * left,
+                middle.z,
+            );
+            on_ground_within(collisions, corner, CREST, CREST)
         })
         .reduce(f32::max)
 }

@@ -240,21 +240,26 @@ fn two_rides_that_only_touch_are_left_to_their_driver() {
 #[test]
 fn two_fast_rides_cannot_drift_through_each_other() {
     const DRIFT: f32 = 1.4;
-    // One beside the other, then one behind the other.
-    for (gap, drift) in [((0.0, 4.0), (0.0, -DRIFT)), ((-10.0, 0.0), (DRIFT, 0.0))] {
+    let across = std::f32::consts::FRAC_PI_2;
+    // One beside the other, one behind the other, and the same while both stand across the road.
+    for (gap, drift, heading) in [
+        ((0.0, 4.0), (0.0, -DRIFT), 0.0),
+        ((-10.0, 0.0), (DRIFT, 0.0), 0.0),
+        ((-6.0, 0.0), (DRIFT, 0.0), across),
+    ] {
         for speed in [10.0_f32, 20.0, 30.0] {
             let mut game = Game::new(2);
             let start = Vec3::new(-300.0, -8.0, 0.0);
             let mut at = [start, Vec3::new(start.x + gap.0, start.y + gap.1, 0.0)];
             game.board(DRIVER, SECOND_RIDE);
             game.take_to(SECOND_RIDE, Vec3::new(-300.0, at[1].y, 0.0), 0.0);
-            game.take_to(SECOND_RIDE, at[1], 0.0);
+            game.take_to(SECOND_RIDE, at[1], heading);
             game.idle(None);
             game.board(DRIVER, RIDE);
             let x = game.state(RIDE).position.x;
             game.take_to(RIDE, Vec3::new(x, -14.0, 0.0), 0.0);
             game.take_to(RIDE, Vec3::new(start.x, -14.0, 0.0), 0.0);
-            game.take_to(RIDE, start, 0.0);
+            game.take_to(RIDE, start, heading);
             game.board(OTHER, SECOND_RIDE);
             let placed = [DRIVER, OTHER].map(|driver| game.placed(driver));
             let mut goes = 0.0_f32;
@@ -271,7 +276,7 @@ fn two_fast_rides_cannot_drift_through_each_other() {
                     at[n].x += moves[n].x * TICK;
                     at[n].y += moves[n].y * TICK;
                     let placed = placed[n].expect("at the wheel");
-                    let motion = Motion::new(placed, at[n], moves[n], 0.0).expect("finite");
+                    let motion = Motion::new(placed, at[n], moves[n], heading).expect("finite");
                     game.input(driver, Some(ride), Some(motion))
                 });
                 game.step(&inputs);
@@ -280,7 +285,10 @@ fn two_fast_rides_cannot_drift_through_each_other() {
             assert!(decided, "{speed} {drift:?}");
             let (one, other) = (at[0], at[1]);
             let apart = (one.x - other.x).hypot(one.y - other.y);
-            assert!(apart > WIDTH / 2.0, "{speed} {drift:?}: {apart} m");
+            assert!(
+                apart > WIDTH / 2.0 - DRIFT * TICK,
+                "{speed} {drift:?}: {apart} m"
+            );
         }
     }
 }

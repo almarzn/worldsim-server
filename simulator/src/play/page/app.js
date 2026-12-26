@@ -625,7 +625,7 @@ function bump(now) {
       Math.abs(east * touch.x + north * touch.y),
       Math.abs(car.east * touch.x + car.north * touch.y),
     );
-    const stuck = touch.depth > STUCK_M + (slower * TICK_MS) / 1000;
+    const stuck = touch.depth > Math.min(STUCK_M + (slower * TICK_MS) / 1000, CAR_WIDE_M / 2);
     if (closing <= (stuck ? 0 : GENTLE)) continue;
     tellMotion();
     // Both weigh the same here.
