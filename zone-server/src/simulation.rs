@@ -564,15 +564,16 @@ impl Simulation {
                     player.motion = input.motion;
                     player.take_shots(&input.shots);
                 }
+            } else if input.seen < self.loaded {
+                // Meant for another world.
             } else if let Some(&at) = waiting.get(&input.entity) {
                 if input.number() > new[at].number() {
                     new[at] = input;
                 }
-            } else if input.seen >= self.loaded
-                && self
-                    .left
-                    .get(&input.entity)
-                    .is_none_or(|&since| input.seen >= since)
+            } else if self
+                .left
+                .get(&input.entity)
+                .is_none_or(|&since| input.seen >= since)
             {
                 waiting.insert(input.entity, new.len());
                 new.push(input);
