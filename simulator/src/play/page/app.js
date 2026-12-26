@@ -496,11 +496,15 @@ const LETS_GO_MS = 700;
 // the page shows. Its answer comes within WAITS_MS, or there was none.
 const BRUSH_M = 0.15;
 const BOUNCE = 0.2;
+// Slower than this, two cars only touch, up to an overlap of STUCK_M and what they cover in a tick.
+const GENTLE = 1.5; // meters per second
+const STUCK_M = 0.3;
 const SLIDES = 6; // meters per second, per second
 const WAITS_MS = 400;
 const HOP_M = 5; // from the middle of a car
 const MOST_LEAD_MS = 200;
 const LEAD_CHANGES = 0.3;
+const LEAD_SETTLES_MS = 1000;
 const HOP_AGAIN_MS = 1000;
 // Those that a player can take. The others belong to the traffic.
 const FIRST_PARKED = 2 ** 52 + 2 ** 51 + 2 ** 50;
@@ -616,7 +620,9 @@ function bump(now) {
     if (!touch || touch.depth <= BRUSH_M) continue;
     const { east, north } = goesTo();
     const closing = (east - car.east) * touch.x + (north - car.north) * touch.y;
-    if (closing <= 0) continue;
+    const slower = Math.min(Math.hypot(east, north), Math.hypot(car.east, car.north));
+    const stuck = touch.depth > STUCK_M + (slower * TICK_MS) / 1000;
+    if (closing <= (stuck ? 0 : GENTLE)) continue;
     tellMotion();
     // Both weigh the same here.
     const push = ((1 + BOUNCE) * closing) / 2;
@@ -910,7 +916,9 @@ function lead(elapsed) {
   const goal = wheel ? Math.min(MOST_LEAD_MS, state?.age ?? 0) : -BEHIND_MS;
   // Slowly, so that the cars do not jump.
   const most = elapsed * LEAD_CHANGES;
-  leads += Math.max(-most, Math.min(most, goal - leads));
+  // The age changes with each packet. Followed at once, the cars would speed up and slow down all the time.
+  const gently = ((goal - leads) * elapsed) / LEAD_SETTLES_MS;
+  leads += Math.max(-most, Math.min(most, gently));
 }
 
 function drawnAt(other) {

@@ -18,7 +18,7 @@ use worldsim_core::{
     Board, EntityId, EntityState, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId, Tick,
     Traffic, Universe, Vec3, Wish,
 };
-use worldsim_navigation::{Lanes, Way};
+use worldsim_navigation::{Geometry, Lanes, Mesh, Way};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{
     Blocks, Blow, FIRST_PARKED, FIRST_RIDE, Following, Input, Judge, Limits, Simulation, Speeds,
@@ -436,18 +436,40 @@ fn the_bank_holds_no_more_than_half_a_second() {
 }
 
 #[test]
-fn silence_stops_the_ride_where_it_is() {
+fn others_see_a_ride_go_on_while_a_motion_is_late_then_silence_stops_it_where_it_is() {
     let mut game = Game::new(1);
     game.board(DRIVER, RIDE);
     game.speed_up(RIDE, 10.0, 6.0);
     let (ride, placed) = (game.state(RIDE), game.placed(DRIVER));
     // Inputs, but no motion.
-    game.wait(Some(RIDE), 9);
-    assert_eq!(speed(&game.state(RIDE)), 10.0);
+    for late in [0.5, 1.0, 1.5, 2.0] {
+        game.wait(Some(RIDE), 1);
+        let seen = game.state(RIDE);
+        assert!(apart(seen.position, ahead(&ride, late)) < 0.01, "{seen:?}");
+        assert_eq!(speed(&seen), 10.0);
+    }
+    game.wait(Some(RIDE), 5);
+    let seen = game.state(RIDE);
+    assert!(apart(seen.position, ahead(&ride, 2.0)) < 0.01, "{seen:?}");
+    assert_eq!(speed(&seen), 0.0);
     game.wait(Some(RIDE), 1);
     let stopped = game.state(RIDE);
     assert_eq!((stopped.position, speed(&stopped)), (ride.position, 0.0));
     assert_eq!(speed(&game.player(DRIVER)), 0.0);
+    assert_eq!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn what_others_see_of_a_late_ride_does_not_count_for_the_next_motion() {
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    game.speed_up(RIDE, 10.0, 6.0);
+    let (ride, placed) = (game.state(RIDE), game.placed(DRIVER));
+    game.wait(Some(RIDE), 3);
+    // The driver braked at once, which nobody knew.
+    game.say(RIDE, ahead(&ride, 0.2), Vec3::default(), 0.0);
+    let now = game.state(RIDE);
+    assert!(apart(now.position, ahead(&ride, 0.2)) < 0.01, "{now:?}");
     assert_eq!(game.placed(DRIVER), placed);
 }
 
@@ -606,7 +628,9 @@ fn a_second_connection_takes_over_the_wheel() {
     let back = Motion::new(placed, ride.position, Vec3::default(), 0.0).expect("finite");
     let first = game.input(DRIVER, Some(RIDE), Some(back));
     game.step(&[first]);
-    assert!(apart(game.state(RIDE).position, motion.position) < 0.01);
+    // Others see it go on for the moment.
+    let seen = game.state(RIDE).position;
+    assert!(apart(seen, ahead(&ride, 0.5)) < 0.01, "{seen:?}");
 }
 
 #[test]
@@ -820,6 +844,54 @@ fn a_ride_climbs_no_sheer_wall() {
     game.take_to(RIDE, Vec3::new(49.08, 10.0, 0.0), north);
     assert!(game.refuses_leap(Vec3::new(50.05, 10.0, 9.0), north));
     assert!(game.refuses_leap(Vec3::new(54.0, 10.0, 9.0), north));
+}
+
+/// The road goes up a ramp of 12 m, 1.2 m high, that ends in a sheer drop at 62 m.
+fn ramp() -> World {
+    let rows = [
+        (-420.0, 0.0),
+        (50.0, 0.0),
+        (62.0, 1.2),
+        (62.25, 0.0),
+        (420.0, 0.0),
+    ];
+    let vertices = rows
+        .iter()
+        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
+        .collect();
+    let triangles = (0..4)
+        .map(|row| row * 2)
+        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
+        .collect();
+    let ground = Geometry {
+        ground: Mesh::new(vertices, triangles).expect("a mesh"),
+        obstacles: Vec::new(),
+    };
+    let mut world = world(&ground, walker());
+    world.lanes = road();
+    world
+}
+
+#[test]
+fn a_ride_drops_off_a_ledge_however_slowly_and_does_not_climb_it() {
+    let mut game = Game::within(ramp(), Box::new(Roads), 1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(61.9, 10.0, 1.19), 0.0);
+    assert!(game.state(RIDE).position.z > 1.1);
+    // Onto the face of the drop, where nobody stands.
+    game.take_to(RIDE, Vec3::new(62.1, 10.0, 1.0), 0.0);
+    game.take_to(RIDE, Vec3::new(66.0, 10.0, 0.0), 0.0);
+    assert!(game.state(RIDE).position.z.abs() < 0.01);
+    assert!(game.refuses_leap(Vec3::new(61.5, 10.0, 1.15), 0.0));
+    assert!(game.refuses_leap(Vec3::new(62.1, 10.0, 0.7), 0.0));
+}
+
+#[test]
+fn a_late_motion_that_goes_over_the_top_of_a_ramp_is_fine() {
+    let mut game = Game::within(ramp(), Box::new(Roads), 1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(56.0, 10.0, 0.6), 0.0);
+    assert!(!game.refuses_leap(Vec3::new(66.0, 10.0, 0.4), 0.0));
 }
 
 #[test]

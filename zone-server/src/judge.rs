@@ -2,7 +2,7 @@
 //! motion or keeps its own state.
 
 use worldsim_core::{Motion, Ride, RideState, Vec3};
-use worldsim_navigation::Ball;
+use worldsim_navigation::{Ball, Collisions};
 
 use crate::{World, walk::on_ground_within};
 
@@ -78,8 +78,8 @@ impl Judge for Limits {
     ) -> Option<f32> {
         let needed = Speeds.judge(world, ride, from, motion, time)?;
         let collisions = world.collisions.as_ref();
-        let ground = on_ground_within(collisions, motion.position, BELOW, ABOVE)?;
         let (was, end) = (from.position, motion.position);
+        let ground = ground_under(collisions, end, BELOW, ABOVE, was.z)?;
         let (east, north) = (end.x - was.x, end.y - was.y);
         let steps = (east.hypot(north) / (ride.width / 2.0)).ceil().max(1.0);
         // Straight from one motion to the next, though the ride may have taken a corner in between. So what goes the way
@@ -94,7 +94,13 @@ impl Judge for Limits {
         while step <= steps {
             let share = step / steps;
             let next = Vec3::new(was.x + east * share, was.y + north * share, last.z);
-            let z = on_ground_within(collisions, next, CLIMBS, DROPS)?;
+            let z = ground_under(collisions, next, CLIMBS, DROPS, last.z)?;
+            // Along the ground, not straight from start to end: a ride goes over the top of a ramp, not through it.
+            let high = last.z.max(z) + ride.width / 2.0;
+            let over = |at: Vec3| Vec3 { z: high, ..at };
+            if collisions.first_hit(over(last), over(next)).is_some() {
+                return None;
+            }
             last = Vec3 { z, ..next };
             if !clear(world, &thin, last, motion.heading) {
                 return None;
@@ -106,12 +112,31 @@ impl Judge for Limits {
             return None;
         }
         motion.position.z = ground;
-        let height = ride.width / 2.0;
-        let raised = |at: Vec3| Vec3::new(at.x, at.y, at.z + height);
-        let through = collisions.first_hit(raised(was), raised(motion.position));
-        let free = through.is_none() && clear(world, ride, motion.position, motion.heading);
-        free.then_some(needed)
+        clear(world, ride, motion.position, motion.heading).then_some(needed)
     }
+}
+
+/// Ground to stand on, from `up` above a point to `down` below it. Too steep to stand on is right too for a ride that
+/// comes from `above` it: off a ledge, it falls past such ground.
+fn ground_under(
+    collisions: &dyn Collisions,
+    point: Vec3,
+    up: f32,
+    down: f32,
+    above: f32,
+) -> Option<f32> {
+    on_ground_within(collisions, point, up, down).or_else(|| {
+        let top = Vec3 {
+            z: point.z + up,
+            ..point
+        };
+        let bottom = Vec3 {
+            z: point.z - down,
+            ..point
+        };
+        let steep = collisions.first_hit(top, bottom)?.point.z;
+        (steep <= above).then_some(steep)
+    })
 }
 
 /// Whether the box of a ride stands in no wall. Balls as wide as it is, from its back to its front, stand for it.

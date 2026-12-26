@@ -218,6 +218,26 @@ fn ram(game: &mut Game, back: f32, speed: f32) {
 }
 
 #[test]
+fn two_rides_that_only_touch_are_left_to_their_driver() {
+    for (speed, overlap, decided) in [(1.0, 0.25, false), (1.0, 0.45, true), (2.5, 0.25, true)] {
+        let mut game = Game::new(2);
+        let target = game.state(SECOND_RIDE);
+        game.board(DRIVER, RIDE);
+        let long = f32::midpoint(length_of(target.kind), length_of(game.state(RIDE).kind));
+        let touches = Vec3::new(target.position.x - long, target.position.y, 0.0);
+        for back in [12.0, 0.2] {
+            let spot = Vec3::new(touches.x - back, touches.y, 0.0);
+            game.take_to(RIDE, spot, 0.0);
+        }
+        let placed = game.placed(DRIVER);
+        let into = Vec3::new(touches.x + overlap, touches.y, 0.0);
+        game.say(RIDE, into, Vec3::new(speed, 0.0, 0.0), 0.0);
+        assert_eq!(game.placed(DRIVER) != placed, decided, "{speed} {overlap}");
+        assert_eq!(game.state(SECOND_RIDE) != target, decided);
+    }
+}
+
+#[test]
 fn a_long_motion_jumps_over_no_ride_and_no_person() {
     for person in [false, true] {
         let mut game = Game::new(2);

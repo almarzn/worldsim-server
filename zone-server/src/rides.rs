@@ -29,12 +29,17 @@ const BOARDS_BELOW: f32 = 1.0;
 const LEAVES_BELOW: f32 = 3.0;
 /// Without a motion for this long, a ride with a driver stands: 500 ms.
 const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
+/// Without a motion for up to this many ticks, others see a ride go on as it went. Motions leave at an even pace, but
+/// some ticks get none and others two: shown as they come, the ride would shake. Past that, it stands on screen.
+const GOES_ON: u16 = 4;
 /// The most ticks that a driver can have in the bank.
 const MOST_BANKED: f32 = 10.0;
 /// A ride with nobody aboard for this long goes back to its place: 2 min.
 const GOES_HOME_AFTER: u64 = 120 * TICKS_PER_SECOND;
 /// Room kept between a ride in its place and the middle of every lane, past its own half width, in meters.
 const OFF_THE_LANES: f32 = 1.0;
+/// Added to it, in meters, so that no rounding puts a ride just too close.
+const SPARE: f32 = 0.01;
 /// Room between a ride and one who gets out of it, past the radius of the body, in meters.
 const BESIDE: f32 = 0.2;
 /// In seconds.
@@ -83,6 +88,24 @@ impl Parked {
     fn near(&self, at: Vec3, length: f32) -> bool {
         let own = self.at.state.position;
         (own.x - at.x).hypot(own.y - at.y) <= f32::midpoint(length, self.at.ride.length)
+    }
+}
+
+impl Parked {
+    fn shown(&self, tick: Tick) -> RideState {
+        let mut state = self.at.state;
+        let Some(seat) = self.seat.as_ref().filter(|_| !self.slides) else {
+            return state;
+        };
+        let late = u16::try_from(tick.0.saturating_sub(seat.heard.0)).unwrap_or(u16::MAX);
+        let ahead = f32::from(late.min(GOES_ON)) * TICK;
+        state.position.x += state.velocity.x * ahead;
+        state.position.y += state.velocity.y * ahead;
+        state.position.z += state.velocity.z * ahead;
+        if late > GOES_ON {
+            state.velocity = Vec3::default();
+        }
+        state
     }
 }
 
@@ -207,7 +230,7 @@ impl Rides {
             ride: *ride,
             state: on_lane,
         }
-        .point(0.0, side * (ride.width / 2.0 + clearance));
+        .point(0.0, side * (ride.width / 2.0 + clearance + SPARE));
         position.z = on_ground_within(world.collisions.as_ref(), position, 1.0, 1.0)?;
         let state = RideState {
             position,
@@ -248,11 +271,12 @@ impl Rides {
         self.all.len()
     }
 
-    pub(crate) fn states(&self) -> impl Iterator<Item = (EntityId, &RideState)> {
+    /// Every ride as others see it at `tick`. One whose motions are late goes on for a moment, on their screens only.
+    pub(crate) fn states(&self, tick: Tick) -> impl Iterator<Item = (EntityId, RideState)> {
         self.all
             .iter()
             .enumerate()
-            .map(|(number, parked)| (id(number), &parked.at.state))
+            .map(move |(number, parked)| (id(number), parked.shown(tick)))
     }
 
     pub(crate) fn aboard(&self, player: EntityId) -> Option<Aboard> {
@@ -304,10 +328,10 @@ impl Rides {
     }
 
     /// Takes the drivers along.
-    pub(crate) fn carry(&self, players: &mut BTreeMap<EntityId, Player>) {
+    pub(crate) fn carry(&self, players: &mut BTreeMap<EntityId, Player>, tick: Tick) {
         for (driver, number) in &self.drivers {
             if let Some(player) = players.get_mut(driver) {
-                let state = &self.all[*number].at.state;
+                let state = self.all[*number].shown(tick);
                 player.pose = Pose {
                     position: state.position,
                     velocity: state.velocity,

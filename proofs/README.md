@@ -157,6 +157,12 @@ Each variant removes one precaution:
 | `broken-publish-first` | A zone saves the character before it publishes the outcome | A crash undoes what the module was told |
 | `broken-send-once` | A zone publishes the outcome until the bus has it | The module counts expired for something done |
 | `broken-silent-heir` | The next server publishes the outcome that it finds in the character | The same |
+| `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
+| `broken-old-state` | After the answer, only states of the other ride as new as the answer count | An older state shows a crash that is over, and it counts again |
+| `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
+| `broken-forgets-push` | The tick of the last push goes with the ride to its next zone | The next zone takes the same push again |
+| `broken-forgets-pending` | So does the push that waits for an answer | The next zone decides the same crash again |
+| `broken-send-once` in `crash` | A push is sent again until it is answered | One of the two rides is pushed alone |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
@@ -192,6 +198,7 @@ Until the store exists, the clock of the gateway gives the numbers. The `connect
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
 - After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
+- When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.

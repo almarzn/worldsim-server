@@ -9,7 +9,11 @@ use crate::{World, judge::clear, walk::on_ground_within};
 const BOUNCE: f32 = 0.2;
 /// The overlap that nothing is done about, in meters: a driver sees the others a little late.
 const BRUSH: f32 = 0.1;
-/// Two rides that do not close in on each other are only pushed apart past this overlap, in meters.
+/// Two rides that close in on each other slower than this only touch, in meters per second.
+const GENTLE: f32 = 1.5;
+/// Two rides that only touch are left to their drivers up to this overlap, in meters, and what they cover in a tick: the
+/// motions of two drivers did not leave at the same instant. So those who drive bumper to bumper are not corrected at
+/// every tick.
 const STUCK: f32 = 0.3;
 /// Two rides this far above each other are on different levels, in meters.
 const LEVEL: f32 = 2.0;
@@ -134,7 +138,8 @@ pub(crate) fn crash(one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
     let ((x, y), depth) = one.overlap(other)?;
     let (was, its) = (one.state.velocity, other.state.velocity);
     let closing = (was.x - its.x) * x + (was.y - its.y) * y;
-    if depth <= BRUSH || (closing <= 0.0 && depth <= STUCK) {
+    let slower = was.x.hypot(was.y).min(its.x.hypot(its.y));
+    if depth <= BRUSH || (closing <= GENTLE && depth <= STUCK + slower * TICK) {
         return None;
     }
     let weight = |placed: &Placed| placed.ride.length * placed.ride.width;
