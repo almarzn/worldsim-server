@@ -23,7 +23,8 @@ use std::{
 
 use worldsim_core::Vec3;
 use worldsim_navigation::{
-    Agent, Ball, BruteForceCollisions, Collisions, Geometry, GridPaths, Hit, Navmesh, Paths, World,
+    Agent, Ball, BruteForceCollisions, Collisions, Geometry, GridPaths, Hit, Lanes, Navmesh, Paths,
+    World,
 };
 use worldsim_simulator::map::{self, Area, MONTPELLIER};
 
@@ -87,9 +88,12 @@ fn read(path: &str) -> Result<World, Box<dyn Error>> {
 }
 
 /// Writes beside the file and then renames, so that a zone server never reads half of one.
-fn write(path: &str, geometry: &Geometry, navmesh: Option<&Navmesh>) -> Outcome {
+fn write(path: &str, geometry: &Geometry, lanes: &Lanes, navmesh: Option<&Navmesh>) -> Outcome {
     let partial = format!("{path}.partial");
-    fs::write(&partial, World::write(map::NOTICE, geometry, navmesh)?)?;
+    fs::write(
+        &partial,
+        World::write(map::NOTICE, geometry, lanes, navmesh)?,
+    )?;
     fs::rename(partial, path)?;
     Ok(())
 }
@@ -105,15 +109,23 @@ fn mesh_of(navmesh: Option<Navmesh>, geometry: &Geometry) -> Result<Navmesh, Box
 fn import(out: &mut impl Write, extract: &str, path: &str, area: Area) -> Outcome {
     let start = now();
     let import = map::import(extract.as_ref(), area)?;
-    write(path, &import.geometry, None)?;
+    write(path, &import.geometry, &import.lanes, None)?;
+    let meters: f64 = import
+        .lanes
+        .iter()
+        .map(|lane| f64::from(lane.length()))
+        .sum();
     writeln!(
         out,
-        "{} buildings, {} walls, {} water areas, {} bridges, {} broken shapes left out, in {:.1?}\n",
+        "{} buildings, {} walls, {} water areas, {} bridges, {} broken shapes left out, {} lanes over {:.0} km, \
+         in {:.1?}\n",
         import.buildings,
         import.walls,
         import.water,
         import.bridges,
         import.broken,
+        import.lanes.len(),
+        meters / 1_000.0,
         start.elapsed()
     )?;
     write!(out, "{}", map::NOTICE)?;
@@ -124,7 +136,7 @@ fn prepare(out: &mut impl Write, map: &str, path: &str) -> Outcome {
     let start = now();
     let world = read(map)?;
     let navmesh = Navmesh::new(&world.geometry, &PEDESTRIAN)?;
-    write(path, &world.geometry, Some(&navmesh))?;
+    write(path, &world.geometry, &world.lanes, Some(&navmesh))?;
     writeln!(
         out,
         "{} polygons in {} tiles, {} MB, in {:.1?}",

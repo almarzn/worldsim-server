@@ -15,6 +15,7 @@ mod server;
 mod shots;
 mod simulation;
 mod steer;
+mod traffic;
 mod walk;
 mod world;
 
@@ -24,5 +25,6 @@ pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK};
 pub use pace::Pace;
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};
+pub use traffic::{Blocks, FIRST_RIDE, Following};
 pub use walk::{Body, walk};
 pub use world::{LoadError, World, load_world, test_geometry};

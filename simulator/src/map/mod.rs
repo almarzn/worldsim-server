@@ -1,7 +1,8 @@
 //! The real map, from OpenStreetMap.
 //!
 //! [`import`] reads an extract and turns it into shapes: here, and nowhere in the core, a
-//! building becomes an obstacle and a river a hole in the ground. The map is flat, since
+//! building becomes an obstacle, a river a hole in the ground and a street
+//! lanes. The map is flat, since
 //! OpenStreetMap has no heights for the ground.
 
 mod extract;
@@ -10,7 +11,8 @@ mod tags;
 
 use std::{error, fmt, path::Path};
 
-use worldsim_navigation::{BadMesh, Geometry};
+use shape::point;
+use worldsim_navigation::{BadLane, BadMesh, Geometry, Lanes};
 
 /// Latitude and longitude of the origin of the map, in degrees: the Place de la Comédie.
 pub const ORIGIN: (f64, f64) = (43.6085, 3.8797);
@@ -45,6 +47,8 @@ pub const MONTPELLIER: Area = Area {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Import {
     pub geometry: Geometry,
+    /// Where cars go.
+    pub lanes: Lanes,
     pub buildings: usize,
     pub walls: usize,
     pub water: usize,
@@ -60,6 +64,7 @@ pub enum MapError {
     /// the sea, so the importer would take the sea for land.
     Coast,
     Mesh(BadMesh),
+    Lanes(BadLane),
 }
 
 impl fmt::Display for MapError {
@@ -71,6 +76,9 @@ impl fmt::Display for MapError {
                 "the area holds a part of the coast, choose a smaller one"
             ),
             Self::Mesh(error) => write!(f, "the map holds a shape that makes no sense: {error:?}"),
+            Self::Lanes(error) => {
+                write!(f, "the map holds a street that makes no sense: {error:?}")
+            }
         }
     }
 }

@@ -2,7 +2,7 @@ use std::{convert::Infallible, net::SocketAddr, time::Duration};
 
 use worldsim_core::Vec3;
 use worldsim_gateway::{Config, Gateway};
-use worldsim_navigation::{Ball, Collisions, Contact, Hit, NoPath, Paths};
+use worldsim_navigation::{Ball, Collisions, Contact, Hit, Lanes, NoPath, Paths};
 use worldsim_network::{Datagrams, Faults, MemoryNetwork, MemorySocket};
 use worldsim_zone_server::{Body, Pace, Server, Simulation, World};
 
@@ -100,6 +100,7 @@ pub fn open_ground() -> World {
         notice: String::new(),
         collisions: Box::new(OpenGround),
         paths: Box::new(OpenGround),
+        lanes: Lanes::default(),
         start: Vec3::default(),
     }
 }

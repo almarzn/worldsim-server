@@ -303,6 +303,22 @@ fn a_player_can_only_be_usual_or_armed() {
 }
 
 #[test]
+fn each_seed_gives_its_own_car_and_always_the_same_one() {
+    let world = world();
+    let rides: Vec<_> = (0..100).map(|seed| world.ride(seed).unwrap()).collect();
+    for (seed, ride) in (0..).zip(&rides) {
+        assert_eq!(world.ride(seed), Some(*ride));
+        assert_eq!(ride.kind, kind("car"));
+        assert!((3.8..=4.8).contains(&ride.length), "{ride:?}");
+        assert!((ride.width - 1.8).abs() < f32::EPSILON, "{ride:?}");
+        assert!((30.0..=42.0).contains(&ride.top_speed), "{ride:?}");
+        assert!((1.5..=2.5).contains(&ride.gains), "{ride:?}");
+        assert!((2.5..=3.5).contains(&ride.brakes), "{ride:?}");
+    }
+    assert!(rides.iter().any(|ride| *ride != rides[0]));
+}
+
+#[test]
 fn only_one_who_is_armed_can_fire() {
     let world = world();
     for name in STANCES {

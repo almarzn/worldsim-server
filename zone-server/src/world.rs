@@ -4,8 +4,8 @@ use std::{fmt, fs, io, path::Path};
 
 use worldsim_core::Vec3;
 use worldsim_navigation::{
-    Agent, Collisions, Geometry, Mesh, Navmesh, Paths, RapierCollisions, ReadError, Solid,
-    World as Prepared,
+    Agent, Collisions, Geometry, Lanes, Mesh, Navmesh, Paths, RapierCollisions, ReadError, Solid,
+    Way, World as Prepared,
 };
 
 use crate::Body;
@@ -15,6 +15,8 @@ pub struct World {
     pub notice: String,
     pub collisions: Box<dyn Collisions>,
     pub paths: Box<dyn Paths>,
+    /// Where what cannot go everywhere goes.
+    pub lanes: Lanes,
     /// Entities appear near here.
     pub start: Vec3,
 }
@@ -58,6 +60,7 @@ pub fn load_world(name: &str, body: Body) -> Result<World, LoadError> {
     Ok(World {
         notice: prepared.notice,
         collisions: Box::new(prepared.collisions),
+        lanes: prepared.lanes,
         paths: Box::new(prepared.navmesh.ok_or(LoadError::NoMesh)?),
         // The origin of a map is the middle of its city.
         start: Vec3::default(),
@@ -78,6 +81,7 @@ fn test_world(body: Body) -> Result<World, LoadError> {
         notice: String::new(),
         collisions: Box::new(RapierCollisions::new(&geometry)),
         paths: Box::new(paths),
+        lanes: test_lanes().map_err(LoadError::Test)?,
         start: Vec3::default(),
     })
 }
@@ -100,6 +104,34 @@ pub fn test_geometry() -> Result<Geometry, String> {
         }
     }
     Ok(Geometry { ground, obstacles })
+}
+
+/// The lanes of the made-up world, between the blocks of [`test_geometry`]: a grid with lines 30 m apart, both
+/// ways.
+fn test_lanes() -> Result<Lanes, String> {
+    // Junctions are numbered by column and row, from 0 to 6.
+    let name = |column: u8, row: u8| u64::from(column) * 7 + u64::from(row);
+    let at = |column: u8, row: u8| {
+        let x = f32::from(column) * 30.0 - 90.0;
+        Vec3::new(x, f32::from(row) * 30.0 - 91.0, 0.0)
+    };
+    let way = |from: (u8, u8), to: (u8, u8)| Way {
+        line: vec![at(from.0, from.1), at(to.0, to.1)],
+        ends: [name(from.0, from.1), name(to.0, to.1)],
+        speed: 8.0,
+        both_ways: true,
+    };
+    let ways: Vec<Way> = (0..7)
+        .flat_map(|line| {
+            (0..6).flat_map(move |step| {
+                [
+                    way((step, line), (step + 1, line)),
+                    way((line, step), (line, step + 1)),
+                ]
+            })
+        })
+        .collect();
+    Lanes::along(&ways).map_err(|error| format!("{error:?}"))
 }
 
 fn block([west, south]: [f32; 2], [east, north]: [f32; 2], top: f32) -> Result<Solid, String> {
