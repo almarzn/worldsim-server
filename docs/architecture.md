@@ -72,7 +72,7 @@ Each part of the core is behind an interface and can be replaced alone.
 
 | Part | Job | First version |
 | --- | --- | --- |
-| Kernel | Tick loop and entities | Written for the project |
+| Kernel | Tick loop and entities | Two, written for the project: the simulation, or open ground where nobody lives, simple enough to check the first one against |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
 | Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and for contacts with the ground and the walls. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
 | Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |

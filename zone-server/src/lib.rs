@@ -1,6 +1,6 @@
 //! The simulation of one zone: players and characters walk, and nothing here knows about clocks or
 //! sockets. The same inputs in the same order give the same states, on any number of threads.
-//! [`Server`] puts the messages of the gateways around [`Simulation`].
+//! [`Server`] puts the messages of the gateways around a [`Kernel`], which is [`Simulation`] in the program.
 
 mod crash;
 mod crew;
@@ -8,8 +8,10 @@ mod figures;
 mod harm;
 mod inhabitants;
 mod judge;
+mod kernel;
 mod link;
 mod notice;
+mod open_ground;
 mod pace;
 mod places;
 mod player;
@@ -30,7 +32,9 @@ pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK, Said};
 pub use judge::{Judge, Leap, Limits, Speeds};
+pub use kernel::Kernel;
 pub use link::Link;
+pub use open_ground::OpenGround;
 pub use pace::Pace;
 pub use rides::FIRST_PARKED;
 pub use server::Server;

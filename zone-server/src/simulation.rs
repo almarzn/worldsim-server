@@ -14,7 +14,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, World,
+    Blow, Body, Harm, Judge, Kernel, World,
     crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
@@ -29,11 +29,11 @@ use crate::{
 };
 
 /// Without input for this long, an entity stops: 500 ms.
-const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
+pub(crate) const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without input for this long, it leaves: 10 s.
-const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
+pub(crate) const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 /// How long the zone remembers that an entity left: 60 s. No packet is that late.
-const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
+pub(crate) const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 /// A player that is out gets up after this long: 5 s.
 const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 
@@ -197,6 +197,36 @@ pub struct Simulation {
     pains: Vec<(EntityId, EntityId)>,
     /// Where the bodies stood in the last ticks, for the shots that were aimed then.
     past: Past,
+}
+
+impl Kernel for Simulation {
+    fn step(&mut self, now: Tick, inputs: &[Input]) {
+        Self::step(self, now, inputs);
+    }
+
+    fn tick(&self) -> Tick {
+        Self::tick(self)
+    }
+
+    fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
+        Self::walkers(self)
+    }
+
+    fn universe(&self) -> Option<&dyn Universe> {
+        Self::universe(self)
+    }
+
+    fn has_character(&self, character: EntityId) -> bool {
+        Self::has_character(self, character)
+    }
+
+    fn ask(&mut self, character: EntityId, errand: &Errand) -> bool {
+        Self::ask(self, character, errand)
+    }
+
+    fn take_words(&mut self) -> Vec<Said> {
+        Self::take_words(self)
+    }
 }
 
 impl Simulation {
