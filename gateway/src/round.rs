@@ -1,6 +1,9 @@
 //! One round: what each player gets of the states that came since the round before.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+};
 
 use worldsim_core::{EntityId, EntityState, ShotNumber, Tick};
 use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
@@ -18,10 +21,14 @@ pub const SIGHT: f32 = 300.0;
 const LATE: u64 = 5;
 /// The gateway forgets an entity that no state has named for this many ticks.
 const FORGOTTEN: u64 = 20;
+/// Unless the whole zone went silent. Then a new server has this long to bring the entity back: 15 s.
+const AWAITED: u64 = 300;
 
 struct Heard {
     entity: ZoneEntity,
     tick: Tick,
+    /// The zone server that said so.
+    from: SocketAddr,
     /// The first tick heard with the same connection in control.
     controlled_since: Tick,
     /// Came since the last round.
@@ -33,6 +40,8 @@ struct Heard {
 pub(crate) struct Heards {
     entities: BTreeMap<EntityId, Heard>,
     fresh: BTreeSet<EntityId>,
+    /// The newest tick of each zone server.
+    zones: BTreeMap<SocketAddr, Tick>,
     newest: Tick,
     /// A tick later than any before came since the last round, with entities or without.
     ticked: bool,
@@ -43,6 +52,7 @@ impl Heards {
     /// entity in the state before.
     pub(crate) fn hear(
         &mut self,
+        from: SocketAddr,
         tick: Tick,
         states: Vec<ZoneEntity>,
         mut taken: impl FnMut(EntityId, ConnectionId),
@@ -50,6 +60,8 @@ impl Heards {
         if tick.0 + LATE < self.newest.0 {
             return;
         }
+        let of_the_zone = self.zones.entry(from).or_default();
+        *of_the_zone = tick.max(*of_the_zone);
         if tick > self.newest {
             self.newest = tick;
             self.ticked = true;
@@ -74,6 +86,7 @@ impl Heards {
                 Heard {
                     entity,
                     tick,
+                    from,
                     controlled_since,
                     fresh: true,
                 },
@@ -94,8 +107,15 @@ impl Heards {
     pub(crate) fn round(&mut self) -> Round {
         let newest = self.newest;
         self.ticked = false;
-        self.entities
-            .retain(|_, heard| heard.tick.0 + FORGOTTEN >= newest.0);
+        let zones = &self.zones;
+        self.entities.retain(|_, heard| {
+            let kept = if is_silent(zones, heard.from, newest) {
+                AWAITED
+            } else {
+                FORGOTTEN
+            };
+            heard.tick.0 + kept >= newest.0
+        });
         let mut shares = Vec::with_capacity(self.fresh.len());
         let mut points = Vec::with_capacity(self.fresh.len());
         let mut ids = Vec::with_capacity(self.fresh.len());
@@ -128,9 +148,21 @@ impl Heards {
         Some((connection, heard.controlled_since))
     }
 
+    /// The zone server that sent its newest state, unless that was long ago.
+    pub(crate) fn zone_of(&self, id: EntityId) -> Option<SocketAddr> {
+        self.own(id)
+            .filter(|heard| heard.tick.0 + FORGOTTEN >= self.newest.0)
+            .map(|heard| heard.from)
+    }
+
     fn own(&self, id: EntityId) -> Option<&Heard> {
         self.entities.get(&id)
     }
+}
+
+/// The other zones go on without it.
+fn is_silent(zones: &BTreeMap<SocketAddr, Tick>, zone: SocketAddr, newest: Tick) -> bool {
+    zones.get(&zone).is_none_or(|last| last.0 + LATE < newest.0)
 }
 
 #[expect(
@@ -253,6 +285,11 @@ impl Round {
             encode_state(self.newest, None, ShotNumber(0), None, [], send);
             return;
         };
+        // The zone of the player died. A newer tick would make the player disappear from its own screen, so the world
+        // stands still there until another server has the zone.
+        if is_silent(&heard.zones, own.from, self.newest) {
+            return;
+        }
         let controlled = own.entity.controlled;
         let own_connection = controlled.filter(|by| by.connection == connection);
         let applied = own_connection.map(|by| by.sequence);

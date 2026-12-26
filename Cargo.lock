@@ -2608,6 +2608,12 @@ dependencies = [
 [[package]]
 name = "worldsim-snapshots"
 version = "0.1.0"
+dependencies = [
+ "async-nats",
+ "futures-util",
+ "tokio",
+ "worldsim-core",
+]
 
 [[package]]
 name = "worldsim-urban-economy"
@@ -2658,13 +2664,18 @@ dependencies = [
 name = "worldsim-zone-server"
 version = "0.1.0"
 dependencies = [
+ "prost",
+ "prost-build",
+ "protox",
  "shuttle",
  "worldsim-bus",
  "worldsim-core",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-snapshots",
  "worldsim-urban-rules",
  "worldsim-world-messages",
+ "worldsim-zones",
 ]
 
 [[package]]

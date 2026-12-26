@@ -316,7 +316,7 @@ impl Drive {
             .collect::<Result<_, _>>()?;
         let mut random = Random(self.seed);
         let config = Config {
-            zone: zone_at,
+            zones: vec![zone_at],
             most_players: usize::MAX,
             threads: 1,
         };

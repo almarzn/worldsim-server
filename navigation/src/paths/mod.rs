@@ -75,4 +75,9 @@ pub trait Paths: Send + Sync {
     /// follows the ground up and down. It keeps at least half of the agent's radius away from
     /// every obstacle. It is short, not always the shortest.
     fn path(&self, from: Vec3, to: Vec3) -> Result<Vec<Vec3>, NoPath>;
+
+    /// Where [`path`](Self::path) would end. Some answer without looking for the way, so the distance costs nothing.
+    fn end(&self, from: Vec3, to: Vec3) -> Result<Vec3, NoPath> {
+        self.path(from, to)?.pop().ok_or(NoPath::Unreachable)
+    }
 }

@@ -203,7 +203,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
     let zone_address = address(0x00ff_0000);
     let mut gateway = Gateway::new(
         Config {
-            zone: zone_address,
+            zones: vec![zone_address],
             most_players: count as usize,
             threads,
         },
@@ -263,7 +263,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
         inputs.push(before.elapsed());
         let before = Instant::now();
         for datagram in &datagrams {
-            gateway.from_zone(now, datagram);
+            gateway.from_zone(now, zone_address, datagram);
         }
         states_in.push(before.elapsed());
 

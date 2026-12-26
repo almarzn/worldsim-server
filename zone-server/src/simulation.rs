@@ -14,7 +14,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, World,
+    Blow, Body, Harm, Judge, Kernel, Traveller, World,
     crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
@@ -22,7 +22,7 @@ use crate::{
     notice::eyes,
     places::{Places, Taken},
     player::Player,
-    rides::Rides,
+    rides::{FIRST_PARKED, Rides},
     shots::{Past, Ray},
     slides::Slides,
     traffic::{FIRST_RIDE, Following},
@@ -40,6 +40,10 @@ const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
 
+/// How far apart the IDs of the characters of two servers start, and so those of their rides.
+const IDS_PER_SERVER: u64 = 1 << 32;
+/// After so many, the first IDs come again: that is what fits between two kinds of entities.
+const SERVERS: u64 = 1 << 18;
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
 
@@ -182,6 +186,8 @@ pub struct Simulation {
     /// The first tick without each of those that left. As after a load, they come back for an input sent after the
     /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
     left: BTreeMap<EntityId, Tick>,
+    /// As they were, those that left in the last tick.
+    just_left: Vec<(EntityId, Traveller)>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
@@ -189,6 +195,8 @@ pub struct Simulation {
     slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
+    /// What its characters and rides have more in their IDs than those of server 0.
+    numbers: u64,
     crashes: Box<dyn Crashes>,
     /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
     run_over: BTreeSet<(EntityId, EntityId)>,
@@ -227,11 +235,39 @@ impl Kernel for Simulation {
     fn take_words(&mut self) -> Vec<Said> {
         Self::take_words(self)
     }
+
+    fn has_player(&self, player: EntityId) -> bool {
+        self.players.contains_key(&player)
+    }
+
+    fn traveller(&self, player: EntityId) -> Option<Traveller> {
+        self.players.get(&player).map(Player::traveller)
+    }
+
+    fn release(&mut self, player: EntityId) -> Option<Traveller> {
+        if self.parked.aboard(player).is_some() {
+            return None;
+        }
+        self.players
+            .remove(&player)
+            .map(|player| player.traveller())
+    }
+
+    fn admit(&mut self, player: EntityId, traveller: Traveller) {
+        self.left.remove(&player);
+        self.players
+            .insert(player, Player::from_traveller(traveller));
+    }
+
+    fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
+        std::mem::take(&mut self.just_left)
+    }
 }
 
 impl Simulation {
     pub fn new(world: World, body: Body, loaded: Tick) -> Self {
         Self {
+            numbers: 0,
             world: Arc::new(world),
             body,
             crew: Crew::default(),
@@ -240,6 +276,7 @@ impl Simulation {
             tick: loaded,
             players: BTreeMap::new(),
             left: BTreeMap::new(),
+            just_left: Vec::new(),
             turned_away: 0,
             inhabitants: None,
             traffic: None,
@@ -253,13 +290,23 @@ impl Simulation {
         }
     }
 
+    /// Gives its characters and rides IDs of their own, if no other server has the same `number`. The IDs reach the slow
+    /// modules, so the number must not be the one of a zone (rule 6). Call it before the calls that make them.
+    #[must_use]
+    pub fn numbered(mut self, number: u32) -> Self {
+        self.numbers = u64::from(number) % SERVERS * IDS_PER_SERVER;
+        self.parked.first = FIRST_PARKED + self.numbers;
+        self
+    }
+
     /// Makes `universe` say what the players are, and fills the world around its start with up to
     /// `characters` characters. One for which no place is found is left out.
     #[must_use]
     pub fn inhabited(mut self, universe: Box<dyn Universe>, characters: usize) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
-        let inhabitants = Inhabitants::new(universe, characters, &self.world, self.body);
+        let first = FIRST_CHARACTER + self.numbers;
+        let inhabitants = Inhabitants::new(universe, first, characters, &self.world, self.body);
         self.inhabitants = Some(inhabitants);
         self
     }
@@ -338,9 +385,10 @@ impl Simulation {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        let judge = self.parked.judge;
+        let Rides { judge, first, .. } = self.parked;
         self.parked = Rides::placed(universe, &self.world, rides);
         self.parked.judge = judge;
+        self.parked.first = first;
         self
     }
 
@@ -413,7 +461,7 @@ impl Simulation {
             .iter()
             .flat_map(|traffic| traffic.states().iter().enumerate())
             .map(|(number, on_lane)| {
-                let id = EntityId(FIRST_RIDE + number as u64);
+                let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
                 (id, *self.slides.shown(number, on_lane))
             })
             .chain(self.parked.states())
@@ -507,11 +555,11 @@ impl Simulation {
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
         for &input in inputs {
-            if input.seen < self.loaded || self.belongs_to_the_zone(input.entity) {
+            if self.belongs_to_the_zone(input.entity) {
                 continue;
             }
             if let Some(player) = self.players.get_mut(&input.entity) {
-                if input.number() > player.number {
+                if input.seen >= player.loaded && input.number() > player.number {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
@@ -519,6 +567,8 @@ impl Simulation {
                     player.motion = input.motion;
                     player.take_shots(&input.shots);
                 }
+            } else if input.seen < self.loaded {
+                // Meant for another world.
             } else if let Some(&at) = waiting.get(&input.entity) {
                 if input.number() > new[at].number() {
                     new[at] = input;
@@ -757,10 +807,13 @@ impl Simulation {
     fn remove_silent(&mut self) {
         let tick = self.tick;
         let left = &mut self.left;
+        let just_left = &mut self.just_left;
+        just_left.clear();
         self.players.retain(|&id, player| {
             let silent = tick.0 - player.heard.0 >= LEAVES_AFTER;
             if silent {
                 left.insert(id, tick);
+                just_left.push((id, player.traveller()));
             }
             !silent
         });
@@ -874,7 +927,7 @@ impl Simulation {
             return;
         }
         self.left.remove(&input.entity);
-        let player = Player::new(input, Pose::new(position, 0.0), self.tick);
+        let player = Player::new(input, Pose::new(position, 0.0), self.tick, self.loaded);
         self.players.insert(input.entity, player);
     }
 }

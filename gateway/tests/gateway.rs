@@ -62,6 +62,11 @@ fn zone_address() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 9))
 }
 
+/// Of the server of the zone next to it.
+fn next_door() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 2], 9))
+}
+
 fn numbers(mut state: u64) -> impl FnMut() -> u64 {
     move || {
         state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -110,8 +115,16 @@ fn run() -> Run<impl FnMut() -> u64> {
 }
 
 fn run_with(most_players: usize, threads: usize) -> Run<impl FnMut() -> u64> {
+    run_between(vec![zone_address()], most_players, threads)
+}
+
+fn run_between(
+    zones: Vec<SocketAddr>,
+    most_players: usize,
+    threads: usize,
+) -> Run<impl FnMut() -> u64> {
     let config = Config {
-        zone: zone_address(),
+        zones,
         most_players,
         threads,
     };
@@ -158,6 +171,17 @@ impl<R: FnMut() -> u64> Run<R> {
                     ..
                 } => Some((entity, connection, sequence)),
                 ToZone::Listen => None,
+            })
+            .collect()
+    }
+
+    /// Which zone servers got an input since the last call, in the order of the sending.
+    fn asked(&mut self) -> Vec<SocketAddr> {
+        self.zone
+            .sent
+            .drain(..)
+            .filter_map(|(to, bytes)| {
+                matches!(ToZone::decode(&bytes).unwrap(), ToZone::Input { .. }).then_some(to)
             })
             .collect()
     }
@@ -215,12 +239,16 @@ impl<R: FnMut() -> u64> Run<R> {
     }
 
     fn states(&mut self, tick: u64, states: Vec<ZoneEntity>) {
+        self.states_of(zone_address(), tick, states);
+    }
+
+    fn states_of(&mut self, zone: SocketAddr, tick: u64, states: Vec<ZoneEntity>) {
         let message = FromZone::States {
             tick: Tick(tick),
             states,
         };
         for datagram in message.encode() {
-            self.gateway.from_zone(self.now, &datagram);
+            self.gateway.from_zone(self.now, zone, &datagram);
         }
     }
 
@@ -328,7 +356,7 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
     assert!(challenged(run.hello(address(1), 1, 1, Some(cookie ^ 1))));
     let mut other = Gateway::new(
         Config {
-            zone: zone_address(),
+            zones: vec![zone_address()],
             most_players: 10,
             threads: 1,
         },
@@ -1069,6 +1097,115 @@ fn only_the_zone_server_speaks_for_the_zone() {
         .push_back((address(1), datagram.clone()));
     run.gateway.step(run.now, &mut run.players, &mut run.zone);
     assert_eq!(run.gateway.entities(), 0);
+}
+
+#[test]
+fn input_goes_to_the_zone_that_has_the_entity_and_to_all_when_none_shows_it() {
+    let mut run = run_between(vec![zone_address(), next_door()], 100, 1);
+    let session = run.join(1, 1);
+    assert_eq!(run.asked(), [zone_address(), next_door()]);
+
+    run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    run.input(address(1), session, 2);
+    assert_eq!(run.asked(), [zone_address()]);
+
+    // It crosses. What the first zone still says of it comes late.
+    run.states_of(next_door(), 103, vec![entity(1, 1.0, 0.0)]);
+    run.states(102, vec![entity(1, 0.0, 0.0)]);
+    run.input(address(1), session, 3);
+    assert_eq!(run.asked(), [next_door()]);
+
+    // The server next door dies, and the other goes on without the entity.
+    for tick in 104..130 {
+        run.tick(tick, Vec::new());
+    }
+    run.input(address(1), session, 4);
+    assert_eq!(run.asked(), [zone_address(), next_door()]);
+}
+
+#[test]
+fn a_player_sees_both_sides_of_a_border_and_nobody_twice() {
+    let mut run = run_between(vec![zone_address(), next_door()], 100, 1);
+    run.join(1, 1);
+    // The two servers do not have the same tick at the same time, and an entity that crosses is in the states of both.
+    run.states_of(
+        next_door(),
+        101,
+        vec![entity(3, 2.0, 0.0), entity(4, 3.0, 0.0)],
+    );
+    let round = run.tick(
+        100,
+        vec![
+            entity(1, 0.0, 0.0),
+            entity(2, 1.0, 0.0),
+            entity(3, 1.9, 0.0),
+        ],
+    );
+    let mut seen = seen(&round, address(1));
+    seen.sort_unstable();
+    assert_eq!(seen, [(1, 100), (2, 100), (3, 101), (4, 101)]);
+}
+
+/// Newer ticks from next door would make the player disappear from its own screen.
+#[test]
+fn a_player_whose_zone_dies_sees_the_world_stand_still_until_another_server_has_it() {
+    let spare = address(9);
+    let mut run = run_between(vec![zone_address(), next_door(), spare], 100, 1);
+    let session = run.join(1, 1);
+    run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    let mut late = 0;
+    for tick in 101..200 {
+        run.players.sent.clear();
+        run.states_of(next_door(), tick, vec![entity(2, 1.0, 0.0)]);
+        run.input(address(1), session, u32::try_from(tick).unwrap());
+        run.pass(50 * MS);
+        late = late.max(
+            seen(&run.heard(), address(1))
+                .last()
+                .map_or(0, |last| last.1),
+        );
+    }
+    assert!(late <= 105, "the screen went on until {late}");
+
+    run.players.sent.clear();
+    run.states_of(spare, 200, vec![entity(1, 0.5, 0.0)]);
+    run.states_of(next_door(), 200, vec![entity(2, 1.0, 0.0)]);
+    run.pass(50 * MS);
+    let mut round = seen(&run.heard(), address(1));
+    round.sort_unstable();
+    assert_eq!(round, [(1, 200), (2, 200)]);
+
+    // Nobody brings it back: the player learns the tick again, and its input makes it appear.
+    for tick in 201..=520 {
+        run.players.sent.clear();
+        run.states_of(next_door(), tick, Vec::new());
+        run.input(address(1), session, u32::try_from(tick).unwrap());
+        run.pass(50 * MS);
+    }
+    let heard = run.heard_by(address(1));
+    assert!(
+        heard.iter().any(|message| matches!(
+            message,
+            ToClient::State {
+                tick: Tick(520),
+                ..
+            }
+        )),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn every_zone_server_is_asked_for_its_states() {
+    let mut run = run_between(vec![zone_address(), next_door()], 100, 1);
+    run.pass(50 * MS);
+    let listens = run.zone.sent.iter().filter_map(|(to, bytes)| {
+        (ToZone::decode(bytes).unwrap() == ToZone::Listen).then_some(*to)
+    });
+    assert_eq!(
+        listens.collect::<BTreeSet<_>>(),
+        BTreeSet::from([zone_address(), next_door()])
+    );
 }
 
 #[test]

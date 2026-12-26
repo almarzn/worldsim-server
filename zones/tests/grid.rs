@@ -109,3 +109,20 @@ fn a_grid_that_reaches_too_far_is_refused() {
     }
     assert!(grid(-MAX_COORDINATE, MAX_COORDINATE - 1_200.0, 600.0, 2, 2).is_ok());
 }
+
+#[test]
+fn an_entity_crosses_once_it_is_75_m_past_the_line() {
+    let two = NonZeroU16::MIN.saturating_add(1);
+    let Ok(grid) = FixedGrid::new(-600.0, -600.0, 600.0, two, two) else {
+        panic!("a grid that makes sense")
+    };
+    let from_the_south_west =
+        |x, y| worldsim_zones::crosses_to(&grid, ZoneId(0), Vec3::new(x, y, 0.0));
+    assert_eq!(from_the_south_west(-1.0, -50.0), None);
+    assert_eq!(from_the_south_west(74.0, -50.0), None);
+    assert_eq!(from_the_south_west(76.0, -50.0), Some(ZoneId(1)));
+    assert_eq!(from_the_south_west(-50.0, 76.0), Some(ZoneId(2)));
+    // Past the corner, the zone that owns the place gets it.
+    assert_eq!(from_the_south_west(50.0, 50.0), None);
+    assert_eq!(from_the_south_west(60.0, 60.0), Some(ZoneId(3)));
+}

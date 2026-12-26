@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Body, Controlled, Input, Kernel, Said, Walker,
+    Body, Controlled, Input, Kernel, Said, Traveller, Walker,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 
@@ -22,6 +22,7 @@ pub struct OpenGround {
     players: BTreeMap<EntityId, Player>,
     /// The first tick without each of those that left.
     left: BTreeMap<EntityId, Tick>,
+    just_left: Vec<(EntityId, Traveller)>,
 }
 
 struct Player {
@@ -29,6 +30,7 @@ struct Player {
     wish: Wish,
     controlled: Controlled,
     heard: Tick,
+    loaded: Tick,
 }
 
 impl OpenGround {
@@ -41,26 +43,32 @@ impl OpenGround {
             tick: loaded,
             players: BTreeMap::new(),
             left: BTreeMap::new(),
+            just_left: Vec::new(),
         }
     }
 
     fn comes_in(&self, input: &Input) -> Player {
         Player {
-            state: EntityState {
-                id: input.entity,
-                kind: KindId::default(),
-                stance: StanceId::default(),
-                health: Health::FULL,
-                position: self.start,
-                velocity: Vec3::default(),
-                heading: 0.0,
-                lean: Lean::default(),
-                aboard: None,
-            },
+            state: standing(input.entity, self.start),
             wish: input.wish,
             controlled: taken(input, ShotNumber::default()),
             heard: self.tick,
+            loaded: self.loaded,
         }
+    }
+}
+
+fn standing(id: EntityId, position: Vec3) -> EntityState {
+    EntityState {
+        id,
+        kind: KindId::default(),
+        stance: StanceId::default(),
+        health: Health::FULL,
+        position,
+        velocity: Vec3::default(),
+        heading: 0.0,
+        lean: Lean::default(),
+        aboard: None,
     }
 }
 
@@ -76,6 +84,27 @@ fn taken(input: &Input, answered: ShotNumber) -> Controlled {
 }
 
 impl Player {
+    /// Nobody is ever hurt or fires here.
+    fn traveller(&self) -> Traveller {
+        Traveller {
+            position: self.state.position,
+            velocity: self.state.velocity,
+            heading: self.state.heading,
+            wish: self.wish,
+            connection: self.controlled.connection,
+            sequence: self.controlled.sequence,
+            loaded: self.loaded,
+            heard: self.heard,
+            health: Health::FULL,
+            out_since: None,
+            up_since: self.loaded,
+            answered: self.controlled.shot,
+            waiting: Vec::new(),
+            fired: None,
+            asleep_since: None,
+        }
+    }
+
     fn walk(&mut self, now: Tick, top_speed: f32) {
         if now.0 - self.heard.0 >= STOPS_AFTER {
             self.wish = Wish::STAY;
@@ -97,10 +126,10 @@ impl Kernel for OpenGround {
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
         let mut new: BTreeMap<EntityId, Input> = BTreeMap::new();
-        for input in inputs.iter().filter(|input| input.seen >= self.loaded) {
+        for input in inputs {
             if let Some(player) = self.players.get_mut(&input.entity) {
                 let last = (player.controlled.connection, player.controlled.sequence);
-                if input.number() > last {
+                if input.seen >= player.loaded && input.number() > last {
                     player.wish = input.wish;
                     player.controlled = taken(input, player.controlled.shot);
                     player.heard = tick;
@@ -108,7 +137,7 @@ impl Kernel for OpenGround {
                 continue;
             }
             let gone = self.left.get(&input.entity);
-            if gone.is_none_or(|&since| input.seen >= since) {
+            if input.seen >= self.loaded && gone.is_none_or(|&since| input.seen >= since) {
                 let first = new.entry(input.entity).or_insert(*input);
                 if input.number() > first.number() {
                     *first = *input;
@@ -116,10 +145,13 @@ impl Kernel for OpenGround {
             }
         }
         let left = &mut self.left;
+        let just_left = &mut self.just_left;
+        just_left.clear();
         self.players.retain(|&id, player| {
             let stays = tick.0 - player.heard.0 < LEAVES_AFTER;
             if !stays {
                 left.insert(id, tick);
+                just_left.push((id, player.traveller()));
             }
             stays
         });
@@ -158,5 +190,46 @@ impl Kernel for OpenGround {
 
     fn take_words(&mut self) -> Vec<Said> {
         Vec::new()
+    }
+
+    fn has_player(&self, player: EntityId) -> bool {
+        self.players.contains_key(&player)
+    }
+
+    fn traveller(&self, player: EntityId) -> Option<Traveller> {
+        self.players.get(&player).map(Player::traveller)
+    }
+
+    fn release(&mut self, player: EntityId) -> Option<Traveller> {
+        self.players
+            .remove(&player)
+            .map(|player| player.traveller())
+    }
+
+    fn admit(&mut self, player: EntityId, traveller: Traveller) {
+        self.left.remove(&player);
+        let state = EntityState {
+            position: traveller.position,
+            velocity: traveller.velocity,
+            heading: traveller.heading,
+            ..standing(player, self.start)
+        };
+        let player_of_it = Player {
+            state,
+            wish: traveller.wish,
+            controlled: Controlled {
+                connection: traveller.connection,
+                sequence: traveller.sequence,
+                shot: traveller.answered,
+                placed: None,
+            },
+            heard: traveller.heard,
+            loaded: traveller.loaded,
+        };
+        self.players.insert(player, player_of_it);
+    }
+
+    fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
+        std::mem::take(&mut self.just_left)
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! A [`Gateway`] has no socket and no clock. The caller gives it the time, as Unix time so that a later gateway is
 //! later, and the bytes that came in. What it sends goes into [`Datagrams`], one for the players and one for the zone
-//! server, so that a player can never pass for the zone.
+//! servers, so that a player can never pass for a zone.
 //!
 //! It holds nothing about the world that the zone cannot say again: who is connected, and the newest states heard.
 //!
@@ -63,13 +63,15 @@ const MOST_WAITING: usize = 4 * PER_STEP;
 
 /// A datagram read in the middle of a round.
 enum Waiting {
-    Zone(Vec<u8>),
+    Zone(SocketAddr, Vec<u8>),
     Player(SocketAddr, Vec<u8>),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
-    pub zone: SocketAddr,
+    /// Every zone server, those that have no zone yet included. Which one has which part of the world is not the
+    /// business of a gateway: it hears where each entity is.
+    pub zones: Vec<SocketAddr>,
     /// Nobody gets a session beyond this many.
     pub most_players: usize,
     /// How many threads share the work of a round, if [`Datagrams::for_another_thread`] lets more than one send. What
@@ -188,9 +190,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
             let Some((from, bytes)) = zone.receive() else {
                 break;
             };
-            if from == self.config.zone {
-                self.from_zone(now, &bytes);
-            }
+            self.from_zone(now, from, &bytes);
         }
         for _ in 0..PER_STEP {
             let Some((from, bytes)) = players.receive() else {
@@ -209,19 +209,22 @@ impl<R: FnMut() -> u64> Gateway<R> {
     ) {
         while let Some(waiting) = self.waiting.pop_front() {
             match waiting {
-                Waiting::Zone(bytes) => self.from_zone(now, &bytes),
+                Waiting::Zone(from, bytes) => self.from_zone(now, from, &bytes),
                 Waiting::Player(from, bytes) => self.from_player(now, from, &bytes, players, zone),
             }
         }
     }
 
-    /// One datagram from the zone server.
-    pub fn from_zone(&mut self, now: Duration, bytes: &[u8]) {
+    /// One datagram from whoever says it is a zone server.
+    pub fn from_zone(&mut self, now: Duration, from: SocketAddr, bytes: &[u8]) {
+        if !self.config.zones.contains(&from) {
+            return;
+        }
         let Ok(FromZone::States { tick, states }) = FromZone::decode(bytes) else {
             return;
         };
         // Noted at once and not at the next input: the zone may name another connection before that one comes.
-        self.heard.hear(tick, states, |entity, connection| {
+        self.heard.hear(from, tick, states, |entity, connection| {
             let player = self
                 .playing
                 .get(&entity)
@@ -316,7 +319,17 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     board,
                     motion,
                 };
-                zone.send(self.config.zone, &input.encode());
+                // The zone that sent the newest state of the entity has it. Without one, whichever has it takes the input,
+                // and the others ignore it: a new player, one on its way between two zones, or one whose server died.
+                let input = input.encode();
+                match self.heard.zone_of(entity) {
+                    Some(has_it) => zone.send(has_it, &input),
+                    None => self
+                        .config
+                        .zones
+                        .iter()
+                        .for_each(|&to| zone.send(to, &input)),
+                }
             }
             FromClient::Bye { session } => {
                 if self
@@ -465,7 +478,9 @@ impl<R: FnMut() -> u64> Gateway<R> {
             .is_none_or(|at| now.saturating_sub(at) >= LISTEN_EVERY)
         {
             self.listened_at = Some(now);
-            zone.send(self.config.zone, &ToZone::Listen.encode());
+            for &to in &self.config.zones {
+                zone.send(to, &ToZone::Listen.encode());
+            }
         }
 
         let silent: Vec<Session> = self
@@ -539,7 +554,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
             let mut space = Space::default();
             while let Some(batch) = next() {
                 serve(now, batch, round, heard, &mut space, players);
-                read_ahead(&mut self.waiting, self.config.zone, players, zone);
+                read_ahead(&mut self.waiting, players, zone);
             }
         });
     }
@@ -574,7 +589,6 @@ fn serve(
 /// Empties the sockets without acting on anything yet: the round goes on with what it started with.
 fn read_ahead(
     waiting: &mut VecDeque<Waiting>,
-    zone_address: SocketAddr,
     players: &mut impl Datagrams,
     zone: &mut impl Datagrams,
 ) {
@@ -582,8 +596,8 @@ fn read_ahead(
         let Some((from, bytes)) = zone.receive() else {
             break;
         };
-        if from == zone_address && waiting.len() < MOST_WAITING {
-            waiting.push_back(Waiting::Zone(bytes));
+        if waiting.len() < MOST_WAITING {
+            waiting.push_back(Waiting::Zone(from, bytes));
         }
     }
     for _ in 0..PER_READ {

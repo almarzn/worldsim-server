@@ -69,7 +69,7 @@ impl World {
                     state
                 });
                 let config = Config {
-                    zone: zone_address,
+                    zones: vec![zone_address],
                     most_players: 10,
                     threads: 1,
                 };

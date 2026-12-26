@@ -1,6 +1,6 @@
 //! A player connects to a gateway, never to a zone.
 //!
-//! `worldsim-gateway [players address] [zone address] [most players]`
+//! `worldsim-gateway [players address] [zone address,..] [most players]`
 
 use std::{
     env,
@@ -28,22 +28,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args().skip(1);
     let mut next = |default: &str| arguments.next().unwrap_or_else(|| default.to_owned());
     let listen: SocketAddr = next("0.0.0.0:7400").parse()?;
-    let zone: SocketAddr = next("127.0.0.1:4100").parse()?;
+    let zones: Vec<SocketAddr> = next("127.0.0.1:4100")
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
     let most_players = next("5000").parse()?;
 
     let mut players = Udp::bind(listen)?;
     // A socket of its own, so that players cannot fill the buffer that the states arrive in.
     let mut zone_side = Udp::bind(SocketAddr::new(
-        if zone.ip().is_loopback() {
-            zone.ip()
-        } else {
-            [0, 0, 0, 0].into()
+        match zones.first() {
+            Some(first) if zones.iter().all(|zone| zone.ip().is_loopback()) => first.ip(),
+            _ => [0, 0, 0, 0].into(),
         },
         0,
     ))?;
     let mut gateway = Gateway::new(
         Config {
-            zone,
+            zones: zones.clone(),
             most_players,
             threads: thread::available_parallelism()?.get(),
         },
@@ -52,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(small) = players.small_buffers().or(zone_side.small_buffers()) {
         eprintln!("gateway: warning: {small}");
     }
-    eprintln!("gateway: players on {listen}, zone at {zone}");
+    eprintln!("gateway: players on {listen}, zones at {zones:?}");
 
     // Unix time when the program starts, then a steady clock: it never goes back.
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?;

@@ -147,6 +147,8 @@ pub(crate) struct Rides {
     /// The number of the ride of each player aboard.
     drivers: BTreeMap<EntityId, usize>,
     pub(crate) judge: Box<dyn Judge>,
+    /// The ID of its first ride.
+    pub(crate) first: u64,
 }
 
 impl Default for Rides {
@@ -155,12 +157,9 @@ impl Default for Rides {
             all: Vec::new(),
             drivers: BTreeMap::new(),
             judge: Box::new(Limits),
+            first: FIRST_PARKED,
         }
     }
-}
-
-fn id(number: usize) -> EntityId {
-    EntityId(FIRST_PARKED + number as u64)
 }
 
 fn flat_speed(state: &RideState) -> f32 {
@@ -305,14 +304,14 @@ impl Rides {
         self.all
             .iter()
             .enumerate()
-            .map(|(number, parked)| (id(number), parked.shown))
+            .map(|(number, parked)| (EntityId(self.first + number as u64), parked.shown))
     }
 
     pub(crate) fn aboard(&self, player: EntityId) -> Option<Aboard> {
         let &number = self.drivers.get(&player)?;
         let parked = &self.all[number];
         parked.seat.as_ref().map(|seat| Aboard {
-            ride: id(number),
+            ride: EntityId(self.first + number as u64),
             placed: seat.placed,
             height: parked.at.ride.height,
         })
@@ -419,7 +418,7 @@ impl Rides {
             }
             self.drive(world, number, player.motion.take(), tick);
             let parked = &self.all[number];
-            if player.board != Some(Board::In(id(number)))
+            if player.board != Some(Board::In(EntityId(self.first + number as u64)))
                 && flat_speed(&parked.at.state) < parked.at.ride.driving.leaves_below
                 && !flies(world.collisions.as_ref(), &parked.at)
             {
@@ -442,7 +441,7 @@ impl Rides {
             let Some(Board::In(wanted)) = player.board else {
                 continue;
             };
-            let number = wanted.0.checked_sub(FIRST_PARKED);
+            let number = wanted.0.checked_sub(self.first);
             let Some(number) = number.and_then(|number| usize::try_from(number).ok()) else {
                 continue;
             };

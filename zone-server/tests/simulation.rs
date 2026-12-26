@@ -7,12 +7,18 @@
 
 mod common;
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::{
+    collections::BTreeSet,
+    num::{NonZeroU16, NonZeroUsize},
+    time::Duration,
+};
 
 use common::{Block, Random, geometry, walker, world};
-use worldsim_core::{EntityId, Shots, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, Shots, Tick, Vec3, Wish, ZoneId};
 use worldsim_navigation::{Agent, Ball, Lanes, Navmesh, Way, World as Prepared};
+use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{Input, LoadError, Pace, Simulation, Walker, World, load_world};
+use worldsim_zones::{FixedGrid, ZoneLayout};
 
 const LOADED: Tick = Tick(1000);
 
@@ -375,6 +381,97 @@ fn a_late_tick_is_followed_by_one_tick_and_then_the_normal_pace() {
     }
     // The number follows the clock, so it does not fall behind after a stop.
     assert_eq!(last, Tick(34_000_000_002 + 2390 / 50));
+}
+
+/// Two servers whose clocks are not the same number their ticks alike, once they have heard the time of the store.
+#[test]
+fn servers_that_follow_one_clock_agree_on_the_tick() {
+    let ms = Duration::from_millis;
+    let real = ms(1_700_000_000_123);
+    let start = real + ms(1000);
+    // One is early and one is late, and each answer about the time is up to 3 ms wrong.
+    let mut paces = [Pace::new(start + ms(180)), Pace::new(real + ms(870))];
+    let mut now = [ms(0); 2];
+    let mut last = [Tick(0); 2];
+    for tick in 0..2000_u64 {
+        for ((pace, now), last) in paces.iter_mut().zip(&mut now).zip(&mut last) {
+            *now += pace.wait(*now);
+            assert!(pace.tick(*now) > *last || tick == 0);
+            *last = pace.tick(*now);
+            if tick % 10 == 0 {
+                pace.follow(*now, real + *now + ms(997 + tick % 7), ms(3));
+            }
+        }
+    }
+    for pace in paces {
+        for at in [ms(100_000), ms(100_020), ms(100_040)] {
+            let tick = pace.tick(at).0;
+            let [early, late] = [994, 1006]
+                .map(|off| u64::try_from((real + at + ms(off)).as_millis() / 50).expect("small"));
+            assert!((early..=late).contains(&tick), "{tick} at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn servers_give_their_characters_and_rides_ids_of_their_own() {
+    let ids = |number| -> BTreeSet<EntityId> {
+        let world = load_world("test", walker()).expect("the test world");
+        let lanes = world.lanes.clone();
+        let town = Box::new(Urban::new().expect("the town"));
+        let simulation = Simulation::new(world, walker(), LOADED)
+            .numbered(number)
+            .inhabited(town, 20)
+            .with_traffic(lanes, 5)
+            .with_rides(5);
+        assert_eq!(simulation.parked(), 5);
+        walkers(&simulation)
+            .iter()
+            .map(|walker| walker.state.id)
+            .collect()
+    };
+    let (one, other) = (ids(0), ids(7));
+    assert_eq!(one.len(), 30);
+    assert_eq!(other.len(), 30);
+    assert!(one.is_disjoint(&other));
+}
+
+/// Zone 1 is half a meter around a place, and zone 0 the rest.
+struct Around(Vec3);
+
+impl ZoneLayout for Around {
+    fn owner(&self, position: Vec3) -> ZoneId {
+        let away = (position.x - self.0.x).hypot(position.y - self.0.y);
+        ZoneId(u32::from(away < 0.5))
+    }
+
+    fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
+        vec![ZoneId(1 - zone.0.min(1))]
+    }
+}
+
+#[test]
+fn entities_appear_on_the_ground_of_their_own_zone() {
+    let world = load_world("test", walker()).expect("the test world");
+    let two = NonZeroU16::new(2).expect("two");
+    let four = FixedGrid::new(-600.0, -600.0, 600.0, two, two).expect("a grid");
+    let start = world.start;
+    for number in 0..4 {
+        let place = world.start_in(&four, ZoneId(number)).expect("a place");
+        assert_eq!(four.owner(place), ZoneId(number));
+        assert!((place.x - start.x).hypot(place.y - start.y) < 60.0);
+    }
+    // Nothing of the world is in the west.
+    let far = FixedGrid::new(-1200.0, -300.0, 900.0, two, NonZeroU16::MIN).expect("a grid");
+    assert_eq!(world.start_in(&far, ZoneId(0)), None);
+    assert_eq!(world.start_in(&far, ZoneId(1)), Some(start));
+    // A zone that has one end of a lane, and no middle of any.
+    let longest = world
+        .lanes
+        .iter()
+        .max_by(|a, b| a.length().total_cmp(&b.length()));
+    let end = longest.expect("a lane").at(0.0);
+    assert!(world.start_in(&Around(end), ZoneId(1)).is_some());
 }
 
 #[test]

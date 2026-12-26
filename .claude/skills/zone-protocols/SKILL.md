@@ -10,6 +10,7 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | Model | Promise | Design it follows |
 |---|---|---|
 | `proofs/handover/Handover.tla` | Never duplicated, never lost, never stuck, crashes included | "Crossing a border" and "When a zone server dies" in `docs/architecture.md` |
+| `proofs/lease/Lease.tla` | Two servers never run one zone | "When a zone server dies" |
 | `proofs/group/Group.tla` | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, a crash included | "Groups stay together" |
 | `proofs/hit/Hit.tla` | A shot never counts twice, counts unless a crash takes it back or the target is gone, and is not sent for ever | "Crossing a border", "Shots" |
 | `proofs/ai-save/AiSave.tla` | No task starts or ends twice, none is skipped, and the AI goes on as if the character had only paused since its save | "How the AI talks to a universe" and "When a zone server dies" |
@@ -61,9 +62,11 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 | `intention`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
 | `intention`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
-| `gateway`, the gateway side, without crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `9024727` |
+| `handover`, for players on foot: no marker, because no player is ever removed. A group is one player | `Border` in `zone-server/src/border.rs`, `take`, `save` and `load` in `snapshots/src/lib.rs`, run by `snapshots/src/nats.rs` and `memory.rs`. `zone-server/tests/crossing.rs` plays it with losses, crashes and cut-offs | `994147a` |
+| `lease` | `Lease` in `snapshots/src/lease.rs`, `Hold` in `snapshots/src/nats.rs` and `memory.rs`, and `Held` and `Post` in `zone-server/src/main.rs` | `994147a` |
+| `gateway`, the gateway side. In place of `Look`, a gateway hears every zone, and sends the input of a player that no zone shows to all of them | `gateway/src/lib.rs`, `gateway/src/round.rs` | `994147a` |
 | `gateway`, the client: `See`, `Reconnect` and `SendAgain` | `network/src/client.rs` | `9024727` |
-| `gateway`, the zone side, without crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs` | `9024727` |
+| `gateway`, the zone side. Without a `--layout`, there is no store, so a new server does not know the last connection: the code is `broken-old-connection` then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs`, `zone-server/src/traveller.rs`, `zone-server/src/border.rs` | `994147a` |
 | `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `667397e` |
 | `intention`, the zone side, without saving nor crossings: a new server has new characters. In the model no character goes down or makes way: here one that is down or gone is silent, which counts as expired | `zone-server/src/link.rs`, played by `zone-server/tests/link.rs` | `a4eda66` |
 | `stream-memory` | `Police::run`, `hear`, `record`, `hear_outcome` and `forget` in `universes/urban/modules/police/src/lib.rs` | `ba53c77` |

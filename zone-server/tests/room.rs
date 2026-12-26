@@ -281,6 +281,60 @@ fn characters_come_back_among_players_who_are_everywhere() {
     assert!(back > 120, "{back}");
 }
 
+/// A street of 1 km, with a player at one end, and then one at each.
+#[test]
+fn characters_follow_the_players_far_from_the_start() {
+    let blocks: Vec<Block> = (-16_i8..16)
+        .map(|x| Block::new((f32::from(x) * 30.0 + 15.0, 0.0), (10.0, 10.0), 0.0))
+        .collect();
+    let world = world(
+        &geometry(&[[-500.0, -40.0, 500.0, 40.0]], &blocks),
+        walker(),
+    );
+    let mut simulation = Simulation::new(world, walker(), LOADED)
+        .inhabited(Box::new(Urban::new().expect("a universe")), 100)
+        .with_room(ROOM);
+    let around = |simulation: &Simulation, at: Vec3| {
+        characters(simulation)
+            .values()
+            .filter(|state| flat(state.position, at) < 200.0)
+            .count()
+    };
+    let (west, east) = (Vec3::new(-480.0, 30.0, 0.0), Vec3::new(480.0, 30.0, 0.0));
+    let far = |state: &EntityState, players: &[Vec3], came: bool| {
+        let distance = nearest(state.position, players);
+        // Seen as far as 300 m.
+        assert!(if came {
+            distance < 151.0
+        } else {
+            distance > 299.0
+        });
+    };
+    simulation.enter(&input(1, 0, "usual"), west);
+    assert_eq!(around(&simulation, west), 0);
+    live(&mut simulation, 600, 1, "usual", far);
+    let there = around(&simulation, west);
+    assert!(there > 80, "{there}");
+
+    // Those in the west stay for the first player. Whoever dies there comes back at either end.
+    simulation.enter(&input(2, 0, "usual"), east);
+    let blows: Vec<Blow> = characters(&simulation)
+        .keys()
+        .map(|&target| Blow {
+            by: EntityId(1),
+            target,
+            harm: 100,
+        })
+        .collect();
+    simulation.strike(&blows);
+    live(&mut simulation, 1200, 2, "usual", |_, _, _| {});
+    let (left, right) = (around(&simulation, west), around(&simulation, east));
+    assert!(
+        left > 25 && right > 25,
+        "{left} in the west, {right} in the east"
+    );
+}
+
 #[test]
 fn officers_on_an_errand_stay_when_players_fill_the_room() {
     let blocks = blocks();

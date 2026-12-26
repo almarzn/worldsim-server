@@ -25,7 +25,7 @@ Everything below serves these five. When two designs compete, the one that serve
 
 The numbers are starting limits, to correct once the benches run.
 
-**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every 5 seconds.
+**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every 2.5 seconds.
 
 ## Overview
 
@@ -55,7 +55,6 @@ flowchart TB
   coordinator <-- load, zone map --> bus
   neighbor <-- ghosts, handovers --> bus
   zone <-- snapshots --> store
-  store -- which zone has this player --> gateways
   universe_slow <-- money, items, grudges --> database
   zone -- entity states --> gateways
   gateways -- moves, shots --> zone
@@ -193,17 +192,19 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
-**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved and not handed over. One that walks past the line stays with its server, and so does a ride of the traffic. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
 
 **Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
 | Players around | What the surplus does |
 | --- | --- |
-| None | Nothing: nobody sees them |
+| None | Nothing, as long as a player is within 300 m: nobody sees them |
 | Some | It walks away, and disappears once no player within 100 m can see it. After 20 s, it also does so in sight, from 50 m on, and after 40 s from 20 m on |
 | 150 or more, so that they fill the room | It disappears from 50 m on, even in sight. Closer, it walks away, and disappears from 20 m on after 5 s, and anywhere after 20 s |
 
-Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
+Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room or are all out of reach, see below. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
+
+**Characters follow the players.** `--characters` is a number for the whole zone, too small to fill a large map. So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves. A zone knows only its own players: someone who looks across a border can see a character of the other side disappear, until there are ghosts.
 
 **Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
 
@@ -287,7 +288,9 @@ pub trait ZoneLayout {
 }
 ```
 
-Work starts with a single zone that owns everything. A fixed grid follows, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
+Work started with a single zone that owns everything, and `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in a fixed grid, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
+
+**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes with maps that change, and then gives the zones. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. So for now, another layout means an empty store, without the players of the first one. When a server starts, characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
 
 **The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 
@@ -309,9 +312,9 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 
 **The load bench still has to confirm it.** The prototype counts players, not milliseconds. If the bench disagrees, weighted Voronoi is the second choice, behind the same interface.
 
-**Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts.
+**Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts, as long as the clocks of the NATS machines agree.
 
-Until the coordinator gives it, each zone server numbers its first tick from the clock of its machine. So a server that replaces a dead one must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer. With several zones, this is not enough: two clocks 1 s apart are 20 ticks apart. The shared counter comes before the second zone.
+With several zones, the clock of the store is that counter. Each renewal of a lease says what time it is there, and the server works out how far its own clock is from it, give or take half of the time that the answer took. It starts from that time, then follows it by 5 ms per renewal at most, which is 1% of the pace. A server without `--layout` numbers its first tick from the clock of its machine. So one that replaces it must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer.
 
 1. Each zone publishes its load once per second.
 2. The coordinator computes map version 7 and announces it for tick 50,000, a few seconds ahead.
@@ -335,6 +338,8 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees and hears nothing, so it never knows what happened around it at that moment. A hit is not lost, see below.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
+**Written so far: players on foot, each one alone in its group.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. There are no ghosts yet. A player sees both sides, because the gateway listens to both zones, but a shot stops at the line, characters and rides of the other side do not notice it, and nobody can take a ride of the other zone. A player who drives stays with its zone wherever it goes, and crosses once it is on foot.
+
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
 **Shots** are resolved in the shooter’s zone, against the real target or its ghost. The result (“hit, 40 points”) goes to the zone that owns the target. Only that zone removes health and declares a death. The shooter’s zone sends the result again until the owner acknowledges it. Each shot has a number, and the target keeps the list of the numbers it took. So a repeated message never counts twice. These rules make it hold when the target changes zone, or when a server crashes:
@@ -352,7 +357,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - **The universe says who can fire and what it does**, from the stance: an armed player fires every 250 ms and takes 34 points out of 100. While it fires, its stance says so to everyone. The core knows no weapon.
 - **A shot is answered in any case, and fired only if it can be.** One that comes too early waits for the weapon, up to 4 of them. A fifth one, one that is over 1 s old, or one from a player who is not armed or is down, does nothing.
 - **All the shots of a tick count together.** Two players can kill each other in the same tick, and the order of the packets does not decide who wins.
-- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away, or as far as the zone finds a place in a few tries. What it aimed at before that is not fired. Health does not come back by itself. A player who leaves and comes back has full health, until health is saved.
+- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away, or as far as the zone finds a place in a few tries. What it aimed at before that is not fired. Health does not come back by itself. A player keeps its health when it leaves and comes back, if the server has a `--layout`. Without one, nothing is saved, and it has full health.
 
 These are starting values.
 
@@ -386,7 +391,7 @@ Planes are the worst case. They use the same zones as everyone else for now, bec
 | Group | Its zone, its epoch, and the state of each member when it arrived |
 | Entity | Its group, its state, and a version that goes up by one with each write |
 
-An entity’s record never names a zone. If each one did, a server that dies in the middle of a handover would leave half of the group on each side.
+The record of an entity in a group never names a zone. For now each player is a group of one, so its one record holds both, with the zone. If each member named one, a server that dies in the middle of a handover would leave half of the group on each side.
 
 Joining or leaving a group is one write in the record of the entity. The server simulates both groups before, during and after, so nobody changes hands.
 
@@ -418,22 +423,30 @@ The model in `proofs/group` breaks as soon as one is removed.
 
 ## When a zone server dies
 
-Each zone server saves what matters to the players every 5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
+Each zone server saves what matters to the players every 2.5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
-2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
+2. A spare server takes the zone, or gets it from the coordinator once there is one. This is written in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
+
+**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. New passers-by and rides appear. A player who drove is on foot where it was, because rides are not saved yet. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
+
+**In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 5.0 s, at most 9 m from where they had been. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
+
+With NATS killed for 8 s, the two zones stopped after 3 s. The screens of 60 bots stood still for 6.8 s, and the bots were back at most 19 m from where they had been. With NATS and every zone server killed at once, it took 5.2 s and at most 9 m. These are single runs too.
+
+**A server that is only cut off costs more.** It goes on for up to 3 s after its last renewal, and what happens then is not saved. This is why a save comes every 2.5 s and not every 5 s: 5.5 s in all is still less than 6 s. Nobody is in two places meanwhile: it has stopped before the store gives its zone away.
 
 **Who gets saved:**
 
 | Entity | When |
 | --- | --- |
-| Players, and the vehicle they use | Every 5 s, if something changed |
-| Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed, and when an intention ends |
+| Players, and the vehicle they use | Every 2.5 s, if something changed |
+| Characters tied to a player: in a fight with one, or carrying out an intention | Every 2.5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they come close to a border, or join a group |
 
-A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
+A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 2.5 seconds, so they never all leave on the same tick.
 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
@@ -486,8 +499,9 @@ pub trait SnapshotStore {
 
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
+- **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, with its zone, its epoch and its state. Groups come with the first entities that must cross together. The leases are in the same store.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
 
@@ -500,7 +514,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
 | Events and intentions | JetStream, for a limited time, see [To decide](#to-decide) | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
-| Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
+| Zone map, leases, verdicts, connection number of each player, how many servers have started, the layout that the store began with | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
 - A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
@@ -631,21 +645,21 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **In a crowd, those around a player take turns.** About 200 entities fit in one tick of 1 Mbit/s. When there are more, the gateway sends first those who have waited the longest, and the player's own entity in every tick. It keeps up to 4 ticks' worth of the nearest ones, about 800, so each comes back within 4 ticks. An entity whose datagram was late keeps its place in the queue for 10 ticks. A client draws 100 ms in the past, except the other rides for whoever [drives](#crashes), and goes on for up to 300 ms at the last velocity, so nobody stops on screen in between, even when one state is lost. Those farther away are not sent. When each entity was last sent is only a note: a gateway that has lost it starts again with the nearest.
 
-**To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
+**To find the zone of a player**, a gateway is given the addresses of every zone server, spares included, and listens to all of them. It sends the input of a player to the server that sent the newest state of its entity. When a zone goes silent while others go on, its players get nothing newer for 15 s, so their world stands still instead of emptying. When the gateway has no state of an entity, for a new player or after a crash, it sends the input to all: the zone that has the entity takes it, and the others ignore it. So a gateway needs no store, and does not know how the world is split. With tens of zones, each gateway would get far more than it needs. Then it reads in the store the record of the entity, then the server of that zone, and listens near its players only.
 
-**To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. A gateway that cannot reach the store for 3 s closes its connections, so that its players go elsewhere. These delays are starting values.
+**To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. Once gateways read the store, one that cannot reach it for 3 s will close its connections, so that its players go elsewhere. These delays are starting values.
 
 **Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer. Two more things work like a wish, because the newest one replaces the others: which ride the player wants to be in, and where its driver has taken it, see [Driving](#driving). When another device takes the entity, the client drops the shots that wait: the player who takes control back does not fire what was meant for before.
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
 
-Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
+Until a gateway reads the store, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
 
-Until then too, a new zone server does not know the last connection. After a crash, a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
+A zone server saves the number of a connection as soon as it changes, so the next one knows it after a crash. Without a `--layout`, nothing is saved: a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
 
 **One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
 
-**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back for an input sent after the player saw it gone, whatever the number of the connection, as after a crash. Until positions are saved, it comes back near the start of the map, not where it was.
+**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back for an input sent after the player saw it gone, whatever the number of the connection, as after a crash. With a `--layout`, its zone keeps it asleep and it comes back where it was. Without one, it comes back near the start of the map.
 
 **Too many at once.** A zone lets in at most 200 entities per tick, and the others come in the next ones. A gateway refuses players above a limit, 5,000 unless told otherwise. These are starting values.
 
@@ -927,11 +941,12 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Fifteen designs are already checked:
+Sixteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
-| Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off | 3 zones, 2 handovers, 2 failures |
+| Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off. A player who enters does not come twice either | 3 zones, 2 handovers, 2 failures |
+| Lease of a zone | Two servers never run one zone, even when messages to the store are late, lost or in another order | 2 servers, 2 questions on their way for each, 6 steps of time |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
@@ -959,10 +974,8 @@ They live in [rules.md](rules.md).
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
-- [ ] **Numbers of the characters.** Each zone numbers its own from 2^52, so two zones would use the same ones. A zone with characters ignores a player who asks for such a number. A zone without characters does not. Settle it before the second zone, together with saving a character and handing it over.
 - [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
 - [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
-- [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
 - [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m. 1 Mbit/s shows about 200 at every tick, or 800 that take turns. Beyond that, some of those nearby are missing: 17% of those within 50 m, with 2,000 players in a circle of 80 m.
