@@ -355,7 +355,12 @@ impl Rides {
             seat.placed = tick;
             seat.velocity = after.velocity;
             seat.pace = after.velocity;
-            seat.leap = Leap::thrown(&after);
+            // In the air it has nothing to push off from, or two rides could throw each other up without end.
+            if flies(world.collisions.as_ref(), &parked.at) {
+                seat.leap.crashes();
+            } else {
+                seat.leap = Leap::thrown(&after);
+            }
         }
     }
 
@@ -442,6 +447,7 @@ impl Rides {
             if parked.seat.is_none()
                 && near
                 && flat_speed(&parked.at.state) < BOARDS_BELOW
+                && !flies(world.collisions.as_ref(), &parked.at)
                 && in_reach(world, body, at, parked.at.state.position)
             {
                 parked.seat = Some(Seat {
@@ -511,12 +517,23 @@ impl Rides {
             parked.at.state.lean = motion.lean;
             seat.velocity = motion.velocity;
         } else {
-            seat.velocity = Vec3::default();
-            seat.pace = Vec3::default();
-            parked.at.state.velocity = Vec3::default();
-            seat.placed = tick;
-            seat.leap = Leap::new(&parked.at.state);
+            // The leap goes on as before: a refusal must not give it new height.
             parked.slides = flies(world.collisions.as_ref(), &parked.at);
+            parked.at.state.velocity = Vec3 {
+                z: if parked.slides {
+                    parked.at.state.velocity.z.min(0.0)
+                } else {
+                    0.0
+                },
+                ..Vec3::default()
+            };
+            if !parked.slides {
+                // On its wheels again. With the lean of a moment ago, the client could start inside the ground.
+                parked.at.state.lean = Lean::default();
+            }
+            seat.velocity = parked.at.state.velocity;
+            seat.pace = Vec3::default();
+            seat.placed = tick;
         }
     }
 

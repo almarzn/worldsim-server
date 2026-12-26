@@ -4,7 +4,11 @@
 use worldsim_core::{Motion, Ride, RideState, Vec3};
 use worldsim_navigation::{Ball, Collisions};
 
-use crate::{World, crash::Placed, walk::on_ground_within};
+use crate::{
+    World,
+    crash::{Placed, TICK},
+    walk::on_ground_within,
+};
 
 /// How much over its top speed a ride may go, and how much over what it gains a driver may push it: the client and the
 /// zone do not count the same ticks.
@@ -26,8 +30,10 @@ const THROWN_FOR: f32 = 1.5;
 const LEAP_SLACK: f32 = 0.3;
 /// The motions of a ride in the air may come this much later than the one that it left the ground with, in seconds.
 const LATE: f32 = 0.5;
-/// A slope counts whole once a ride has gone up it for this many times its length.
-const RUN_UP: f32 = 0.5;
+/// A slope throws a ride up if it is this long, in meters. The ground this far back tells, so a kerb throws little.
+const RUN_UP: [f32; 2] = [1.0, 2.0];
+/// How fast a ride can lose speed, in meters per second, per second: one whose motion is late did not stop.
+const SLOWS: f32 = 10.0;
 /// The overlap with a wall that still counts as touching, in meters: what is on the wire is rounded.
 const SCRAPE: f32 = 0.05;
 /// How much higher or lower than its middle a corner of a ride can stand at the top of a ledge, in meters.
@@ -35,7 +41,7 @@ const CREST: f32 = 0.25;
 /// How far the ground may go up and down from one place on the way to the next, in meters. They are a quarter of the
 /// width of the ride apart, so it climbs any ground flat enough to stand on, but not onto a low wall.
 pub(crate) const CLIMBS: f32 = 0.5;
-const DROPS: f32 = 100.0;
+const DROPS: f32 = 1000.0;
 
 /// How high a ride can be: thrown up from where it last touched the ground, and pulled down by gravity since.
 #[derive(Clone, Copy, Debug)]
@@ -45,8 +51,10 @@ pub struct Leap {
     up: f32,
     /// Seconds.
     since: f32,
-    /// Of the ground that it last went over, in meters up for each meter on.
-    slope: f32,
+    /// How fast the ride really goes, by how far its motions led, in meters per second.
+    pace: f32,
+    /// Seconds since its last motion.
+    quiet: f32,
     /// Seconds left in which a crash can still throw it up.
     thrown: f32,
 }
@@ -58,7 +66,8 @@ impl Leap {
             from: state.position.z,
             up: state.velocity.z.max(0.0) + SPRINGS,
             since: 0.0,
-            slope: 0.0,
+            pace: 0.0,
+            quiet: 0.0,
             thrown: 0.0,
         }
     }
@@ -73,20 +82,31 @@ impl Leap {
         }
     }
 
+    /// It crashed in the air: this throws it up once it touches the ground.
+    pub(crate) fn crashes(&mut self) {
+        self.thrown = THROWN_FOR;
+    }
+
     pub(crate) fn lasts(&mut self, time: f32) {
         self.since += time;
+        self.quiet += time;
         self.thrown = (self.thrown - time).max(0.0);
     }
 
-    /// It is on ground at the height `at`, `on` meters further than before and `up` meters higher.
-    fn touches(&mut self, ride: &Ride, at: f32, on: f32, up: f32, speed: f32) {
-        if on > 0.0 {
-            let share = (on / (RUN_UP * ride.length)).min(1.0);
-            self.slope += (up / on - self.slope) * share;
-        }
-        self.from = at;
+    /// Notes a motion that leads `far`, and claims a speed.
+    fn goes(&mut self, far: f32, claims: f32) {
+        let real = far / self.quiet.max(TICK);
+        self.pace = real.max(self.pace - SLOWS * self.quiet).min(claims);
+        self.quiet = 0.0;
+    }
+
+    /// It is on ground at the height `at`, which goes up by `slope` meters for each meter on. What threw it up before
+    /// still does, less what gravity took: it does not stop at the top of a ramp.
+    fn touches(&mut self, at: f32, slope: f32) {
         let throws = if self.thrown > 0.0 { THROWS } else { 0.0 };
-        self.up = self.slope.max(0.0) * speed + SPRINGS + throws;
+        let still = self.up - GRAVITY * self.since;
+        self.up = still.max(slope * self.pace + SPRINGS + throws);
+        self.from = at;
         self.since = 0.0;
     }
 
@@ -129,13 +149,6 @@ impl Judge for Speeds {
     ) -> Option<f32> {
         let length = |v: Vec3| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
         let (at, was) = (motion.position, from.position);
-        let far = length(Vec3::new(at.x - was.x, at.y - was.y, at.z - was.z));
-        let top = SPEED_SLACK * ride.top_speed;
-        let speed = length(motion.velocity);
-        // What is not a number passes no comparison, but `max` would drop it.
-        if !(far.is_finite() && speed.is_finite() && motion.heading.is_finite()) || speed > top {
-            return None;
-        }
         // Gravity makes it fall, not its engine.
         let climbs = |v: Vec3| {
             length(Vec3 {
@@ -144,9 +157,24 @@ impl Judge for Speeds {
             })
         };
         let falls = |v: Vec3| (-v.z).max(0.0);
+        let went = Vec3::new(at.x - was.x, at.y - was.y, at.z - was.z);
+        let far = climbs(went);
+        let top = SPEED_SLACK * ride.top_speed;
+        let speed = climbs(motion.velocity);
+        let down = SPEED_SLACK * ride.top_speed.max(falls(motion.velocity));
+        // What is not a number passes no comparison, but `max` would drop it.
+        if !(length(went).is_finite()
+            && length(motion.velocity).is_finite()
+            && speed.is_finite()
+            && motion.heading.is_finite())
+            || speed > top
+        {
+            return None;
+        }
         let gained = climbs(motion.velocity) - climbs(from.velocity);
         let fell = falls(motion.velocity) - falls(from.velocity);
         let needed = (far / top)
+            .max(falls(went) / down)
             .max(gained / (GAIN_SLACK * ride.most_gains))
             .max(fell / (GAIN_SLACK * ride.most_gains.max(GRAVITY)));
         (needed <= time).then_some(needed)
@@ -167,7 +195,20 @@ impl Judge for Limits {
         motion: &mut Motion,
         time: f32,
     ) -> Option<f32> {
-        let needed = Speeds.judge(world, ride, from, leap, motion, time)?;
+        // How fast it goes up is for the slope and the leap to say.
+        let flat = |velocity: Vec3| Vec3 {
+            z: velocity.z.min(0.0),
+            ..velocity
+        };
+        let was = RideState {
+            velocity: flat(from.velocity),
+            ..*from
+        };
+        let mut goes = Motion {
+            velocity: flat(motion.velocity),
+            ..*motion
+        };
+        let needed = Speeds.judge(world, ride, &was, leap, &mut goes, time)?;
         (motion.position.z, *leap) = leads_to(world, ride, from, *leap, motion)?;
         motion.velocity.z = motion.velocity.z.min(leap.up);
         Some(needed)
@@ -187,10 +228,18 @@ fn leads_to(
     let (east, north) = (end.x - was.x, end.y - was.y);
     let far = east.hypot(north);
     let steps = (far / (ride.width / 4.0)).ceil().max(1.0);
-    let speed = [from.velocity, motion.velocity]
+    let claims = [from.velocity, motion.velocity]
         .map(|velocity| velocity.x.hypot(velocity.y))
         .into_iter()
         .fold(0.0, f32::max);
+    leap.goes(far, claims);
+    let slope = |at: Vec3| {
+        if far > 0.0 {
+            slope(collisions, at, (east / far, north / far))
+        } else {
+            0.0
+        }
+    };
     // Straight from one motion to the next, though the ride may have taken a corner in between. So what goes the way
     // is half as wide as the ride.
     let thin = Ride {
@@ -220,7 +269,7 @@ fn leads_to(
         let z = if flies {
             says
         } else {
-            leap.touches(ride, stands, far / steps, stands - last.z, speed);
+            leap.touches(stands, slope(Vec3 { z: stands, ..next }));
             stands
         };
         // Along the ground, not straight from start to end: a ride goes over the top of a ramp, not through it.
@@ -241,6 +290,18 @@ fn leads_to(
         return None;
     }
     clear(world, ride, last, motion.heading).then_some((high, leap))
+}
+
+/// How much the ground went up on the last meters of the way to `at`, for each meter.
+fn slope(collisions: &dyn Collisions, at: Vec3, way: (f32, f32)) -> f32 {
+    RUN_UP
+        .map(|back| {
+            let behind = |up: f32| Vec3::new(at.x - way.0 * back, at.y - way.1 * back, at.z + up);
+            let hit = collisions.first_hit(behind(CLIMBS), behind(-back));
+            hit.map_or(0.0, |hit| (at.z - hit.point.z).max(0.0) / back)
+        })
+        .into_iter()
+        .fold(1.0, f32::min)
 }
 
 /// The place straight down from `at`, for what does not fall by itself.

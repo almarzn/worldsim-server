@@ -591,12 +591,12 @@ fn the_page_boards_and_gets_out_and_no_other_message_does_either() {
 }
 
 #[test]
-fn a_drive_of_the_page_leaves_with_the_height_of_the_ride() {
+fn a_drive_of_the_page_leaves_a_little_under_the_ride() {
     let (mut world, mut player) = at_the_wheel();
     drive(&mut world, &mut player, 200);
     let got = motion(&world);
     assert_eq!(got.placed, Tick(1));
-    assert_eq!(got.position, Vec3::new(11.0, 21.0, 5.0));
+    assert_eq!(got.position, Vec3::new(11.0, 21.0, 4.7));
     assert_eq!(got.velocity, Vec3::new(3.0, 4.0, 0.5));
     assert!((got.heading - 0.5).abs() < 0.001);
 }

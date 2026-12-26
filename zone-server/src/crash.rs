@@ -1,6 +1,8 @@
 //! What happens when two rides touch. The zone alone decides it, for both at once, so everyone sees the same crash. The
 //! client of a driver works out the same thing ahead, to show it at once.
 
+use std::f32::consts::FRAC_PI_4;
+
 use worldsim_core::{Lean, Ride, RideState, TICKS_PER_SECOND, Vec3};
 
 use crate::{
@@ -25,9 +27,11 @@ const STRIDE: f32 = 0.7;
 const SLIDES: f32 = 6.0;
 /// How far the ground may go down in one tick under a ride that slides, in meters.
 const DROPS: f32 = 1.0;
+/// How far apart to look for a place for a ride that landed on an edge, in meters.
+const SETTLES: f32 = 0.4;
 /// In seconds.
 #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
-const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
+pub(crate) const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
 
 /// The box of a ride, somewhere.
 #[derive(Clone, Copy, Debug)]
@@ -284,6 +288,32 @@ pub(crate) fn falls(world: &World, placed: &mut Placed) {
         state.position.z = z;
         velocity.z = 0.0;
         state.lean = Lean::default();
+        settle(world, placed);
+    }
+}
+
+/// Moves a ride that landed on the edge of something to the nearest place where it can stand. It never ends up inside a
+/// wall, which its driver could not leave.
+fn settle(world: &World, placed: &mut Placed) {
+    let at = placed.state.position;
+    if clear(world, &placed.ride, at, placed.state.heading) {
+        return;
+    }
+    let collisions = world.collisions.as_ref();
+    let middle = |at: Vec3| Vec3 {
+        z: at.z + CLIMBS,
+        ..at
+    };
+    let around = (1_u8..=10).flat_map(|far| (0_u8..8).map(move |way| (far, way)));
+    for (far, way) in around {
+        let (sin, cos) = (f32::from(way) * FRAC_PI_4).sin_cos();
+        let far = f32::from(far) * SETTLES;
+        let there = Vec3::new(at.x + cos * far, at.y + sin * far, at.z);
+        let walled = collisions.first_hit(middle(at), middle(there)).is_some();
+        if !walled && stands(world, placed, there) {
+            placed.state.velocity = Vec3::default();
+            return;
+        }
     }
 }
 
@@ -301,7 +331,9 @@ pub(crate) fn slide(world: &World, placed: &mut Placed) -> bool {
     let at = placed.state.position;
     if left <= 0.0 {
         // Off its springs.
-        stands(world, placed, at);
+        if !stands(world, placed, at) {
+            settle(world, placed);
+        }
         return false;
     }
     let (east, north) = (velocity.x * left / speed, velocity.y * left / speed);
