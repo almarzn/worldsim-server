@@ -566,3 +566,23 @@ fn a_ride_that_comes_back_soon_goes_home_as_before() {
     game.wait(125 * TICKS_PER_SECOND);
     assert_eq!(game.has(ride).1.position, home);
 }
+
+/// Both zones have the same lanes, and the nearest ones are on the line.
+#[test]
+fn two_zones_never_park_at_the_same_place() {
+    let parked = |zone: ZoneId| {
+        let mut world = still_world(&[]);
+        world.lanes = grid::grid(4, &[40.0]);
+        let kernel = Simulation::new(world, walker(), Tick(FIRST))
+            .inhabited(Box::new(Roads), 0)
+            .with_rides_where(10, |place| Halves.owner(place) == zone);
+        assert_eq!(kernel.parked(), 10);
+        let places = kernel.walkers().map(|walker| walker.state.position);
+        places.collect::<Vec<_>>()
+    };
+    for (zone, places) in [WEST, EAST].map(|zone| (zone, parked(zone))) {
+        for place in places {
+            assert_eq!(Halves.owner(place), zone, "{place:?}");
+        }
+    }
+}

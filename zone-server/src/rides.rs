@@ -243,8 +243,14 @@ fn believed(claimed: Vec3, pace: Vec3, top: f32) -> Vec3 {
 
 impl Rides {
     /// Up to `count` rides of `universe`, beside the lanes nearest the start, on the ground, clear of the walls and out
-    /// of the way of every lane. One for which no place is found is left out.
-    pub(crate) fn place(&mut self, universe: &dyn Universe, world: &World, count: usize) {
+    /// of the way of every lane, where `owns` is true. One for which no place is found is left out.
+    pub(crate) fn place(
+        &mut self,
+        universe: &dyn Universe,
+        world: &World,
+        count: usize,
+        owns: impl Fn(Vec3) -> bool,
+    ) {
         let start = world.start;
         let mut lanes: Vec<&Lane> = world.lanes.iter().filter(|lane| !lane.is_turn()).collect();
         // Stable: lanes as near stay in the order of their IDs.
@@ -273,6 +279,7 @@ impl Rides {
             };
             let found = spots.find_map(|(lane, along, side)| {
                 self.park(world, &segments, &ride, lane, along, side)
+                    .filter(|state| owns(state.position))
             });
             if let Some(state) = found {
                 self.add(Parked::standing(ride, seed, state));

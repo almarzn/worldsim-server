@@ -452,12 +452,18 @@ impl Simulation {
     /// no place is found is left out. Call it after [`Self::inhabited`]: without a universe there is nothing to ride,
     /// and the call does nothing.
     #[must_use]
-    pub fn with_rides(mut self, rides: usize) -> Self {
+    pub fn with_rides(self, rides: usize) -> Self {
+        self.with_rides_where(rides, |_| true)
+    }
+
+    /// The same, but only at the places for which `owns` is true: two zones must not stand a ride at the same one.
+    #[must_use]
+    pub fn with_rides_where(mut self, rides: usize, owns: impl Fn(Vec3) -> bool) -> Self {
         let Some(inhabitants) = &self.inhabitants else {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        self.parked.place(universe, &self.world, rides);
+        self.parked.place(universe, &self.world, rides, owns);
         self
     }
 

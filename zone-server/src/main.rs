@@ -20,7 +20,7 @@ use worldsim_world_messages::{Filter, InvalidName, Name, Timestamp};
 use worldsim_zone_server::{
     Body, Border, Figures, Link, Pace, Server, Simulation, World, load_world,
 };
-use worldsim_zones::FixedGrid;
+use worldsim_zones::{FixedGrid, ZoneLayout};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
                      [--characters N] [--patrol PERCENT] [--traffic N] [--rides N] [--room N] [--nats ADDRESS] [--modules NAME,..] \
@@ -324,7 +324,9 @@ fn populate(
         simulation = simulation
             .inhabited(town, some(options.characters))
             .with_traffic(lanes, some(options.traffic))
-            .with_rides(some(options.rides))
+            .with_rides_where(some(options.rides), |place| {
+                zone.is_none_or(|(zone, _, layout)| layout.grid.owner(place) == zone)
+            })
             .with_room(options.room);
     }
     Ok(simulation.on_threads(options.threads)?)
