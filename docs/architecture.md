@@ -513,7 +513,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
 | Events and intentions | JetStream, for a limited time, see [To decide](#to-decide) | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
-| Zone map, leases, verdicts, connection number of each player, how many servers have started | Key-value store of NATS | Nothing lost |
+| Zone map, leases, verdicts, connection number of each player, how many servers have started, the layout that the store began with | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
 - A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
