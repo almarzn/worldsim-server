@@ -538,7 +538,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 | Precaution | Without it |
 | --- | --- |
-| The store refuses a number if another one came since the read | Two connections get the same number, or an old one a higher number |
+| The store refuses a number if another one came since the read | Two connections get the same number, and the new one never takes control |
 | The gateway writes only after an input that shows a tick from after the read | A late packet of a connection that the player has left takes the next number, and puts the player out |
 | It reads only once it has heard of all that the player has seen | The same, when the player comes from a gateway that is ahead |
 | A new zone server reads the number | An old connection takes the entity back after a crash |

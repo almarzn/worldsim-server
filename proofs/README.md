@@ -134,8 +134,8 @@ Each variant removes one precaution:
 | `lease/broken-no-check` | The store refuses a lease that changed since it was read | Two servers run the zone |
 | `lease/broken-count-from-answer` | The time to stop counts from when the renewal left | The same |
 | `lease/broken-stop-too-late` | The holder stops before another may take the lease | The same |
-| `connection/broken-no-check` | The store refuses a number if another came since the read | An old connection puts the player out |
-| `broken-late-write` | A gateway writes once the client has seen a tick from after the read | The same |
+| `connection/broken-no-check` | The store refuses a number if another came since the read | Two connections get the same number, and the new one never takes control |
+| `broken-late-write` | A gateway writes once the client has seen a tick from after the read | An old connection puts the player out |
 | `broken-gateway-behind` | It reads once it has heard all that the client has seen | The same |
 | `broken-old-device-after-crash` | A new server reads the number in the store | An old connection takes the entity back |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
