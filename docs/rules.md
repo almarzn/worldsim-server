@@ -34,7 +34,7 @@ Each rule has a check. While the check does not exist yet, building it is part o
     Check: slow modules only depend on the crate that defines events and intentions.
 11. **A message that must not be lost is acknowledged or kept by JetStream.** Receiving it twice changes nothing.
     Check: the replay bench loses, repeats and reorders messages.
-12. **The server decides every result.** Clients choose how to show it.
+12. **The server decides every result.** Clients choose how to show it. A player's vehicle is optimistic: its client's movement counts at once, and the server checks it afterwards and corrects what breaks the limits.
     Check: bots with early, late and missing animations all end in the server's state.
 13. **The game mapping is data loaded at start-up.** No packet goes through it.
     Check: the gateway crate does not depend on the mapping.
