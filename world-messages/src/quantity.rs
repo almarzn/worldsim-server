@@ -1,12 +1,15 @@
 use std::{error::Error, fmt, time::Duration};
 
-/// How long before the deadline of an intention the zones stop carrying it out. A zone remembers how it ended until the
-/// deadline.
+/// How long before the deadline of an intention the zones stop carrying it out, and how long after it they remember how
+/// it ended.
 ///
 /// It must be longer than the gap between two clocks, plus a handover, plus the time to send an outcome again until it
 /// is stored (`proofs/intention`). It starts above the 10 s that a zone may take to come back after a crash, so that
 /// most outcomes survive one.
 pub const MARGIN: Duration = Duration::from_secs(15);
+
+/// How far apart the clocks of two programs may be, the servers of the bus included. Well under [`MARGIN`].
+pub const CLOCK_GAP: Duration = Duration::from_secs(5);
 
 /// Milliseconds since the Unix epoch, on the clock of the program that writes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

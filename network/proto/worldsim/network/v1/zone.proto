@@ -1,0 +1,53 @@
+// Between a gateway and a zone server, over UDP. One datagram holds one ToZone or one FromZone.
+syntax = "proto3";
+
+package worldsim.network.v1;
+
+import "worldsim/network/v1/client.proto";
+
+message ToZone {
+  oneof message {
+    Listen listen = 1;
+    ZoneInput input = 2;
+  }
+}
+
+message Listen {}
+
+message ZoneInput {
+  uint64 entity = 1;
+  uint64 connection = 2;
+  uint32 sequence = 3;
+  uint64 seen = 4;
+  sint32 east = 5;
+  sint32 north = 6;
+  uint32 stance = 7;
+  repeated Shot shots = 8;
+  optional uint64 board = 9;
+  Motion motion = 10;
+}
+
+message FromZone {
+  oneof message {
+    States states = 1;
+  }
+}
+
+message States {
+  uint64 tick = 1;
+  repeated ZoneEntity entities = 2;
+}
+
+message ZoneEntity {
+  Entity state = 1;
+  Controlled controlled = 2;
+}
+
+message Controlled {
+  uint64 connection = 1;
+  uint32 sequence = 2;
+  // The last shot with an answer. 0 is none.
+  uint32 shot = 3;
+  // The tick at which the zone last decided where the ride of the player is. 0: it drives nothing.
+  uint64 placed = 4;
+}

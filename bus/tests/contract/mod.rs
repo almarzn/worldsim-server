@@ -2,13 +2,14 @@
 //!
 //! A message may come twice, late, or after a newer one, so no test here may count on the opposite.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use worldsim_bus::{Edge, MustArrive, Passing, Place, Reader, WorldBus, ZoneBus, ZoneNews};
 use worldsim_core::ZoneId;
 use worldsim_world_messages::{
-    Delivery, Ending, Event, EventId, EventType, Filter, IntentionId, MAX_MESSAGE, Name, Outcome,
-    Position, Ticket, Timestamp, TooLarge, WorldMessage, WorldNews,
+    CLOCK_GAP, CharacterId, Delivery, Ending, Event, EventId, EventType, Filter, Intention,
+    IntentionId, IntentionType, Invalid, Lifetime, MAX_MESSAGE, Name, Outcome, Position, Ticket,
+    Timestamp, TooLarge, WorldMessage, WorldNews,
 };
 
 /// How much time one `pass` is worth on every bench.
@@ -35,11 +36,14 @@ macro_rules! each_promise {
             overlapping_filters_change_nothing,
             a_reader_without_filters_hears_nothing,
             a_message_comes_again_until_it_is_acknowledged,
+            a_module_that_answers_nothing_gets_100_messages,
             a_module_picks_up_where_it_stopped,
             a_zone_server_reads_recent_messages_again,
             catching_up_means_that_everything_is_acknowledged,
+            a_module_can_ask_to_catch_up_on_each_turn,
             a_stored_message_survives_its_sender,
             an_invalid_message_is_refused_and_blocks_nothing,
+            an_intention_from_a_wrong_clock_is_refused,
             a_message_that_is_too_large_is_refused,
             a_handover_is_sent_until_it_is_acknowledged,
             a_handover_waits_for_a_server_that_is_not_there_yet,
@@ -230,6 +234,52 @@ pub fn a_message_comes_again_until_it_is_acknowledged(bench: &mut dyn Bench) {
     assert_eq!(reader.receive(), None);
 }
 
+pub fn a_module_that_answers_nothing_gets_100_messages(bench: &mut dyn Bench) {
+    let mut writer = writer(bench);
+    let messages: Vec<WorldMessage> = (0..120).map(|id| event(id, "moved", "group-1")).collect();
+    let mut tickets: Vec<Ticket> = messages
+        .iter()
+        .map(|message| writer.publish(message).unwrap())
+        .collect();
+    wait_for(bench, "the messages to be stored", || {
+        while let Some(news) = writer.receive() {
+            tickets.retain(|ticket| news != WorldNews::Stored(*ticket));
+        }
+        tickets.is_empty().then_some(())
+    });
+
+    let mut module = bench.world(Reader::Resume(name("module")), &everything());
+    let now = bench.now();
+    module.catch_up(now);
+    let mut unanswered = BTreeSet::new();
+    for _ in 0..2 * bench.long() {
+        while let Some(news) = module.receive() {
+            if let WorldNews::Message { delivery, .. } = news {
+                unanswered.insert(delivery);
+            }
+        }
+        bench.pass();
+    }
+    assert_eq!(unanswered.len(), 100);
+
+    let mut answered = BTreeSet::new();
+    wait_for(bench, "the module to be caught up", || {
+        for delivery in std::mem::take(&mut unanswered) {
+            module.acknowledge(delivery);
+            answered.insert(delivery);
+        }
+        while let Some(news) = module.receive() {
+            match news {
+                WorldNews::Message { delivery, .. } => _ = unanswered.insert(delivery),
+                WorldNews::CaughtUp(_) => return Some(()),
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        None
+    });
+    assert_eq!(answered.len(), messages.len());
+}
+
 pub fn a_module_picks_up_where_it_stopped(bench: &mut dyn Bench) {
     let start = |bench: &mut dyn Bench| bench.world(Reader::Resume(name("module")), &everything());
     let [dealt_with, unanswered, while_down] = [1, 2, 3].map(|id| event(id, "moved", "group-1"));
@@ -305,6 +355,39 @@ pub fn catching_up_means_that_everything_is_acknowledged(bench: &mut dyn Bench) 
     assert_eq!(caught_up.asked_at, asked_at);
 }
 
+pub fn a_module_can_ask_to_catch_up_on_each_turn(bench: &mut dyn Bench) {
+    let mut writer = writer(bench);
+    publish(bench, &mut *writer, &event(1, "moved", "group-1"));
+    let mut module = bench.world(Reader::Resume(name("module")), &everything());
+    let (mut unanswered, _) = next_message(bench, &mut *module);
+
+    let mut last_question = bench.now();
+    for _ in 0..bench.long() {
+        last_question = bench.now();
+        module.catch_up(last_question);
+        bench.pass();
+        while let Some(news) = module.receive() {
+            if let WorldNews::Message { delivery, .. } = news {
+                unanswered = delivery;
+            }
+        }
+    }
+    module.acknowledge(unanswered);
+    let mut answers = Vec::new();
+    for _ in 0..2 * bench.long() {
+        while let Some(news) = module.receive() {
+            match news {
+                WorldNews::Message { delivery, .. } => module.acknowledge(delivery),
+                WorldNews::CaughtUp(caught_up) => answers.push(caught_up.asked_at),
+                WorldNews::Stored(_) | WorldNews::Refused { .. } => {}
+            }
+        }
+        bench.pass();
+    }
+    assert!(answers.len() <= 2, "{answers:?}");
+    assert_eq!(answers.last(), Some(&last_question));
+}
+
 pub fn a_stored_message_survives_its_sender(bench: &mut dyn Bench) {
     let message = event(1, "moved", "group-1");
     let mut writer = writer(bench);
@@ -344,6 +427,34 @@ pub fn an_invalid_message_is_refused_and_blocks_nothing(bench: &mut dyn Bench) {
         settle(bench);
         assert_eq!(reader.receive(), None);
     }
+}
+
+pub fn an_intention_from_a_wrong_clock_is_refused(bench: &mut dyn Bench) {
+    let mut reader = bench.world(Reader::Resume(name("reader")), &everything());
+    let mut writer = writer(bench);
+    let now = bench.now();
+    let [valid, wrong] = [(1, now), (2, now.after(CLOCK_GAP * 2))].map(|(id, sent_at)| {
+        WorldMessage::Intention(Intention {
+            id: IntentionId(id),
+            module: name("module-a"),
+            intention_type: IntentionType {
+                name: name("hold"),
+                lifetime: Lifetime::new(Lifetime::MAX).unwrap(),
+            },
+            about: name("group-1"),
+            character: CharacterId(1),
+            sent_at,
+            body: Vec::new(),
+        })
+    });
+    publish(bench, &mut *writer, &wrong);
+    publish(bench, &mut *writer, &valid);
+    let reason = wait_for(bench, "the refusal", || match reader.receive()? {
+        WorldNews::Refused { reason, .. } => Some(reason),
+        WorldNews::Message { .. } | WorldNews::Stored(_) | WorldNews::CaughtUp(_) => None,
+    });
+    assert!(matches!(reason, Invalid::WrongClock { .. }), "{reason}");
+    assert_eq!(drain(bench, &mut *reader), [valid]);
 }
 
 pub fn a_message_that_is_too_large_is_refused(bench: &mut dyn Bench) {

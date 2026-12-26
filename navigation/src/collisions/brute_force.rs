@@ -76,6 +76,10 @@ impl Collisions for BruteForceCollisions {
             })
             .collect()
     }
+
+    fn part(&self, _: Vec3, _: Vec3) -> Box<dyn Collisions + '_> {
+        Box::new(self)
+    }
 }
 
 pub(crate) fn normal([a, b, c]: [Vector; 3]) -> Vector {

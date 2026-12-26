@@ -1,0 +1,17 @@
+[package]
+name = "worldsim-urban-police-program"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "police"
+path = "src/main.rs"
+
+[dependencies]
+worldsim-bus = { path = "../../../../bus" }
+worldsim-urban-police = { path = "../../modules/police" }
+worldsim-world-messages = { path = "../../../../world-messages" }
+
+[lints]
+workspace = true

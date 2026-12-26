@@ -7,12 +7,29 @@ publish.workspace = true
 [dependencies]
 geo = { version = "0.34.0", default-features = false, features = ["earcut"] }
 osmpbf = "0.3.8"
-postcard = { version = "1.2.0", default-features = false, features = [
-  "use-std",
+rapier3d = { version = "0.36.1", default-features = false, features = [
+  "dim3",
+  "f32",
+  "std",
+  "enhanced-determinism",
 ] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tungstenite = { version = "0.30.0", default-features = false, features = [
+  "handshake",
+] }
+worldsim-bus = { version = "0.1.0", path = "../bus" }
 worldsim-core = { version = "0.1.0", path = "../core" }
+worldsim-gateway = { version = "0.1.0", path = "../gateway" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
+worldsim-network = { version = "0.1.0", path = "../network" }
+worldsim-urban-rules = { version = "0.1.0", path = "../universes/urban/rules" }
+worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }
+worldsim-zone-server = { version = "0.1.0", path = "../zone-server" }
+
+[dev-dependencies]
+worldsim-urban-police = { version = "0.1.0", path = "../universes/urban/modules/police" }
 
 [lints]
 workspace = true

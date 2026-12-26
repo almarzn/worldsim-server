@@ -72,10 +72,13 @@ Each part of the core is behind an interface and can be replaced alone.
 
 | Part | Job | First version |
 | --- | --- | --- |
-| Kernel | Tick loop and entities | Written for the project |
+| Kernel | Tick loop and entities | Two, written for the project: the simulation, or open ground where nobody lives, simple enough to check the first one against |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
-| Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
-| AI | Picks what a character does next. The universe carries it out | Written for the project |
+| Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and for contacts with the ground and the walls. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
+| Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
+| Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls, ground and gravity, or limits of speed alone. |
+| Crashes | Says when two rides crash, and what it does to them | Two, written for the project: upright boxes that push each other, or ghosts that go through each other, as in some races |
+| AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
 | Snapshot store | Brings entities back when a server dies | In memory for tests, the key-value store of NATS for real |
@@ -95,7 +98,7 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 
 A universe contains three things:
 
-- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees.
+- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees. A universe may drive its rides itself, or leave it to the zone server.
 - **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis. Each one has a small program of its own that connects it to the bus, so a module that crashes stops alone.
 - **A game mapping**, which says how long actions take and how they look.
 
@@ -109,9 +112,9 @@ worldsim-server/
   zone-server/        program: core + fast rules of one universe
   gateway/            program
   coordinator/        program
-  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), mapping
+  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), programs/ (police), mapping
   universes/medieval/ rules/, tiny, tests the boundary
-  simulator/          bots, scenarios, measurements
+  simulator/          bots, scenarios, measurements, and a web page to play with its relay
   harness/            checks the crate graph against the rules
 ```
 
@@ -125,15 +128,44 @@ The AI never sees the word “pistol”. It reads numbers and tags, and answers 
 ```rust
 /// What a universe plugs into the zone server.
 pub trait Universe {
-    fn abilities(&self, entity: &Entity) -> &[Ability];
+    // Built.
+    fn player(&self) -> KindId;
+    fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
+    fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride, how it moves and how it is driven, if anything rides
+    fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
+    fn look(&self, state: &EntityState) -> LookId;          // what tells it from others of its kind
+    fn topics(&self) -> &[&'static str];                    // the events that characters cause
+    fn errands(&self) -> &[&'static str];                   // the intentions that characters carry out
+    fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire, aboard a ride or not
+    // Later, with carjacking, and characters that choose between several abilities.
     fn interactions(&self) -> &[Interaction];
 }
 
+/// The mind of one character. The zone server keeps its body.
+pub trait Character {
+    fn kind(&self) -> KindId;
+    fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
+    fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
+    fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
+    fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
+    fn seeks(&self) -> Option<Description>;                      // the kind and the look that it is searching for
+}
+
+/// What drives the rides of one zone. The zone server gives them their IDs.
+pub trait Traffic {
+    fn states(&self) -> &[RideState];                       // always the same rides, in the same order
+    fn step(&mut self, in_the_way: &[Obstacle]);            // one tick. Someone on foot can step aside, a ride cannot
+    fn ride(&self, number: usize) -> &Ride;                 // its size, for crashes
+    fn hold(&mut self, number: usize, held: bool);          // after a crash it stands, and keeps its place on its lane
+}
+
 pub struct Ability {
-    pub id: AbilityId,      // opaque to the AI
-    pub range: Meters,      // pistol: 30, sword: 2
-    pub cooldown: Ticks,
-    pub tags: Tags,         // ranged, loud, lethal
+    pub range: f32,         // meters. Pistol: 60, sword: 2
+    pub harm: u8,           // health that one shot takes away
+    pub cooldown: u64,      // ticks before the next shot
+    pub stance: StanceId,   // what the others see while it lasts
+    // Later, for the AI: an ID that means nothing to it, and tags such as ranged, loud or lethal.
 }
 
 /// What one character knows right now, as numbers. A tag is worth 0 or 1.
@@ -152,6 +184,35 @@ pub trait Tasks {
 ```
 
 The universe is compiled into the zone server, so these are plain function calls, with no message and no waiting.
+
+**The universe says what, the zone server says how.** A character orders “away from there, at 4 m/s”. The zone server finds the way, walks the body around the walls and decides what the character can notice. So a universe knows no wall and no path, and the zone server does not know why anyone runs.
+
+**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean, with one exception: at 0 health, the zone server lays the entity down, whatever the universe. Its state also says which ride it is in, if any: a client then draws the ride alone. That of a ride says how it leans. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
+
+**Characters notice little, on purpose.** Each one looks around and thinks 5 times per second within 100 m of a player, and twice per second far from all of them, by turns. One who searches for someone takes the short turn wherever it is. In between, it carries out its last order. So where the rules of a state tree say one tick, count one turn: 4 ticks near a player or for one who searches, 10 for the others. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not, and thinks at once. One look casts 4 rays at most, and of those that it only hears, it reports the 8 clearest in each stance: in a battle everybody is loud, and screams nearby do not drown a shot. Also, a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+
+**A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
+
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
+
+**Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
+
+| Players around | What the surplus does |
+| --- | --- |
+| None | Nothing: nobody sees them |
+| Some | It walks away, and disappears once no player within 100 m can see it. After 20 s, it also does so in sight, from 50 m on, and after 40 s from 20 m on |
+| 150 or more, so that they fill the room | It disappears from 50 m on, even in sight. Closer, it walks away, and disappears from 20 m on after 5 s, and anywhere after 20 s |
+
+Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
+
+**Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
+
+- **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. It passes slowly someone who has stood there for 8 s, and does no harm.
+- **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
+
+The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
+
+**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player who is near gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk, and can be hit. It gets out beside the ride, once that is slow enough and on the ground. The universe says for each ride from how near and up to which speed one gets in and out, how fast it must go to harm or kill someone, and whether one can fire from it. In both universes so far, nobody does. Such a shot starts at the eyes, but no higher than the roof of the ride, and does not turn the driver. A shot aimed before one gets in or out is not fired after. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long. When they touch, both are pushed, see [Crashes](#crashes).
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -204,7 +265,7 @@ The second check follows the transitions, not the values of the facts, so it can
 
 A group chooses the best score, or the first state that is open. The second kind only chooses when it is entered, when the active state inside it finishes or closes, or when a sequence that went through it is over. When nothing at all is open, the character waits.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it each time the character thinks, and stops it when the AI leaves the state. Each time, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
 
 **Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
@@ -250,6 +311,8 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 
 **Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts.
 
+Until the coordinator gives it, each zone server numbers its first tick from the clock of its machine. So a server that replaces a dead one must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer. With several zones, this is not enough: two clocks 1 s apart are 20 ticks apart. The shared counter comes before the second zone.
+
 1. Each zone publishes its load once per second.
 2. The coordinator computes map version 7 and announces it for tick 50,000, a few seconds ahead.
 3. Each zone confirms that it received it.
@@ -281,6 +344,17 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - Each hit also says which is the oldest one on this target that the shooter’s zone still sends. The target forgets the numbers of that zone before that one, and refuses them from then on: a late copy does not count.
 - The numbers of a zone always grow. A zone that restarts takes numbers that it has never used.
 - A hit goes to the last owner that the shooter’s zone heard of. A zone that no longer has the target asks the store who does, outside the tick, and answers with the new owner. The shooter’s zone only believes the answer to its last question: a late one names a former owner, and the epochs of two groups cannot be compared. If the store has no record, or the marker of a removed entity, the zone acknowledges the hit. Otherwise it would be sent for ever.
+
+**In one zone, today**, a shot is applied at once, so there is no such message yet:
+
+- **The client says where it aimed and which tick was on screen.** The zone does the rest: the ray starts at the eyes of the shooter as the zone has them, and stops at the range, at a wall or at the first body.
+- **Targets are looked up where the shooter saw them**, up to 250 ms before the last tick. Otherwise everyone would have to aim ahead of whoever runs. Going farther back would hit people well after they took cover, so with a slower connection you aim ahead for the rest. Ghosts will need the same record of the last ticks.
+- **The universe says who can fire and what it does**, from the stance: an armed player fires every 250 ms and takes 34 points out of 100. While it fires, its stance says so to everyone. The core knows no weapon.
+- **A shot is answered in any case, and fired only if it can be.** One that comes too early waits for the weapon, up to 4 of them. A fifth one, one that is over 1 s old, or one from a player who is not armed or is down, does nothing.
+- **All the shots of a tick count together.** Two players can kill each other in the same tick, and the order of the packets does not decide who wins.
+- **At 0 health, an entity lies there** and does nothing. A player gets up after 5 s in full health, at least 50 m away, or as far as the zone finds a place in a few tries. What it aimed at before that is not fired. Health does not come back by itself. A player who leaves and comes back has full health, until health is saved.
+
+These are starting values.
 
 **The band** covers at least the longest sight or weapon range, 300 m to start with. A zone less than 600 m wide would be nothing but band, so that is the smallest useful size.
 
@@ -334,7 +408,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 | What limits it | How to compute it | Today |
 | --- | --- | --- |
 | Balance between servers | A third of the average number of players per server | 208 with 16 servers, 104 with 32 |
-| What a player can receive | 1 Mbit/s, divided by 40 bytes 20 times per second | 156 entities in sight, strangers included |
+| What a player can receive | 1 Mbit/s, divided by about 30 bytes 20 times per second | About 200 entities in sight at every tick, strangers included. About 800 when they [take turns](#gateways) |
 | One handover is one message | 1 MB, the default limit of [NATS](https://docs.nats.io/running-a-nats-service/configuration), divided by the size of a saved entity | Unknown, the size is not set yet |
 | Tick time | The largest fight that a server carries on top of its usual load, with 99% of ticks under 35 ms | Unknown, the load bench measures it |
 
@@ -348,7 +422,7 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
-3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. The universe fills the streets with new passers-by.
+3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
 **Who gets saved:**
@@ -415,7 +489,9 @@ pub trait SnapshotStore {
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
-If the whole of NATS goes down, every zone stops, then loads its entities again when it is back.
+If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
+
+If one NATS machine loses power, a program gives up on it after 1.5 s, and is connected to another within 2.5 s. If that machine led a stream, NATS elects another leader first. Storing a message then took up to 7.5 s in a trial with three servers on one machine. No test repeats it yet.
 
 ## What is kept where
 
@@ -427,6 +503,7 @@ If the whole of NATS goes down, every zone stops, then loads its entities again 
 | Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
+- A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
 - A sale is one transaction: the money and the item change hands together.
 - NATS runs as three servers, PostgreSQL with a second one ready to take over.
 
@@ -440,14 +517,17 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, by design and not written yet, the tick of its last push, the push that waits for an answer, and the tick of the last answer | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
+| `edge.push.12.13` | What a crash does to a ride of the other zone. Designed, not written yet, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
 
 - Slow modules only listen to `world`. They never see a zone number.
 - `world.murder.*` returns every murder, `world.*.gang-7` the whole story of one gang.
 - Messages use Protobuf, through the Rust library `prost`.
 - A module that restarts picks up where it stopped, and tolerates receiving the same message twice.
+- A module holds 100 messages without an answer at most, and has 5 s to answer each. A zone server holds 1,000.
+- The bus recognizes a copy for 2 minutes. A later copy reaches the readers again.
 
 ### Intentions
 
@@ -456,10 +536,10 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge. What a character itself remembers lasts 10 minutes at most.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
+- **Silence means expired.** If the zone died, or if the character was already down or gone when the intention came, no outcome comes. A character that goes down with an intention ends it as expired, 15 s before the deadline. Another one that waited behind it then ends as failed. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and ends nothing more. It remembers how it ended for 15 s more, until the deadline has passed on every clock. An end that it saved before the deadline can still go out during that time: it is true, only late. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
 
 - **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
-- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs must agree to within a few seconds, well under the 15 s.
+- **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs, NATS servers included, must agree to within 5 s, well under the 15 s. An intention that says it left more than 5 s after the bus stored it is refused.
 
 An intention reaches every zone server. The one that has the character carries it out.
 
@@ -470,14 +550,52 @@ An intention reaches every zone server. The one that has the character carries i
 | A module waits a while after the zones have stopped, then reads what the bus holds | A zone carries out what the module gave up on, or an outcome is ignored |
 | A zone keeps every intention until it stops carrying it out, and a new server reads the recent ones again | Nobody carries it out |
 | A zone carries nothing out in the last 15 s | The character does what the module gave up on |
-| The saved state of the character says how the intention ended, until the deadline | It is carried out twice |
+| The saved state of the character says how the intention ended, until 15 s after the deadline | It is carried out twice, or a zone whose clock is behind says that something done has expired |
+| A zone ends nothing once the deadline has passed | It forgot that the character did it, and says that it expired |
 | A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
 
 The model in `proofs/intention` breaks as soon as one is removed.
 
+The check of the clock is not in the model. The tests of the bus cover it: without it, an intention from a clock that runs ahead stays alive for longer than its lifetime.
+
 **One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
+
+**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. As characters are not saved yet, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
+
+### Police
+
+The first slow module that runs. Four parts, each of which knows only its own:
+
+1. **Witnesses.** A passer-by who sees a drawn weapon flees. Four in ten then call the police, once they have seen no weapon and heard no scream for 2 s. A call takes 3 s, and a weapon that comes back into sight, or a shot, cuts it. One who only heard the shot, or was hit from behind, flees whoever fired, but cannot describe them, so does not call.
+2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees a weapon, or the suspect it was sent for, goes after them, and says where every 3 s. So does one who is hit, seen or not: an officer turns to whoever fired and can describe them. A driver who runs into an officer is treated the same, and a case opens. One who runs into a passer-by is not: whoever is hit flees, and nobody calls.
+3. **The module.** It groups the sightings of one look into a case. It sends officers to search a circle around the newest one, and the circle grows with time.
+4. **The bus** between them. The module reads no position but those that events carry (rule 10).
+
+| A case is | When | Officers | Closes without news after |
+| --- | --- | --- | --- |
+| Reported | A witness called | 2 | 45 s |
+| Confirmed | An officer saw the suspect | 4 | 60 s |
+| A manhunt | Officers still see the suspect after 60 s, or find them again twice | 8 | 120 s |
+
+An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again, or an officer hurt by them, is a new case, at once. An officer who dies of it tells nobody, so a caught suspect who runs one down without a weapon in hand opens no case yet. Nothing happens to the player yet. All of these are starting values.
+
+**The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed.
+
+**What made a case bad can be older than that.** So the module notes the level of an open case in the stream, as an event of its own such as `world.case_hunted.*`: when it goes up, then every 5 minutes. A new instance reads the note, and the case is as bad as before. It holds for an outage of up to 5 minutes, see `proofs/case-level`. A suspect counts as slippery when officers lose and find them again twice within 5 minutes, counted from the sighting before the first loss, which the stream still holds too.
+
+This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
+
+**Limits, for now.**
+
+- One instance runs at a time. When it dies, someone has to start it again, and officers on an errand finish it alone meanwhile.
+- A module cannot call an errand off. Officers go on until they find nothing, or until it expires.
+- Someone in a car is seen, described and caught as if on foot. No officer drives yet, so a car leaves them behind. A case expects someone on foot: a driver faster than about 18 m/s is a new suspect at each sighting, so one chase can open several cases, each with its own officers.
+- Officers do not fire, and do not go where they hear a shot. One that is killed is replaced on its errand 30 s after it last spoke.
+- After a restart, an officer without an errand is unknown until it speaks, for 10 s at most.
+- When the police is down for more than 5 minutes, a long case can come back less bad than it was.
+- Between two zones, characters with the same number would be taken for one. See [To decide](#to-decide).
 
 ### Modules by different authors
 
@@ -508,15 +626,32 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - A gateway holds no game state. If one dies, its players reconnect to another, and their state is still in the zones.
 - Near a border, it listens to both zones, so the player sees both sides.
 - It sends each player only what that player can see.
-- Zones talk to gateways directly. Positions for players never go through the bus.
+- Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later, or up to 200 ms later in a crowd that takes turns.
+- A zone server sends its states to anyone who asks for them, and takes input from anyone. So its port stays on a private network that only the gateways reach.
+
+**In a crowd, those around a player take turns.** About 200 entities fit in one tick of 1 Mbit/s. When there are more, the gateway sends first those who have waited the longest, and the player's own entity in every tick. It keeps up to 4 ticks' worth of the nearest ones, about 800, so each comes back within 4 ticks. An entity whose datagram was late keeps its place in the queue for 10 ticks. A client draws 100 ms in the past, except the other rides for whoever [drives](#crashes), and goes on for up to 300 ms at the last velocity, so nobody stops on screen in between, even when one state is lost. Those farther away are not sent. When each entity was last sent is only a note: a gateway that has lost it starts again with the nearest.
 
 **To find the zone of a player**, a gateway reads in the store the record of the entity, then of its group, then the server of that zone. After that, it follows the zone that sent the newest state. After 200 ms without a state, it reads the store again.
 
 **To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. A gateway that cannot reach the store for 3 s closes its connections, so that its players go elsewhere. These delays are starting values.
 
-**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer.
+**Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer. Two more things work like a wish, because the newest one replaces the others: which ride the player wants to be in, and where its driver has taken it, see [Driving](#driving). When another device takes the entity, the client drops the shots that wait: the player who takes control back does not fire what was meant for before.
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
+
+Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
+
+Until then too, a new zone server does not know the last connection. After a crash, a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
+
+**One device at a time.** A connection takes over its entity with its first input. The gateway tells the earlier one that it was replaced, and it stays out until the player takes control back on that device. Otherwise two devices would throw each other out forever.
+
+**A player who says nothing** loses its place little by little. The entity stops after 500 ms. The gateway forgets the session after 5 s, and the client says hello again by itself. The entity leaves the zone after 10 s. It comes back for an input sent after the player saw it gone, whatever the number of the connection, as after a crash. Until positions are saved, it comes back near the start of the map, not where it was.
+
+**Too many at once.** A zone lets in at most 200 entities per tick, and the others come in the next ones. A gateway refuses players above a limit, 5,000 unless told otherwise. These are starting values.
+
+**An address has to prove itself.** A new client must send back a number that the gateway sent to its address. A packet from a new address moves nothing: the client connects again from there. So a copied packet cannot turn the states of a player against someone else.
+
+**A client needs a tick before its input counts.** So a zone sends its tick even when it holds nobody, and a gateway passes it on to every player that it has no entity for. Otherwise nobody could ever enter an empty zone, or come back to one that has restarted.
 
 | Precaution | Without it |
 | --- | --- |
@@ -525,6 +660,8 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 | A handover carries the connection, the last packet, the last shot and the tick of the last load | The next zone applies an old packet again |
 | A new server reads the number of the connection in the store | An old connection takes control back after a crash |
 | Each packet and each shot carries the tick that was on screen. After a crash, the zone ignores an older packet, and answers an older shot without firing it | The new server applies them a second time |
+| A gateway notes which connection has the entity as soon as the zone says so, not at the next input | The earlier of two devices takes the entity back |
+| A zone forgets the number of an entity that left | A player who comes back through a gateway whose clock is late is ignored for a minute |
 | A shot keeps its number when the player changes connection | It is fired twice |
 | A frozen entity takes no input | A shot is answered but never fired |
 | A zone sends gateways only the entities that it simulates, never a ghost or a frozen copy | The screen goes back in time |
@@ -532,6 +669,72 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 | The client only shows a state with a later tick | The screen goes back in time |
 
 After a crash, the new server must start at a later tick than the last one of the dead server. The model in `proofs/gateway` breaks as soon as one precaution is removed.
+
+### Driving
+
+A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driving is optimistic: the client of the driver moves the ride at once, and the zone checks each motion afterwards. It takes the motion, or keeps the ride where it was and says so. This is for rides that a player drives, and nothing else: the zone still decides who is aboard, who is hit, and everything about a walker.
+
+**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls, ground and gravity, at the end of a motion and on the straight way to it. `Speeds` leaves out the walls and the ground, for what flies.
+
+**Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. A ride whose driver says nothing for 500 ms stands, and may then go on as fast as before. These are starting values.
+
+**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground or falling through the air, and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
+
+**A ride may fly.** The state and the motion of a ride carry its real height, how far its front points up (pitch) and how far its left side does (roll). So everyone sees it jump, roll over and land. A few centimeters above the ground are its springs. From 50 cm on it is in the air, and the zone holds it to gravity: no higher than the slope of the last 2 m throws it at the speed that it really goes, plus 2 m/s for its springs, or 6 m/s for 1.5 s after a crash. Then it must come down. Its motions may come up to 500 ms late, as for the bank. A cheat can hang in the air for that long, but not stay there, and cannot take off from flat ground. A refusal or a crash in the air gives it no new height, or it would climb from one to the next.
+
+**The zone makes it fall when nobody drives it there.** This is so after a refusal, after a crash in the air, when its driver is silent for 500 ms or is out. It falls straight or as the crash pushed it, and lands on its wheels. If it lands on the edge of something, the zone moves it to the nearest place where it can stand, up to 4 m away: from inside a wall it could never leave. A refusal on the ground puts it back on its wheels too. Nobody gets out in the air.
+
+**Nobody checks how a ride leans.** Its driver says it, and only what is on screen goes by it. Walls and crashes count a box that stands upright and turns with the heading. A ride that nobody drove says nothing of it, and a client lays it on the ground that it knows. Other engines send a quaternion. Three angles take less room here: a ride on flat ground sends nothing more than before, as does everyone on foot.
+
+**A ledge holds a ride until all of it is over.** While a corner of the ride still stands on the top, the zone keeps it up there. Below, a part of it would be inside the ledge, and the physics engine of the client would push it out again and again. What it falls faster does not count as a gain of its engine, as long as gravity can do it.
+
+**`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. A ride that falls because its driver is silent keeps its number, and the next motion is judged from where it fell. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
+
+| Precaution | Without it |
+| --- | --- |
+| The zone ignores a motion that starts from another decision | A late motion undoes the correction |
+| `placed` is a tick, not a count | After a crash, the new server gives an old number again, and takes a motion from before |
+| The client starts again only from a state of the ride as new as `placed` | It starts from the place that the zone has just refused |
+| The client only takes a later state | It ends up elsewhere than the zone |
+
+**Which ride a player wants to be in is a wish**, like a walk. A device that has not said it changes nothing, so a player who changes device stays at the wheel. A client that sees the zone put its player out stops asking.
+
+The model is `proofs/driving`. Rides do not change zone yet.
+
+### Crashes
+
+A `Crashes` looks at two rides that are near and answers where they are after it, or that nothing happens. The rest of this section is about the one with boxes.
+
+Two clients each see the other ride a little late. If each worked out the crash for itself, they would disagree on it. So the zone decides, once and for both rides, and everyone sees its result.
+
+1. After everyone has moved, the zone looks for boxes that overlap by more than 10 cm, also on the way of a long motion. Two that close in at 1.5 m/s or less only touch: they are left to their drivers up to 30 cm, and what the slower one covers in a tick toward the other, but never over half of a ride. Else two drivers bumper to bumper would be corrected at every tick. For a crash, it shares out the speed at which the two meet by their weights, which are the ground that they cover, and pushes them apart. A ride does not turn in a crash yet.
+2. A driver gets a new `placed`, as after a correction, so what it sent before the crash moves nothing.
+3. A ride that was hit slides, slower and slower, up to the next wall, or until its driver moves it again.
+4. A ride of the traffic keeps its place on its lane, so that nobody else takes it. It slides, stands for 3 s, goes back the way it came at 2 m/s and drives on. It waits for its way to be free, but for 20 s at most: two of them could wait for each other for ever.
+5. A driver says how fast it goes. The zone only believes it if that fits where its last motions led, and otherwise takes the speed that they give. So nobody makes up a crash, or hides one.
+
+**The client of a driver shows the crash at once.** It works out the same thing for its own ride, sends the motion that led there, and waits for the answer of the zone for 400 ms at most. While its player drives, it draws the other rides where they should be by now instead of 100 ms ago. Otherwise the player would run into what it does not see yet.
+
+**A client with a physics engine must lean in.** Such an engine never lets two bodies overlap, and the zone looks for boxes that do. So at a crash, the client says that its ride went a little further into the other one, 50 cm and what it covers in 25 ms, and then waits for the answer. Without this, the zone decided only half of the crashes that a client felt on a perfect connection. With it, it decides nine out of ten.
+
+**A driver who runs into someone on foot** harms them once, as much as the speed says. That is the speed the driver claims, but no more than what the ride really did. The universe gives the speeds for each ride: from 3 m/s on, and a whole health from 15 m/s on, in both so far. All these numbers are starting values.
+
+**A ride that jumps over another one does not touch it.** Boxes have a height, so two rides only crash if neither is above the other. One that lands on another is pushed off it sideways, by up to half of its width. On a slope steeper than about 18 degrees, one ride can drive into the end of another without a crash, since the boxes do not lean.
+
+**All rides of one kind have one size**, because a client only knows the kind.
+
+**When two zones each own one of the rides**, the zone of the ride with the lowest ID decides for both. No code does this yet, but the design is checked. That zone pushes its own ride and sends the push of the other one until it is answered, as it does for a hit.
+
+| Precaution | Without it |
+| --- | --- |
+| No other decision between the two before the answer | The ghost still shows the crash, and it counts again |
+| After the answer, only states of the ghost as new as the answer count | An older state shows a crash that is over |
+| A push says which state of the other ride it was decided from. A ride ignores one from before its last push | A repeated push counts twice, and so does a new one after a server crash |
+| What is waited for goes with the ride when it changes zone, and so does the tick of its last push | The next zone decides, or takes, the same crash again |
+
+The design accepts two limits. When the server that decides dies, its own ride goes back to its last save, so its push can be gone while the other ride keeps its own. And a push that the dead server left on its way can arrive during the next contact of the two rides. The first ride is then pushed twice.
+
+The model is `proofs/crash`.
 
 ## Game mapping
 
@@ -550,6 +753,8 @@ The same state gives different pictures:
 | `motorbike`, riding, leaning left | Motorbike model, tilt | Blue arrow |
 | `guard`, aiming at player 42 | Guard model, aiming pose | Red dot and a line |
 
+For now, the test page asks the simulator for the names of the kinds and the stances, at `/names`. They have no version yet: the versioned table replaces them.
+
 A missing entry shows a default model and counts as an error. The table for an existing game would live outside this repository.
 
 ## Animations
@@ -558,7 +763,7 @@ The server decides when something starts, who wins and where everyone ends up. C
 
 | Family | Examples | Duration | What the server sends |
 | --- | --- | --- | --- |
-| Movement | Walk, run, drive, fall | None | Position, speed and stance, continuously. The client picks the animation that fits |
+| Movement | Walk, run, drive, fall | None | Position, speed, stance and how a ride leans, continuously. The client picks the animation that fits |
 | Action | Open a door, reload, pull a driver out | Fixed, one per ID | Action ID, start tick, starting position |
 
 **One ID, one duration.** A version that lasts longer or shorter gets another ID.
@@ -626,7 +831,7 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
 
-The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So a zone server must load one built ahead, or it would not be back within 10 s of a crash.
+The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So `map prepare` builds it ahead, into one world file with the shapes and the lanes that cars will take. The importer makes a lane for each direction of a street, and a turn for each way through a junction. A zone server loads that file in about 4 s and needs 1.8 GB of memory for it. Without it, the server would not be back within 10 s of a crash.
 
 **The bots.** Starting shares, to adjust per scenario:
 
@@ -663,6 +868,52 @@ The importer keeps a square of 15.5 km, north of the coast. Its map is flat, bec
 
 The network will probably be the first limit. With 100 visible entities, 40 bytes each and 20 updates per second, a player receives 0.64 Mbit/s. For 10,000 players that is 6.4 Gbit/s, or 640 Mbit/s per gateway with ten gateways.
 
+**The harness.** The program `bench` of the simulator feeds both benches from one kind of file, a recording: when players come, where they want to go, when they leave. A recording never says where they are, because that is for the server to decide. It is made up, or taken from a running zone by a program that stands between the gateway and the zone server. A scale of 0.5 plays half of the crowd, for a small machine.
+
+| Command | What runs | What it measures |
+| --- | --- | --- |
+| `bench netcode` | The code of the zone and of the gateway, on a simulated clock and bad connections | What each player sees |
+| `bench drive` | The same, with players at the wheel. Each client has a physics engine that the zone knows nothing of | How far the client and the zone are apart, and what the others see |
+| `bench zone` | One zone alone, as fast as it can | Tick time, and a fingerprint that shows that an optimization changed nothing |
+| `bench live` | Running programs, in real time | The same as `netcode`, with real sockets |
+| `bench bus` | A real NATS server, loaded as zones do | Time to arrive, and what is lost |
+
+**A wrong guess fades.** When a new state puts an entity elsewhere than where it was drawn, the client keeps the gap between the two and lets it fade, with a time constant of 100 ms. So jumps become rare, except for someone fast who stops dead while a state is lost. For a moment, an entity is a little away from where it really is: 0.35 m at most around a corner of 8 m at 6 m/s, with a state lost. A gap that is too large for a wrong guess is shown at once: the world has put the entity elsewhere. This is the usual way: [state synchronization](https://gafferongames.com/post/state_synchronization/) keeps the same kind of gap, and [Unity](https://docs.unity3d.com/Packages/com.unity.netcode@6.5/manual/interpolation.html) goes on for a third of a second.
+
+**What a player sees.** A simulated player draws 60 pictures per second by the rule of the page, and each is compared with what the zone had at that instant of the world. It only looks at the others: the page guesses its own player from the keys, and that rule is not in the harness.
+
+| Measurement | How | Starting limit |
+| --- | --- | --- |
+| Jump | Between two pictures, an entity goes more than half as far again as its real speed allows, or goes backward | 99% of pictures under 5 cm, and at most 1 of 25 cm per minute for each entity |
+| Freeze | It moves in the world, and stands still on screen for 100 ms or more | 0.3 s at most |
+| Jitter | The velocity on screen less the real one, and the states that arrive off beat | Tracked |
+| Error | From where the zone had it to where it is drawn | Tracked |
+| Missing | Those less than 50 m away who are not on screen, counted once per second | Under 1% |
+| Silence | The time without a newer state. It shows a world that stops | 0.5 s at most |
+
+The first test is players at a constant speed: they must be seen at that same speed. A shot arrives in the tick when it is fired, so nothing flies: fast players stand in for projectiles, up to 100 m/s.
+
+**What a physics engine makes of it.** In `bench drive`, each client moves its ride with Rapier: a body on four springs, tires that slip, 120 steps per second. The zone has only its limits and its upright boxes. There are seven courses: flat, hills, bumps, jumps, swerves, walls that the drivers scrape along, and one where half of them go the wrong way. Another ride is drawn by the rule for a driver, up to 200 ms ahead of the newest state. The figures below are for 8 drivers on all seven, 160 minutes at the wheel for each connection.
+
+| Connection | The zone is late | Others see a ride away from where it is | On the jumps, they see it too high or low, and lean wrong, 99% below | It shakes on their screens | A crash moves the client’s own ride | Crashes felt that the zone does not decide | Put back, per minute |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `perfect` | 50 / 50 ms | 0.17 / 0.30 m | 0.14 m, 5° | 0.1 / 4.7 m/s | 0.7 / 1.2 m | 6% | 0.08 |
+| `fiber` | 50 / 50 ms | 0.13 / 0.37 m | 0.19 m, 6° | 0.1 / 3.7 m/s | 0.8 / 1.4 m | 4% | 0.09 |
+| `wifi` | 59 / 93 ms | 0.23 / 0.94 m | 0.38 m, 9° | 0.5 / 8.8 m/s | 0.6 / 1.9 m | 4% | 0.08 |
+| `mobile` | 101 / 144 ms | 0.34 / 0.98 m | 0.61 m, 11° | 0.8 / 9.4 m/s | 0.5 / 2.5 m | 5% | 0.07 |
+| `poor` | 169 / 251 ms | 1.92 / 4.16 m | 1.00 m, 24° | 3.6 / 26.2 m/s | 1.4 / 6.8 m | 19% | 0.13 |
+| `narrow` | 93 / 101 ms | 0.26 / 1.04 m | 0.44 m, 11° | 0.4 / 8.5 m/s | 0.5 / 1.8 m | 7% | 0.08 |
+
+Half of the values are below the first figure, and 99% below the second one. Each is the median of the 21 runs, or of the 3 on the jumps.
+
+- **Alone, a driver is never put back**, in 42 minutes on all courses and connections. The zone usually has the ride within 1 cm of the way that it went, and within 10 cm on hills and bumps. In the air it is within 20 cm. It is up to 0.7 m off while it goes on for a late motion.
+- **Crashes are where the two disagree.** A client then moves its own ride by less than 1 m, on a poor connection by 2 m, and in the worst cases by much more. Of the times that the zone moves a ride for a crash, its own client had not felt it in 35% on `perfect` and 59% on `mobile`: each one sees the others where they were.
+- **A poor connection is not good enough** for others at the wheel: a client looks 200 ms ahead at most, and the round trip takes longer.
+- **A jump looks as it is.** Before the height was on the wire, others saw a ride that flies up to 1.5 m too low, on any connection.
+- **A ride that climbs onto another one may be put back.** The engine of the client can lift it further than the zone allows without a crash. This was 18 of the 84 times that the zone refused a motion, in 16 hours at the wheel.
+
+This does not say how another physics engine would do, nor how it feels to a player.
+
 **Improving continuously.** The load bench runs five times per scenario and keeps the median. A result more than 5% worse fails the test. To iterate, `/pstack:poteto-mode` has two playbooks made for this: `perf-issue` finds the cause of a slowdown, `hillclimb` improves one number step by step.
 
 ## Proofs
@@ -672,11 +923,11 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Question | Tool | When |
 | --- | --- | --- |
 | Can messages between servers arrive in an order that breaks the protocol? | TLA+ | Now, in `proofs/` |
-| Can two threads of one program race? | Loom for small pieces, Shuttle for larger ones | As soon as there is shared state |
+| Can two threads of one program race? | Loom for small pieces, Shuttle for larger ones | Shuttle, now, for the threads that walk the players of a zone |
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Ten designs are already checked:
+Fifteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -684,12 +935,19 @@ Ten designs are already checked:
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
-| Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+| Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
+| Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+| Memory in the stream | A module without a database that restarts knows every intention that the bus held, sends nothing before that, and takes silence for an answer only when it is real | 2 intentions, 2 restarts |
+| Level of a case | A module without a database that restarts knows how bad an open case is, however long ago it became so | Reads 4 steps back, notes every 2, down for 2, 3 restarts, 14 steps |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
+| Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
+| Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. When the server that decides dies, two limits are accepted, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
 | Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the tasks of its active states have changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | Short memory | The order and the repetition of what a character learns change nothing, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
+
+Threads that share work inside one program are checked too. The threads of a zone server give the same places as one thread, and the tick never waits for one of them. The skill `shared-threads` says which orders are tried.
 
 Each model also has broken variants, such as a handover without acknowledgment, and the checker catches every one of them. A pass covers the design, not the code: the replay bench covers the code. Tests already do part of it for the AI: every situation of the tree in the model, with the same count and without the conditions that lead somewhere, every sequence of 4 ticks for a simple AI that is moved, saved and crashed, and one story of 30 ticks on each of 2,000 random trees. On 5,000 others, every step is compared with the rules above, written a second time in the test. On 20,000 more, with conditions on any state, a character settles while nothing changes around it and no task ends. On 6,000 more, a character goes back to what a new one does once every condition has stopped, and on as many, conditions that hold for ever all have their turn, then the character rests. On 6,000 more, a character never forgets the best state of a group that it stays in.
 
@@ -700,9 +958,14 @@ They live in [rules.md](rules.md).
 ## To decide
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
+- [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
+- [ ] **Numbers of the characters.** Each zone numbers its own from 2^52, so two zones would use the same ones. A zone with characters ignores a player who asks for such a number. A zone without characters does not. Settle it before the second zone, together with saving a character and handing it over.
+- [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
+- [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
+- [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.
 - [ ] **Size of a group.** It starts at 100. The load bench confirms or lowers it: one fight grows from 25 to 50, 100 and 200 players, until 99% of ticks no longer fit in 35 ms.
 - [ ] **Planes, later.** They share the zones of the ground for now. A separate air layer comes back if many players fly.
-- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m, and 1 Mbit/s shows 156.
+- [ ] **Crowds.** How many entities can a player see at most? That number sets the bandwidth and the cost of the concert. In the prototype, a fighter has up to 440 players within 300 m. 1 Mbit/s shows about 200 at every tick, or 800 that take turns. Beyond that, some of those nearby are missing: 17% of those within 50 m, with 2,000 players in a circle of 80 m.
 - [ ] **Long paths.** A path over 300 m takes about 0.1 ms, but one over 7 km takes about 25 ms, half a tick, and up to 240 ms. Leading option: follow the road graph from far away, and the navigation mesh for the last few hundred meters.
 - [ ] **How long the bus keeps events.** A module that is down for longer misses some. The time must be far above the longest lifetime of an intention.
 - [ ] **Intentions reach every zone server.** Adding a server does not share that work. The load bench says whether it matters. If it does, the bus can send each intention only to the zones that need it.

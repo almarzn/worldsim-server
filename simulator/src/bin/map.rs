@@ -2,10 +2,14 @@
 //!
 //! ```text
 //! map import <extract.osm.pbf> <out.map> [west south east north]
-//! map measure <in.map>
-//! map compare <in.map>
-//! map ask <in.map>
+//! map prepare <in.map> <out.world>
+//! map measure <in.world>
+//! map compare <in.world>
+//! map ask <in.world>
 //! ```
+//!
+//! `import` writes a world file without a navigation mesh, and `prepare` adds it, which takes
+//! minutes on the whole city. The last three take either file, and build the mesh if it is missing.
 //!
 //! `ask` reads one question per line, `path <x> <y> <x> <y>` or `ray <x> <y> <z> <x> <y> <z>`, in
 //! meters from the origin of the map. It repeats each one before its answer.
@@ -13,14 +17,14 @@
 use std::{
     error::Error,
     fs,
-    io::{self, BufWriter, Write},
+    io::{self, Write},
     time::{Duration, Instant},
 };
 
 use worldsim_core::Vec3;
 use worldsim_navigation::{
-    Agent, Ball, BruteForceCollisions, Collisions, Geometry, GridPaths, Hit, Navmesh, Paths,
-    RapierCollisions,
+    Agent, Ball, BruteForceCollisions, Collisions, Geometry, GridPaths, Hit, Lanes, Navmesh, Paths,
+    World,
 };
 use worldsim_simulator::map::{self, Area, MONTPELLIER};
 
@@ -49,10 +53,14 @@ fn main() -> Outcome {
             };
             import(&mut out, extract, map, area)
         }
-        ["measure", map] => measure(&mut out, &read(map)?),
-        ["compare", map] => compare(&mut out, &read(map)?),
-        ["ask", map] => ask(&mut out, &read(map)?),
-        _ => Err("usage: map import | measure | compare | ask, see the top of this file".into()),
+        ["prepare", map, world] => prepare(&mut out, map, world),
+        ["measure", world] => measure(&mut out, world),
+        ["compare", world] => compare(&mut out, read(world)?),
+        ["ask", world] => ask(&mut out, read(world)?),
+        _ => Err(
+            "usage: map import | prepare | measure | compare | ask, see the top of this file"
+                .into(),
+        ),
     }
 }
 
@@ -75,51 +83,108 @@ fn now() -> Instant {
     Instant::now()
 }
 
-fn read(path: &str) -> Result<Geometry, Box<dyn Error>> {
-    Ok(map::load(&fs::read(path)?)?)
+fn read(path: &str) -> Result<World, Box<dyn Error>> {
+    Ok(World::read(&fs::read(path)?)?)
+}
+
+/// Writes beside the file and then renames, so that a zone server never reads half of one.
+fn write(path: &str, geometry: &Geometry, lanes: &Lanes, navmesh: Option<&Navmesh>) -> Outcome {
+    let partial = format!("{path}.partial");
+    fs::write(
+        &partial,
+        World::write(map::NOTICE, geometry, lanes, navmesh)?,
+    )?;
+    fs::rename(partial, path)?;
+    Ok(())
+}
+
+/// The mesh of the file, or one built now.
+fn mesh_of(navmesh: Option<Navmesh>, geometry: &Geometry) -> Result<Navmesh, Box<dyn Error>> {
+    Ok(match navmesh {
+        Some(navmesh) => navmesh,
+        None => Navmesh::new(geometry, &PEDESTRIAN)?,
+    })
 }
 
 fn import(out: &mut impl Write, extract: &str, path: &str, area: Area) -> Outcome {
     let start = now();
     let import = map::import(extract.as_ref(), area)?;
-    let mut file = BufWriter::new(fs::File::create(path)?);
-    map::save(&import.geometry, &mut file)?;
-    file.flush()?;
+    write(path, &import.geometry, &import.lanes, None)?;
+    let meters: f64 = import
+        .lanes
+        .iter()
+        .map(|lane| f64::from(lane.length()))
+        .sum();
     writeln!(
         out,
-        "{} buildings, {} walls, {} water areas, {} bridges, {} broken shapes left out, in {:.1?}\n",
+        "{} buildings, {} walls, {} water areas, {} bridges, {} broken shapes left out, {} lanes over {:.0} km, \
+         in {:.1?}\n",
         import.buildings,
         import.walls,
         import.water,
         import.bridges,
         import.broken,
+        import.lanes.len(),
+        meters / 1_000.0,
         start.elapsed()
     )?;
     write!(out, "{}", map::NOTICE)?;
     Ok(())
 }
 
-fn measure(out: &mut impl Write, geometry: &Geometry) -> Outcome {
+fn prepare(out: &mut impl Write, map: &str, path: &str) -> Outcome {
     let start = now();
-    let collisions = RapierCollisions::new(geometry);
+    let world = read(map)?;
+    let navmesh = Navmesh::new(&world.geometry, &PEDESTRIAN)?;
+    write(path, &world.geometry, &world.lanes, Some(&navmesh))?;
     writeln!(
         out,
-        "collisions: built in {:.2?}, {} MB, {} obstacles",
+        "{} polygons in {} tiles, {} MB, in {:.1?}",
+        navmesh.polygon_count(),
+        navmesh.tile_count(),
+        fs::metadata(path)?.len() / 1_000_000,
+        start.elapsed()
+    )?;
+    Ok(())
+}
+
+fn measure(out: &mut impl Write, path: &str) -> Outcome {
+    let start = now();
+    let file = fs::read(path)?;
+    let in_memory = start.elapsed();
+    let world = World::read(&file)?;
+    writeln!(
+        out,
+        "world: {} MB, loaded in {:.2?}, of which {in_memory:.2?} to read the file",
+        file.len() / 1_000_000,
         start.elapsed(),
-        collisions.memory() / 1_000_000,
-        geometry.obstacles.len()
+    )?;
+    drop(file);
+    writeln!(
+        out,
+        "collisions: {} MB, {} obstacles",
+        world.collisions.memory() / 1_000_000,
+        world.geometry.obstacles.len()
     )?;
     let start = now();
-    let navmesh = Navmesh::new(geometry, &PEDESTRIAN)?;
+    let prepared = world.navmesh.is_some();
+    let navmesh = mesh_of(world.navmesh, &world.geometry)?;
+    if !prepared {
+        writeln!(
+            out,
+            "navigation mesh: built in {:.2?} with {} threads",
+            start.elapsed(),
+            std::thread::available_parallelism()?,
+        )?;
+    }
     writeln!(
         out,
-        "navigation mesh: built in {:.2?} with {} threads, {} MB, {} polygons, {} tiles",
-        start.elapsed(),
-        std::thread::available_parallelism()?,
+        "navigation mesh: {} MB, {} polygons, {} tiles",
         navmesh.memory() / 1_000_000,
         navmesh.polygon_count(),
         navmesh.tile_count()
     )?;
+    let collisions = world.collisions;
 
     let walkable = |point| navmesh.path(point, point).is_ok();
     for meters in [30.0, 300.0, 3_000.0, 7_000.0] {
@@ -181,9 +246,9 @@ fn measure(out: &mut impl Write, geometry: &Geometry) -> Outcome {
 }
 
 /// Answers the questions of the standard input.
-fn ask(out: &mut impl Write, geometry: &Geometry) -> Outcome {
-    let navmesh = Navmesh::new(geometry, &PEDESTRIAN)?;
-    let world = RapierCollisions::new(geometry);
+fn ask(out: &mut impl Write, loaded: World) -> Outcome {
+    let navmesh = mesh_of(loaded.navmesh, &loaded.geometry)?;
+    let world = loaded.collisions;
     for line in io::stdin().lines() {
         let line = line?;
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -217,13 +282,12 @@ fn ask(out: &mut impl Write, geometry: &Geometry) -> Outcome {
 }
 
 /// Asks both implementations the same questions, all over a small map: a few hundred meters wide.
-fn compare(out: &mut impl Write, geometry: &Geometry) -> Outcome {
-    let (navmesh, grid) = (
-        Navmesh::new(geometry, &PEDESTRIAN)?,
-        GridPaths::new(geometry, &PEDESTRIAN)?,
-    );
+fn compare(out: &mut impl Write, world: World) -> Outcome {
+    let geometry = &world.geometry;
+    let navmesh = mesh_of(world.navmesh, geometry)?;
+    let grid = GridPaths::new(geometry, &navmesh.agent())?;
     let (rapier, brute_force) = (
-        RapierCollisions::new(geometry),
+        world.collisions,
         BruteForceCollisions::new(geometry.clone()),
     );
     let bounds = |axis: fn(&Vec3) -> f32| {

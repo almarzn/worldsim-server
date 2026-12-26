@@ -1,0 +1,266 @@
+:root {
+  --water: #b9d3e6;
+  --ground: #f4f2ec;
+  --building: #d8d3c7;
+  --edge: #c4beb0;
+  --own: #2264d1;
+  --other: #c9541b;
+  --passer: #2f7f76;
+  --stranger: #7a7f87;
+  --car: #5d6b96;
+  --windshield: #cfdcf2;
+  --running: #a87700;
+  --confronting: #a3238e;
+  --officer: #3b3fb8;
+  --ring: #ffffff;
+  --flash: #ffd21f;
+  --card: rgb(255 255 255 / 0.9);
+  --ink: #1d2126;
+  --muted: #5b626b;
+  --good: #1f8a4c;
+  --bad: #c4352b;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --water: #0f2233;
+    --ground: #1d2024;
+    --building: #31363d;
+    --edge: #414750;
+    --own: #5b9bff;
+    --other: #ef8b4f;
+    --passer: #5fb8ad;
+    --stranger: #9097a0;
+    --car: #8d9ccb;
+    --windshield: #e3ebfb;
+    --running: #f2c53d;
+    --confronting: #e66bd0;
+    --officer: #a3a6ff;
+    --ring: #14161a;
+    --card: rgb(34 38 44 / 0.92);
+    --ink: #e8eaed;
+    --muted: #a0a7b0;
+    --good: #4cc27d;
+    --bad: #ee6a5f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--water);
+  color: var(--ink);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#view {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#view.aim {
+  cursor: crosshair;
+}
+
+.card {
+  position: fixed;
+  background: var(--card);
+  border-radius: 10px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
+  padding: 7px 12px;
+}
+
+#status {
+  top: calc(10px + env(safe-area-inset-top));
+  left: 10px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100% - 20px);
+  font-variant-numeric: tabular-nums;
+}
+
+#light {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bad);
+}
+
+#light.on {
+  background: var(--good);
+}
+
+#notice {
+  top: calc(56px + env(safe-area-inset-top));
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  text-align: center;
+  border: 1px solid var(--bad);
+}
+
+#take {
+  display: block;
+  margin: 8px auto 2px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--own);
+  color: var(--ring);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#take[hidden],
+#notice[hidden] {
+  display: none;
+}
+
+#hint {
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  left: 10px;
+  max-width: calc(100% - 170px);
+  color: var(--muted);
+}
+
+#arm {
+  right: 10px;
+  bottom: calc(30px + env(safe-area-inset-bottom));
+  min-width: 132px;
+  min-height: 52px;
+  border: 2px solid var(--muted);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#ride {
+  left: 50%;
+  translate: -50% 0;
+  bottom: calc(100px + env(safe-area-inset-bottom));
+  min-width: 132px;
+  min-height: 52px;
+  border: 2px solid var(--own);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#ride[hidden] {
+  display: none;
+}
+
+#fire {
+  display: none;
+  right: 40px;
+  bottom: calc(94px + env(safe-area-inset-bottom));
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#fire:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+#arm.out {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--ground);
+}
+
+#arm:disabled,
+#fire:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#credit {
+  position: fixed;
+  right: 0;
+  bottom: env(safe-area-inset-bottom);
+  padding: 2px 8px;
+  border-top-left-radius: 8px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+  z-index: 2;
+}
+
+#stick {
+  display: none;
+  position: fixed;
+  width: 120px;
+  height: 120px;
+  left: 28px;
+  bottom: calc(40px + env(safe-area-inset-bottom));
+  border-radius: 50%;
+  border: 2px solid var(--muted);
+  background: var(--card);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+#stick.held {
+  opacity: 0.9;
+}
+
+#knob {
+  position: absolute;
+  left: 34px;
+  top: 34px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--own);
+}
+
+@media (max-width: 420px) {
+  #status {
+    font-size: 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  #stick,
+  #fire {
+    display: block;
+  }
+
+  #hint {
+    display: none;
+  }
+}

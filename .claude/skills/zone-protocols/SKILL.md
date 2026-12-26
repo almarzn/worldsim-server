@@ -18,7 +18,12 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | `proofs/memory/Memory.tla` | Order and repeats change nothing, a rumor never replaces something surer | "Memory is short" |
 | `proofs/layout-switch/LayoutSwitch.tla` | Two zones never use different maps, nobody waits forever | "Switching maps at the same instant" |
 | `proofs/gateway/Gateway.tla` | Input counts once and in order, the screen never goes back, the player gets control back | "Gateways" |
-| `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once | "Bus" and "Intentions" |
+| `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
+| `proofs/driving/Driving.tla` | A motion from before a correction never undoes it, and the client and the zone end up with the ride at one place | "Driving" |
+| `proofs/crash/Crash.tla` | One contact never pushes a ride twice, no ride is pushed alone, every contact ends | "Crashes" |
+| `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
+| `proofs/stream-memory/StreamMemory.tla` | A module without a database knows its intentions again before it sends another, and silence is real | "Police" |
+| `proofs/case-level/CaseLevel.tla` | How bad a case is outlives the module that decided it | "Police" |
 
 ## Run
 
@@ -53,7 +58,19 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
 | `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
-| `intention`, the module side | `world-messages/src/open_intentions.rs` | `76f7ee5` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
+| `intention`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
+| `intention`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
+| `gateway`, the gateway side, without crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `9024727` |
+| `gateway`, the client: `See`, `Reconnect` and `SendAgain` | `network/src/client.rs` | `9024727` |
+| `gateway`, the zone side, without crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs` | `9024727` |
+| `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `667397e` |
+| `intention`, the zone side, without saving nor crossings: a new server has new characters. In the model no character goes down or makes way: here one that is down or gone is silent, which counts as expired | `zone-server/src/link.rs`, played by `zone-server/tests/link.rs` | `a4eda66` |
+| `stream-memory` | `Police::run`, `hear`, `record`, `hear_outcome` and `forget` in `universes/urban/modules/police/src/lib.rs` | `ba53c77` |
+| `case-level` | `Police::note` in `universes/urban/modules/police/src/lib.rs`, `Case::needs_note` and `Case::add` in `cases.rs`. `a_long_case_is_as_bad_after_restarts` plays it | `33b0993` |
+| `driving`, without the slide after a crash, in which the zone moves the ride and keeps `placed` | `Rides::drive` and `Rides::knock` in `zone-server/src/rides.rs`, `View::driving`, `Client::show` and `Client::speak` in `network/src/client.rs`, `obey` in `simulator/src/play/page/app.js` | `8830fcc` |
+| `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
+
+`crash` has no code yet: one zone owns both rides, and `Simulation::collide` in `zone-server/src/simulation.rs` pushes them in one step.
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.

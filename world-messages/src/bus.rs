@@ -10,15 +10,21 @@ pub const MAX_MESSAGE: usize = 1024 * 1024 - 1024;
 /// No call waits (rule 9). A message is never lost, but it can come twice, late, or after a newer one (rule 11).
 pub trait WorldBus {
     /// Sends the message again and again until the bus has stored it. [`WorldNews::Stored`] then gives the ticket back.
+    ///
+    /// The bus soon forgets which messages it has. A copy published minutes later reaches the readers a second time.
     fn publish(&mut self, message: &WorldMessage) -> Result<Ticket, TooLarge>;
 
     /// What happened since the last call, one thing at a time.
     fn receive(&mut self) -> Option<WorldNews>;
 
     /// The message comes again until this call. Record its effects first.
+    ///
+    /// The bus holds back the next messages when too many wait for this call.
     fn acknowledge(&mut self, delivery: Delivery);
 
     /// Asks for [`WorldNews::CaughtUp`] once this reader has acknowledged everything the bus holds for it now.
+    ///
+    /// A program can ask on each turn. While one question waits, the bus only keeps the newest of the next ones.
     fn catch_up(&mut self, now: Timestamp);
 }
 

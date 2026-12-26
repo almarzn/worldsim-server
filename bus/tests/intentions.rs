@@ -1,5 +1,5 @@
 //! A module and two zone servers follow the rules of `proofs/intention`, on a network that loses, repeats and reorders
-//! messages. Characters change zone, servers crash, the module restarts, and no two clocks agree.
+//! messages. Characters change zone, servers crash and forget, the module restarts, and no two clocks agree.
 
 #![expect(
     clippy::panic,
@@ -11,15 +11,15 @@ use std::{collections::BTreeMap, time::Duration};
 
 use worldsim_bus::{Faults, MemoryNetwork, MemoryWorldBus, Reader, WorldBus};
 use worldsim_world_messages::{
-    CharacterId, Ending, Filter, Intention, IntentionId, IntentionType, Lifetime, MARGIN, Name,
-    OpenIntentions, Outcome, Timestamp, WorldMessage, WorldNews,
+    CharacterId, Duty, Ending, Filter, Intention, IntentionId, IntentionType, Lifetime, MARGIN,
+    Name, OpenIntentions, Outcome, Timestamp, WorldMessage, WorldNews,
 };
 
 const ROUND: Duration = Duration::from_millis(50);
 const INTENTIONS: u128 = 12;
 const CHARACTERS: u64 = 3;
-/// The first intentions leave at the start, and the last one ends well before this.
-const ROUNDS: u32 = 700;
+/// The intentions leave at the start, and every zone has forgotten the last one well before this.
+const ROUNDS: u32 = 1000;
 
 fn name(name: &str) -> Name {
     Name::new(name).unwrap()
@@ -104,20 +104,25 @@ impl Module {
     }
 }
 
-/// What the state of a character says about the intentions that ended.
-type Endings = BTreeMap<IntentionId, Outcome>;
+#[derive(Clone, Default)]
+struct State {
+    /// What a zone can read: how each intention ended, and when to forget it.
+    ends: BTreeMap<IntentionId, (Outcome, Timestamp)>,
+    /// What no zone can read: how each intention really ended.
+    truth: BTreeMap<IntentionId, Ending>,
+}
 
 #[derive(Clone, Default)]
 struct Character {
     zone: usize,
-    live: Endings,
-    saved: Endings,
+    live: State,
+    saved: State,
 }
 
 struct ZoneServer {
     bus: MemoryWorldBus,
     kept: BTreeMap<IntentionId, Intention>,
-    published: Vec<IntentionId>,
+    published: Vec<Outcome>,
 }
 
 impl ZoneServer {
@@ -145,34 +150,36 @@ impl ZoneServer {
                 self.bus.acknowledge(delivery);
             }
         }
+        let State { ends, truth } = &mut character.live;
+        ends.retain(|_, (_, forgotten_at)| clock < *forgotten_at);
         for intention in self.kept.values().filter(|kept| kept.character == id) {
-            let ending = if clock >= intention.zones_stop_at() {
-                Ending::Expired
-            } else if !dice.one_in(20) {
+            if ends.contains_key(&intention.id) {
                 continue;
-            } else if dice.one_in(3) {
-                Ending::Failed
-            } else {
-                Ending::Done
+            }
+            let ending = match intention.duty_at(clock) {
+                Duty::Drop => continue,
+                Duty::Expire => Ending::Expired,
+                Duty::CarryOut if !dice.one_in(20) => continue,
+                Duty::CarryOut if dice.one_in(3) => Ending::Failed,
+                Duty::CarryOut => Ending::Done,
             };
-            character
-                .live
-                .entry(intention.id)
-                .or_insert_with(|| Outcome {
-                    intention: intention.id,
-                    about: intention.about.clone(),
-                    ending,
-                });
+            let outcome = Outcome {
+                intention: intention.id,
+                about: intention.about.clone(),
+                ending,
+            };
+            ends.insert(intention.id, (outcome, intention.end_forgotten_at()));
+            truth.entry(intention.id).or_insert(ending);
         }
         if dice.one_in(5) {
             character.saved = character.live.clone();
         }
-        for outcome in character.saved.values() {
-            if !self.published.contains(&outcome.intention) {
+        for (outcome, _) in character.saved.ends.values() {
+            if !self.published.contains(outcome) {
                 self.bus
                     .publish(&WorldMessage::Outcome(outcome.clone()))
                     .unwrap();
-                self.published.push(outcome.intention);
+                self.published.push(outcome.clone());
             }
         }
     }
@@ -235,10 +242,11 @@ fn play(seed: u64, totals: &mut Totals) {
             let before = character.live.clone();
             let zone = character.zone;
             servers[zone].run(character, id, clocks(now)[zone], &mut dice);
-            for outcome in character
+            for (outcome, _) in character
                 .live
+                .ends
                 .values()
-                .filter(|outcome| !before.contains_key(&outcome.intention))
+                .filter(|(outcome, _)| !before.ends.contains_key(&outcome.intention))
             {
                 assert!(
                     outcome.ending == Ending::Expired
@@ -268,6 +276,24 @@ fn play(seed: u64, totals: &mut Totals) {
         }
     }
 
+    check_endings(&database, &characters, totals);
+    for outcome in everything_said(&network, start, now) {
+        assert_eq!(
+            Some(outcome.ending),
+            truth(&characters, outcome.intention),
+            "a zone said something false, even if the module had already counted another outcome"
+        );
+    }
+}
+
+/// How the intention really ended, if a character had it.
+fn truth(characters: &[Character], intention: IntentionId) -> Option<Ending> {
+    characters
+        .iter()
+        .find_map(|character| character.live.truth.get(&intention).copied())
+}
+
+fn check_endings(database: &Database, characters: &[Character], totals: &mut Totals) {
     let mut ended: Vec<IntentionId> = database.acted_on.iter().map(|(id, _)| *id).collect();
     ended.sort_unstable();
     assert_eq!(
@@ -282,12 +308,35 @@ fn play(seed: u64, totals: &mut Totals) {
         "a zone answers for every character it has"
     );
     for (id, ending) in &database.acted_on {
-        let truth = characters
-            .iter()
-            .find_map(|character| character.live.get(id))
-            .map_or(Ending::Expired, |outcome| outcome.ending);
-        assert_eq!(*ending, truth, "the module and the world disagree");
+        assert_eq!(
+            *ending,
+            truth(characters, *id).unwrap_or(Ending::Expired),
+            "the module and the world disagree"
+        );
         totals.endings.push(*ending);
+    }
+}
+
+fn everything_said(network: &MemoryNetwork, start: Timestamp, mut now: Timestamp) -> Vec<Outcome> {
+    let mut witness = network.world(Reader::Since(start), &[Filter::outcomes()]);
+    let mut said = Vec::new();
+    witness.catch_up(now);
+    loop {
+        now = now.after(ROUND);
+        network.advance(now);
+        while let Some(news) = witness.receive() {
+            match news {
+                WorldNews::Message { delivery, message } => {
+                    if let WorldMessage::Outcome(outcome) = message {
+                        said.push(outcome);
+                    }
+                    witness.acknowledge(delivery);
+                }
+                WorldNews::CaughtUp(_) => return said,
+                WorldNews::Stored(_) => {}
+                WorldNews::Refused { subject, reason } => panic!("{subject}: {reason}"),
+            }
+        }
     }
 }
 

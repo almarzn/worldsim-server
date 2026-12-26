@@ -5,10 +5,10 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, Input, Memory, Retention, Run, Score, Status, TaskId, Tasks, Trace, Vocabulary,
 };
+use worldsim_core::{EntityId, Tick, Vec3};
 use worldsim_urban_rules::{Person, Someone, Threat, Urban};
 
 struct Log<'a> {
@@ -56,15 +56,15 @@ fn step(world: &Urban, run: &mut Run, person: &Person) -> String {
 }
 
 fn unthreatened(half_life: u32) -> Person {
+    let retention = Retention::new(
+        NonZeroU32::new(half_life).unwrap(),
+        Score::new(0.1),
+        NonZeroUsize::new(4).unwrap(),
+    )
+    .unwrap();
     Person {
-        memory: Memory::new(
-            Retention::new(
-                NonZeroU32::new(half_life).unwrap(),
-                Score::new(0.1),
-                NonZeroUsize::new(4).unwrap(),
-            )
-            .unwrap(),
-        ),
+        memory: Memory::new(retention),
+        rumors: Memory::new(retention),
         courage: 0.9,
         health: 1.0,
     }
@@ -73,10 +73,11 @@ fn unthreatened(half_life: u32) -> Person {
 /// Learns of one very dangerous person, 20 metres away, at `at`.
 fn threaten(person: &mut Person, at: u64) {
     person.memory.learn(Trace {
-        subject: Someone(1),
+        subject: Someone(EntityId(1)),
         known: Threat {
             danger: Score::ONE,
             distance: 20.0,
+            place: Vec3::default(),
         },
         at: Tick(at),
         certainty: Score::ONE,
@@ -166,10 +167,11 @@ fn the_distance_is_that_of_the_worst_threat() {
     person.courage = 0.5;
     let mut learn = |subject, danger, distance| {
         person.memory.learn(Trace {
-            subject: Someone(subject),
+            subject: Someone(EntityId(subject)),
             known: Threat {
                 danger: Score::new(danger),
                 distance,
+                place: Vec3::default(),
             },
             at: Tick(0),
             certainty: Score::ONE,
@@ -180,10 +182,11 @@ fn the_distance_is_that_of_the_worst_threat() {
     learn(2, 0.9, 100.0);
     assert_eq!(step(&world, &mut Run::default(), &person), "+flee");
     person.memory.learn(Trace {
-        subject: Someone(3),
+        subject: Someone(EntityId(3)),
         known: Threat {
             danger: Score::ONE,
             distance: 0.0,
+            place: Vec3::default(),
         },
         at: Tick(0),
         certainty: Score::ONE,
@@ -198,10 +201,11 @@ fn the_threat_is_the_danger_times_the_certainty() {
     let mut person = unthreatened(100);
     let learn = |person: &mut Person, subject, danger, distance, at| {
         person.memory.learn(Trace {
-            subject: Someone(subject),
+            subject: Someone(EntityId(subject)),
             known: Threat {
                 danger: Score::new(danger),
                 distance,
+                place: Vec3::default(),
             },
             at: Tick(at),
             certainty: Score::ONE,

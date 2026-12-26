@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use prost::Message;
 use worldsim_world_messages::{
-    CharacterId, Ending, Event, EventId, EventType, Intention, IntentionId, IntentionType, Invalid,
-    Lifetime, MARGIN, Name, Outcome, Position, Timestamp, WorldMessage,
+    CLOCK_GAP, CharacterId, Duty, Ending, Event, EventId, EventType, Intention, IntentionId,
+    IntentionType, Invalid, Lifetime, MARGIN, Name, Outcome, Position, Timestamp, WorldMessage,
 };
+
+const STORED_AT: Timestamp = Timestamp(2_000);
 
 fn name(name: &str) -> Name {
     Name::new(name).unwrap()
@@ -59,7 +61,7 @@ fn a_message_survives_the_trip() {
     for (message, subject) in cases {
         assert_eq!(message.subject(), subject);
         assert_eq!(
-            WorldMessage::decode(subject, &message.encode()),
+            WorldMessage::decode(subject, &message.encode(), STORED_AT),
             Ok(message)
         );
     }
@@ -135,7 +137,7 @@ fn raw_intention() -> raw::Intention {
 }
 
 fn decode(subject: &str, message: &impl Message) -> Result<WorldMessage, Invalid> {
-    WorldMessage::decode(subject, &message.encode_to_vec())
+    WorldMessage::decode(subject, &message.encode_to_vec(), STORED_AT)
 }
 
 #[test]
@@ -207,7 +209,42 @@ fn the_type_sets_the_deadline() {
         panic!("a valid intention is refused");
     };
     assert_eq!(intention.deadline(), Timestamp(61_000));
-    assert_eq!(intention.zones_stop_at(), Timestamp(46_000));
+    let duties = [45_999, 46_000, 60_999, 61_000, u64::MAX];
+    assert_eq!(
+        duties.map(|clock| intention.duty_at(Timestamp(clock))),
+        [
+            Duty::CarryOut,
+            Duty::Expire,
+            Duty::Expire,
+            Duty::Drop,
+            Duty::Drop
+        ]
+    );
+    assert_eq!(intention.end_forgotten_at(), Timestamp(76_000));
+}
+
+/// Whatever the clock of the module says, nothing stays open for longer than the longest lifetime (rule 14).
+#[test]
+fn an_intention_from_a_clock_that_runs_ahead_is_refused() {
+    let sent_at = |sent_at| {
+        let intention = raw::Intention {
+            sent_at_ms: sent_at,
+            ..raw_intention()
+        };
+        decode("world.intent.group-7", &intention)
+    };
+    let latest = STORED_AT.after(CLOCK_GAP);
+    assert!(sent_at(0).is_ok());
+    assert!(sent_at(latest.0).is_ok());
+    for wrong in [latest.0 + 1, u64::MAX] {
+        assert_eq!(
+            sent_at(wrong),
+            Err(Invalid::WrongClock {
+                sent_at: Timestamp(wrong),
+                stored_at: STORED_AT
+            })
+        );
+    }
 }
 
 #[test]
@@ -276,7 +313,7 @@ fn an_id_has_16_bytes() {
 #[test]
 fn a_subject_is_world_type_about() {
     let payload = raw_event().encode_to_vec();
-    assert!(WorldMessage::decode("world.moved.group-7", &payload).is_ok());
+    assert!(WorldMessage::decode("world.moved.group-7", &payload, STORED_AT).is_ok());
     for subject in [
         "",
         "world",
@@ -290,7 +327,7 @@ fn a_subject_is_world_type_about() {
         "world.moved.group 7",
     ] {
         assert!(
-            WorldMessage::decode(subject, &payload).is_err(),
+            WorldMessage::decode(subject, &payload, STORED_AT).is_err(),
             "{subject}"
         );
     }
@@ -313,9 +350,12 @@ fn a_damaged_message_never_becomes_an_invalid_value() {
             for byte in 0..=u8::MAX {
                 let mut damaged = payload.clone();
                 damaged[index] = byte;
-                match WorldMessage::decode(&subject, &damaged) {
+                match WorldMessage::decode(&subject, &damaged, STORED_AT) {
                     Ok(read) => {
-                        assert_eq!(WorldMessage::decode(&subject, &read.encode()), Ok(read));
+                        assert_eq!(
+                            WorldMessage::decode(&subject, &read.encode(), STORED_AT),
+                            Ok(read)
+                        );
                     }
                     Err(_) => refused += 1,
                 }
