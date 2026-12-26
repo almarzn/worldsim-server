@@ -41,8 +41,8 @@ pub(crate) fn world_time(tick: u64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     at: f64,
-    position: [f64; 2],
-    velocity: [f64; 2],
+    position: [f64; 3],
+    velocity: [f64; 3],
 }
 
 /// Another entity on the screen.
@@ -50,7 +50,7 @@ struct Sample {
 struct Other {
     samples: Vec<Sample>,
     /// From where the samples say to where it was drawn, when the last one came.
-    gap: [f64; 2],
+    gap: [f64; 3],
     /// When that was, in milliseconds.
     since: f64,
 }
@@ -64,31 +64,32 @@ impl Other {
     }
 
     /// From now on, the gap goes from the place at `at` to `drawn`.
-    fn keep(&mut self, now: f64, at: f64, drawn: [f64; 2]) {
+    fn keep(&mut self, now: f64, at: f64, drawn: [f64; 3]) {
         self.since = now;
-        self.gap = [0.0; 2];
+        self.gap = [0.0; 3];
         if let Some(place) = between(&self.samples, at) {
-            let gap = [drawn[0] - place[0], drawn[1] - place[1]];
+            let gap = [0, 1, 2].map(|axis| drawn[axis] - place[axis]);
             // The guess used the velocity of the state before. After a crash, the newest one is 0.
             let speeds = self.samples.iter().rev().take(2);
             let speed = speeds
-                .map(|sample| sample.velocity[0].hypot(sample.velocity[1]))
+                .map(|sample| length(sample.velocity))
                 .fold(0.0, f64::max);
-            if gap[0].hypot(gap[1]) <= SNAP_M + speed * EXTRAPOLATE_MS / 1000.0 {
+            if length(gap) <= SNAP_M + speed * EXTRAPOLATE_MS / 1000.0 {
                 self.gap = gap;
             }
         }
     }
 
     /// Where it is in a picture drawn at `now`, that shows the time `at` of the world.
-    fn drawn(&self, now: f64, at: f64) -> Option<[f64; 2]> {
-        let [x, y] = between(&self.samples, at)?;
+    fn drawn(&self, now: f64, at: f64) -> Option<[f64; 3]> {
+        let place = between(&self.samples, at)?;
         let left = (-(now - self.since) / FADE_MS).exp();
-        Some([x + self.gap[0] * left, y + self.gap[1] * left])
+        Some([0, 1, 2].map(|axis| place[axis] + self.gap[axis] * left))
     }
 }
 
-/// Where the page would draw the other players: the rule of `play/page/app.js`, without the picture.
+/// Where the page would draw the other players: the rule of `play/page/app.js`, without the picture, and in three
+/// dimensions.
 ///
 /// The player's own character is not here. The page guesses it from the keys and the walls, and that rule only exists
 /// there.
@@ -149,8 +150,8 @@ impl Screen {
             if newer {
                 other.hear(Sample {
                     at,
-                    position: [state.position.x, state.position.y].map(f64::from),
-                    velocity: [state.velocity.x, state.velocity.y].map(f64::from),
+                    position: [state.position.x, state.position.y, state.position.z].map(f64::from),
+                    velocity: [state.velocity.x, state.velocity.y, state.velocity.z].map(f64::from),
                 });
             }
             // A change of the clock moves those without a new state too.
@@ -175,7 +176,7 @@ impl Screen {
         &self,
         now: Duration,
         at: f64,
-    ) -> impl Iterator<Item = (EntityId, [f64; 2])> + '_ {
+    ) -> impl Iterator<Item = (EntityId, [f64; 3])> + '_ {
         let now = milliseconds(now);
         self.others
             .iter()
@@ -187,15 +188,15 @@ pub(crate) fn milliseconds(time: Duration) -> f64 {
     time.as_secs_f64() * 1000.0
 }
 
-fn between(samples: &[Sample], at: f64) -> Option<[f64; 2]> {
+fn length([x, y, z]: [f64; 3]) -> f64 {
+    x.hypot(y).hypot(z)
+}
+
+fn between(samples: &[Sample], at: f64) -> Option<[f64; 3]> {
     let newest = samples.last()?;
     if at >= newest.at {
         let seconds = (at - newest.at).min(EXTRAPOLATE_MS) / 1000.0;
-        let [x, y] = newest.position;
-        return Some([
-            x + newest.velocity[0] * seconds,
-            y + newest.velocity[1] * seconds,
-        ]);
+        return Some([0, 1, 2].map(|axis| newest.position[axis] + newest.velocity[axis] * seconds));
     }
     let after = samples.iter().position(|sample| sample.at > at)?;
     let next = &samples[after];
@@ -204,7 +205,7 @@ fn between(samples: &[Sample], at: f64) -> Option<[f64; 2]> {
     let share = (at - before.at) / (next.at - before.at);
     let along =
         |axis: usize| before.position[axis] + (next.position[axis] - before.position[axis]) * share;
-    Some([along(0), along(1)])
+    Some([0, 1, 2].map(along))
 }
 
 #[cfg(test)]
@@ -216,6 +217,7 @@ mod tests {
     /// truth, and how much each step differs from the true one, at most.
     fn follow(lost: u32, path: impl Fn(f64) -> ([f64; 2], [f64; 2])) -> (f64, f64) {
         let mut other = Other::default();
+        let flat = |[x, y]: [f64; 2]| [x, y, 0.0];
         let mut before: Option<[f64; 2]> = None;
         let (mut farthest, mut worst_step) = (0.0_f64, 0.0_f64);
         for step in 0..500_u32 {
@@ -226,8 +228,8 @@ mod tests {
                 let drawn = other.drawn(now, at);
                 other.hear(Sample {
                     at: now,
-                    position,
-                    velocity,
+                    position: flat(position),
+                    velocity: flat(velocity),
                 });
                 if let Some(drawn) = drawn {
                     other.keep(now, at, drawn);
@@ -298,8 +300,8 @@ mod tests {
         let mut other = Other::default();
         let still = |at, x| Sample {
             at,
-            position: [x, 0.0],
-            velocity: [0.0; 2],
+            position: [x, 0.0, 0.0],
+            velocity: [0.0; 3],
         };
         other.hear(still(0.0, 0.0));
         for (at, x) in [(200.0, 500.0), (250.0, 500.0)] {
@@ -307,6 +309,6 @@ mod tests {
             other.hear(still(at, x));
             other.keep(at, at, drawn);
         }
-        assert_eq!(other.drawn(260.0, 250.0), Some([500.0, 0.0]));
+        assert_eq!(other.drawn(260.0, 250.0), Some([500.0, 0.0, 0.0]));
     }
 }

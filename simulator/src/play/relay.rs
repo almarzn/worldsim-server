@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use worldsim_core::{EntityId, Motion, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, Lean, Motion, StanceId, Tick, Vec3, Wish};
 use worldsim_network::{Client, Connection, Datagrams, FromClient, Refusal, Sequence, Sighting};
 
 /// A wish or a motion that the page does not repeat within this time is over. A page that freezes stops its player
@@ -15,6 +15,8 @@ const SPEAK_EVERY: Duration = Duration::from_millis(100);
 const AWAITED: usize = 100;
 /// How high above the ground the page aims: the chest of whoever stands there.
 const CHEST_M: f32 = 1.2;
+/// The zone takes a ride up to 1 m under the ground.
+const UNDER_M: f32 = 0.3;
 
 /// A message of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -183,7 +185,8 @@ impl Relay {
         self.client.shoot(seen, point);
     }
 
-    /// The page knows nothing of heights: the ride keeps the one that it was last seen at.
+    /// The page knows nothing of heights: the ride is a little under the last one that it was seen at, and the zone lifts
+    /// it onto the ground.
     fn drive(&mut self, now: Duration, drive: Drive) {
         let Some(driving) = self.client.view().driving() else {
             return;
@@ -191,9 +194,10 @@ impl Relay {
         let state = driving.ride.state;
         let motion = Motion::new(
             Tick(drive.placed),
-            Vec3::new(drive.x, drive.y, state.position.z),
+            Vec3::new(drive.x, drive.y, state.position.z - UNDER_M),
             Vec3::new(drive.east, drive.north, state.velocity.z),
             drive.heading,
+            Lean::default(),
         );
         if let Some(motion) = motion {
             self.drove = Some(now);

@@ -115,6 +115,7 @@ impl Universe for Medieval {
             kind: CART,
             length: 3.5,
             width: 1.6,
+            height: 1.5,
             top_speed: 2.0 + dice.roll(),
             gains: 0.6,
             brakes: 1.2,

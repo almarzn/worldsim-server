@@ -55,7 +55,14 @@ fn a_ride_run_into_slides_away_and_the_driver_starts_again_from_the_crash() {
     assert_eq!(game.player(DRIVER).position, own.position);
 
     // What the driver sent before it knew does not undo the crash.
-    let late = Motion::new(before, ahead(&own, 0.5), Vec3::default(), 0.0).expect("finite");
+    let late = Motion::new(
+        before,
+        ahead(&own, 0.5),
+        Vec3::default(),
+        0.0,
+        Lean::default(),
+    )
+    .expect("finite");
     let input = game.input(DRIVER, Some(RIDE), Some(late));
     game.step(&[input]);
     assert!(game.state(RIDE).velocity.x > 2.0);
@@ -68,6 +75,20 @@ fn a_ride_run_into_slides_away_and_the_driver_starts_again_from_the_crash() {
     let placed = game.placed(DRIVER);
     game.say(RIDE, ahead(&own, -0.2), Vec3::default(), 0.0);
     assert_eq!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn a_crash_can_throw_a_ride_up() {
+    let mut game = Game::new(2);
+    let target = game.state(SECOND_RIDE);
+    game.board(DRIVER, RIDE);
+    run_up(&mut game, target.position, 10.0);
+    assert!(drive_into(&mut game));
+    let (at, placed) = (game.state(RIDE).position, game.placed(DRIVER));
+    game.wait(Some(RIDE), 4);
+    game.say(RIDE, Vec3 { z: 1.5, ..at }, Vec3::default(), 0.0);
+    assert_eq!(game.placed(DRIVER), placed);
+    assert!((game.state(RIDE).position.z - 1.5).abs() < 0.01);
 }
 
 #[test]
@@ -289,7 +310,8 @@ fn two_fast_rides_cannot_drift_through_each_other() {
                     at[n].x += moves[n].x * TICK;
                     at[n].y += moves[n].y * TICK;
                     let placed = placed[n].expect("at the wheel");
-                    let motion = Motion::new(placed, at[n], moves[n], heading).expect("finite");
+                    let motion = Motion::new(placed, at[n], moves[n], heading, Lean::default())
+                        .expect("finite");
                     game.input(driver, Some(ride), Some(motion))
                 });
                 game.step(&inputs);
@@ -434,7 +456,13 @@ fn a_driver_that_was_hit_and_stood_does_not_start_at_the_speed_of_the_crash() {
     let rest = game.state(SECOND_RIDE);
     assert_eq!(speed(&rest), 0.0);
     let placed = game.placed(OTHER).expect("at the wheel");
-    let motion = Motion::new(placed, ahead(&rest, hit.x * TICK), hit, 0.0);
+    let motion = Motion::new(
+        placed,
+        ahead(&rest, hit.x * TICK),
+        hit,
+        0.0,
+        Lean::default(),
+    );
     let input = game.input(OTHER, Some(SECOND_RIDE), motion);
     game.step(&[input]);
     assert_eq!(game.state(SECOND_RIDE).position, rest.position);

@@ -1,11 +1,13 @@
 //! What happens when two rides touch. The zone alone decides it, for both at once, so everyone sees the same crash. The
 //! client of a driver works out the same thing ahead, to show it at once.
 
-use worldsim_core::{Ride, RideState, TICKS_PER_SECOND, Vec3};
+use std::f32::consts::FRAC_PI_4;
+
+use worldsim_core::{Lean, Ride, RideState, TICKS_PER_SECOND, Vec3};
 
 use crate::{
     World,
-    judge::{CLIMBS, clear, hangs},
+    judge::{CLIMBS, CREST, GRAVITY, clear, ends, flies, hangs},
     walk::on_ground_within,
 };
 
@@ -19,17 +21,17 @@ const GENTLE: f32 = 1.5;
 /// tick toward the other: the motions of two drivers did not leave at the same instant. So those who drive bumper to
 /// bumper are not corrected at every tick.
 const STUCK: f32 = 0.3;
-/// Two rides this far above each other are on different levels, in meters.
-const LEVEL: f32 = 2.0;
 /// How often to look for a crash on the way of a ride, in meters.
 const STRIDE: f32 = 0.7;
 /// How fast a ride that was hit loses speed, in meters per second, per second.
 const SLIDES: f32 = 6.0;
 /// How far the ground may go down in one tick under a ride that slides, in meters.
 const DROPS: f32 = 1.0;
+/// How far apart to look for a place for a ride that landed on an edge, in meters.
+const SETTLES: f32 = 0.4;
 /// In seconds.
 #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
-const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
+pub(crate) const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
 
 /// The box of a ride, somewhere.
 #[derive(Clone, Copy, Debug)]
@@ -100,11 +102,18 @@ impl Placed {
         ahead.max(0.0).hypot(aside.max(0.0))
     }
 
+    /// Whether what stands at the height `foot` and is `height` high is neither above nor below the box.
+    pub(crate) fn level(&self, foot: f32, height: f32) -> bool {
+        let own = self.state.position.z;
+        foot < own + self.ride.height && own < foot + height
+    }
+
     /// The way to push `other` out of this box, and how far. `None` if they are apart.
     fn overlap(&self, other: &Self) -> Option<((f32, f32), f32)> {
         let (own, its) = (self.state.position, other.state.position);
         let (east, north) = (its.x - own.x, its.y - own.y);
-        if east.hypot(north) > self.reach() + other.reach() || (its.z - own.z).abs() > LEVEL {
+        if east.hypot(north) > self.reach() + other.reach() || !self.level(its.z, other.ride.height)
+        {
             return None;
         }
         let axes = |heading: f32| {
@@ -230,22 +239,117 @@ pub(crate) fn share(step: u16, steps: u16) -> f32 {
 pub(crate) fn knock(world: &World, placed: &mut Placed, after: RideState) {
     let from = placed.state.position;
     placed.state = after;
-    if !stands(world, placed, after.position) {
+    let free = if flies(world.collisions.as_ref(), placed) {
+        clear(world, &placed.ride, after.position, after.heading)
+    } else {
+        stands(world, placed, after.position)
+    };
+    if !free {
         placed.state.position = from;
     }
 }
 
-/// One tick of a ride that was hit: it slides, slower and slower, up to the next wall. `false` once it stands.
+/// One tick of a ride in the air. A wall stops it, but it still falls.
+pub(crate) fn falls(world: &World, placed: &mut Placed) {
+    let collisions = world.collisions.as_ref();
+    let Placed { ride, state } = placed;
+    let at = state.position;
+    let velocity = &mut state.velocity;
+    velocity.z -= GRAVITY * TICK;
+    let on = |height: f32| {
+        Vec3::new(
+            at.x + velocity.x * TICK,
+            at.y + velocity.y * TICK,
+            at.z + height,
+        )
+    };
+    let middle = ride.height / 2.0;
+    let from = Vec3 {
+        z: at.z + middle,
+        ..at
+    };
+    let walled = collisions.first_hit(from, on(middle)).is_some();
+    let over = if walled || !clear(world, ride, on(0.0), state.heading) {
+        (velocity.x, velocity.y) = (0.0, 0.0);
+        at
+    } else {
+        on(0.0)
+    };
+    let next = Vec3 {
+        z: at.z + velocity.z * TICK,
+        ..over
+    };
+    let ground = collisions.first_hit(over, next).map(|hit| hit.point.z);
+    // All the way down: a fast fall must not miss the top of what its corners land on.
+    let edge = || {
+        let mut z = at.z;
+        loop {
+            z = (z - 2.0 * CREST).max(next.z);
+            let found = ends(collisions, ride, Vec3 { z, ..next }, state.heading);
+            if found.is_some() || z <= next.z {
+                return found;
+            }
+        }
+    };
+    let lands = if velocity.z <= 0.0 {
+        [ground, edge()].into_iter().flatten().reduce(f32::max)
+    } else {
+        None
+    };
+    state.position = next;
+    if let Some(z) = lands {
+        state.position.z = z;
+        velocity.z = 0.0;
+        state.lean = Lean::default();
+        settle(world, placed);
+    }
+}
+
+/// Moves a ride that landed on the edge of something to the nearest place where it can stand. It never ends up inside a
+/// wall, which its driver could not leave.
+fn settle(world: &World, placed: &mut Placed) {
+    let at = placed.state.position;
+    if clear(world, &placed.ride, at, placed.state.heading) {
+        return;
+    }
+    let collisions = world.collisions.as_ref();
+    let middle = |at: Vec3| Vec3 {
+        z: at.z + CLIMBS,
+        ..at
+    };
+    let around = (1_u8..=10).flat_map(|far| (0_u8..8).map(move |way| (far, way)));
+    for (far, way) in around {
+        let (sin, cos) = (f32::from(way) * FRAC_PI_4).sin_cos();
+        let far = f32::from(far) * SETTLES;
+        let there = Vec3::new(at.x + cos * far, at.y + sin * far, at.z);
+        let walled = collisions.first_hit(middle(at), middle(there)).is_some();
+        if !walled && stands(world, placed, there) {
+            placed.state.velocity = Vec3::default();
+            return;
+        }
+    }
+}
+
+/// One tick of a ride that was hit, or left in the air: it falls, then slides, slower and slower, up to the next wall.
+/// `false` once it stands.
 pub(crate) fn slide(world: &World, placed: &mut Placed) -> bool {
+    if flies(world.collisions.as_ref(), placed) {
+        falls(world, placed);
+        return true;
+    }
     let velocity = placed.state.velocity;
     let speed = velocity.x.hypot(velocity.y);
     let left = speed - SLIDES * TICK;
     placed.state.velocity = Vec3::default();
+    let at = placed.state.position;
     if left <= 0.0 {
+        // Off its springs.
+        if !stands(world, placed, at) {
+            settle(world, placed);
+        }
         return false;
     }
     let (east, north) = (velocity.x * left / speed, velocity.y * left / speed);
-    let at = placed.state.position;
     let next = Vec3::new(at.x + east * TICK, at.y + north * TICK, at.z);
     if !stands(world, placed, next) {
         return false;
@@ -288,6 +392,7 @@ mod tests {
                 kind: KindId::default(),
                 length: 4.0,
                 width: 2.0,
+                height: 1.5,
                 top_speed: 30.0,
                 gains: 2.0,
                 most_gains: 5.0,
@@ -298,6 +403,7 @@ mod tests {
                 position: Vec3::new(x, y, 0.0),
                 velocity: Vec3::new(east, 0.0, 0.0),
                 heading,
+                lean: Lean::default(),
             },
         }
     }

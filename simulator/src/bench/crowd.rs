@@ -144,7 +144,10 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
                 && let Some(at) = screen.shows(now)
             {
                 let watcher = EntityId(self.first_entity + u64::from(number));
-                let entities = screen.picture(now, at).collect();
+                let entities = screen
+                    .picture(now, at)
+                    .map(|(id, [x, y, _])| (id, [x, y]))
+                    .collect();
                 self.judge.picture(now, watcher, at, entities);
             }
         }

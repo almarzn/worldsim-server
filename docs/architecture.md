@@ -630,13 +630,19 @@ After a crash, the new server must start at a later tick than the last one of th
 
 A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driving is optimistic: the client of the driver moves the ride at once, and the zone checks each motion afterwards. It takes the motion, or keeps the ride where it was and says so. This is for rides that a player drives, and nothing else: the zone still decides who is aboard, who is hit, and everything about a walker.
 
-**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls and ground, at the end of a motion and on the straight way to it. `Speeds` leaves out the walls and the ground, for what flies.
+**What the zone checks** is behind a trait, `Judge`. `Limits` checks speed, gain of speed, walls, ground and gravity, at the end of a motion and on the straight way to it. `Speeds` leaves out the walls and the ground, for what flies.
 
 **Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. A ride whose driver says nothing for 500 ms stands, and may then go on as fast as before. These are starting values.
 
-**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
+**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground or falling through the air, and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
 
-**The ground may drop.** A ride goes off a ledge of up to 3 m, and past ground that is too steep to stand on, as long as it goes down. The zone puts it on the ground there, so others do not see a jump yet. While a corner of the ride still stands on the top, the zone keeps it up there. On the ground below, a part of it would be inside the ledge, and the physics engine of the client would push it out again and again. What it falls faster does not count as a gain of its engine, as long as gravity can do it.
+**A ride may fly.** The state and the motion of a ride carry its real height, how far its front points up (pitch) and how far its left side does (roll). So everyone sees it jump, roll over and land. A few centimeters above the ground are its springs. From 50 cm on it is in the air, and the zone holds it to gravity: no higher than the slope of the last 2 m throws it at the speed that it really goes, plus 2 m/s for its springs, or 6 m/s for 1.5 s after a crash. Then it must come down. Its motions may come up to 500 ms late, as for the bank. A cheat can hang in the air for that long, but not stay there, and cannot take off from flat ground. A refusal or a crash in the air gives it no new height, or it would climb from one to the next.
+
+**The zone makes it fall when nobody drives it there.** This is so after a refusal, after a crash in the air, when its driver is silent for 500 ms or is out. It falls straight or as the crash pushed it, and lands on its wheels. If it lands on the edge of something, the zone moves it to the nearest place where it can stand, up to 4 m away: from inside a wall it could never leave. A refusal on the ground puts it back on its wheels too. Nobody gets out in the air.
+
+**Nobody checks how a ride leans.** Its driver says it, and only what is on screen goes by it. Walls and crashes count a box that stands upright and turns with the heading. A ride that nobody drove says nothing of it, and a client lays it on the ground that it knows. Other engines send a quaternion. Three angles take less room here: a ride on flat ground sends nothing more than before, as does everyone on foot.
+
+**A ledge holds a ride until all of it is over.** While a corner of the ride still stands on the top, the zone keeps it up there. Below, a part of it would be inside the ledge, and the physics engine of the client would push it out again and again. What it falls faster does not count as a gain of its engine, as long as gravity can do it.
 
 **`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
 
@@ -668,6 +674,8 @@ Two clients each see the other ride a little late. If each worked out the crash 
 **A client with a physics engine must lean in.** Such an engine never lets two bodies overlap, and the zone looks for boxes that do. So at a crash, the client says that its ride went a little further into the other one, 50 cm and what it covers in 25 ms, and then waits for the answer. Without this, the zone decided only half of the crashes that a client felt on a perfect connection. With it, it decides nine out of ten.
 
 **A driver who runs into someone on foot** harms them once, from 3 m/s on, and takes a whole health from 15 m/s on. All these numbers are starting values.
+
+**A ride that jumps over another one does not touch it.** Boxes have a height, so two rides only crash if neither is above the other. One that lands on another is pushed off it sideways, by up to half of its width. On a slope steeper than about 18 degrees, one ride can drive into the end of another without a crash, since the boxes do not lean.
 
 **All rides of one kind have one size**, because a client only knows the kind.
 
@@ -843,21 +851,22 @@ The first test is players at a constant speed: they must be seen at that same sp
 
 **What a physics engine makes of it.** In `bench drive`, each client moves its ride with Rapier: a body on four springs, tires that slip, 120 steps per second. The zone has only its limits and its flat boxes. There are seven courses: flat, hills, bumps, jumps, swerves, walls that the drivers scrape along, and one where half of them go the wrong way. Another ride is drawn by the rule for a driver, up to 200 ms ahead of the newest state. The figures below are for 8 drivers on all seven, 160 minutes at the wheel for each connection.
 
-| Connection | The zone is late | Others see a ride away from where it is | It shakes on their screens | A crash moves the client’s own ride | Crashes felt that the zone does not decide | Put back, per minute |
-| --- | --- | --- | --- | --- | --- | --- |
-| `perfect` | 50 / 50 ms | 0.17 / 0.34 m | 0.1 / 3.7 m/s | 0.8 / 1.3 m | 7% | 0.03 |
-| `fiber` | 50 / 50 ms | 0.13 / 0.37 m | 0.1 / 2.6 m/s | 0.8 / 1.5 m | 6% | 0.06 |
-| `wifi` | 59 / 93 ms | 0.25 / 0.98 m | 0.5 / 9.4 m/s | 0.5 / 2.0 m | 5% | 0.08 |
-| `mobile` | 101 / 144 ms | 0.34 / 0.98 m | 0.8 / 9.6 m/s | 0.5 / 2.5 m | 6% | 0.08 |
-| `poor` | 169 / 251 ms | 2.00 / 4.24 m | 3.8 / 27.3 m/s | 1.9 / 8.0 m | 23% | 0.12 |
-| `narrow` | 93 / 101 ms | 0.26 / 1.06 m | 0.5 / 8.8 m/s | 0.5 / 1.8 m | 7% | 0.07 |
+| Connection | The zone is late | Others see a ride away from where it is | On the jumps, they see it too high or low, and lean wrong, 99% below | It shakes on their screens | A crash moves the client’s own ride | Crashes felt that the zone does not decide | Put back, per minute |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `perfect` | 50 / 50 ms | 0.17 / 0.30 m | 0.14 m, 5° | 0.1 / 4.7 m/s | 0.7 / 1.2 m | 6% | 0.08 |
+| `fiber` | 50 / 50 ms | 0.13 / 0.37 m | 0.19 m, 6° | 0.1 / 3.7 m/s | 0.8 / 1.4 m | 4% | 0.09 |
+| `wifi` | 59 / 93 ms | 0.23 / 0.94 m | 0.38 m, 9° | 0.5 / 8.8 m/s | 0.6 / 1.9 m | 4% | 0.08 |
+| `mobile` | 101 / 144 ms | 0.34 / 0.98 m | 0.61 m, 11° | 0.8 / 9.4 m/s | 0.5 / 2.5 m | 5% | 0.07 |
+| `poor` | 169 / 251 ms | 1.92 / 4.16 m | 1.00 m, 24° | 3.6 / 26.2 m/s | 1.4 / 6.8 m | 19% | 0.13 |
+| `narrow` | 93 / 101 ms | 0.26 / 1.04 m | 0.44 m, 11° | 0.4 / 8.5 m/s | 0.5 / 1.8 m | 7% | 0.08 |
 
-Half of the values are below the first figure, and 99% below the second one. Each is the median of the 21 runs.
+Half of the values are below the first figure, and 99% below the second one. Each is the median of the 21 runs, or of the 3 on the jumps.
 
-- **Alone, a driver is never put back**, in 42 minutes on all courses and connections. The zone usually has the ride within 1 cm of the way that it went, and within 10 cm on hills and bumps. It is further off in the air, and by up to 0.7 m while it goes on for a late motion.
-- **Crashes are where the two disagree.** A client then moves its own ride by less than 1 m, on a poor connection by 2 m, and in the worst cases by much more. Of the times that the zone moves a ride for a crash, its own client had not felt it in 32% on `perfect` and 59% on `mobile`: each one sees the others where they were.
+- **Alone, a driver is never put back**, in 42 minutes on all courses and connections. The zone usually has the ride within 1 cm of the way that it went, and within 10 cm on hills and bumps. In the air it is within 20 cm. It is up to 0.7 m off while it goes on for a late motion.
+- **Crashes are where the two disagree.** A client then moves its own ride by less than 1 m, on a poor connection by 2 m, and in the worst cases by much more. Of the times that the zone moves a ride for a crash, its own client had not felt it in 35% on `perfect` and 59% on `mobile`: each one sees the others where they were.
 - **A poor connection is not good enough** for others at the wheel: a client looks 200 ms ahead at most, and the round trip takes longer.
-- **What the wire does not carry is not seen**: a ride leans by up to 28 degrees on the jumps, and flies up to 1.5 m high.
+- **A jump looks as it is.** Before the height was on the wire, others saw a ride that flies up to 1.5 m too low, on any connection.
+- **A ride that climbs onto another one may be put back.** The engine of the client can lift it further than the zone allows without a crash. This was 18 of the 84 times that the zone refused a motion, in 16 hours at the wheel.
 
 This does not say how another physics engine would do, nor how it feels to a player.
 

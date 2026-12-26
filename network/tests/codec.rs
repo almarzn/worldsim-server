@@ -1,11 +1,11 @@
 //! What goes on the wire comes back, stays small, and nothing else gets out of a decoder.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use prost::Message;
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
-    Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, Shot, ShotNumber, Shots, StanceId,
+    Tick, Vec3, Wish,
 };
 use worldsim_network::{
     ConnectionId, Controlled, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE,
@@ -57,8 +57,18 @@ impl Random {
                 self.within(MAX_SPEED),
             ),
             heading: self.within(10.0),
+            lean: self.lean(),
             aboard: [None, Some(EntityId(self.next()))][self.below(2)],
         }
+    }
+
+    /// Half of them do not lean at all.
+    fn lean(&mut self) -> Lean {
+        let lean = Lean {
+            pitch: self.within(FRAC_PI_2),
+            roll: self.within(PI),
+        };
+        [Lean::default(), lean][self.below(2)]
     }
 
     fn motion(&mut self) -> Motion {
@@ -68,6 +78,7 @@ impl Random {
             position: state.position,
             velocity: state.velocity,
             heading: state.heading,
+            lean: state.lean,
         }
     }
 }
@@ -85,6 +96,10 @@ fn largest() -> EntityState {
         position: Vec3::new(far, far, far),
         velocity: Vec3::new(fast, fast, fast),
         heading: -0.001,
+        lean: Lean {
+            pitch: -FRAC_PI_2,
+            roll: -PI,
+        },
         aboard: Some(EntityId(u64::MAX)),
     }
 }
@@ -101,11 +116,17 @@ fn assert_close(sent: &EntityState, got: &EntityState) {
             assert!((sent - got).abs() <= 0.006, "{sent} came back as {got}");
         }
     }
-    let turned = (sent.heading - got.heading).rem_euclid(TAU);
-    assert!(
-        turned.min(TAU - turned) <= TAU / 16384.0,
-        "{sent:?} {got:?}"
-    );
+    for (sent, got) in [
+        (sent.heading, got.heading),
+        (sent.lean.pitch, got.lean.pitch),
+        (sent.lean.roll, got.lean.roll),
+    ] {
+        let turned = (sent - got).rem_euclid(TAU);
+        assert!(
+            turned.min(TAU - turned) <= TAU / 16384.0,
+            "{sent:?} {got:?}"
+        );
+    }
     assert!((0.0..TAU).contains(&got.heading));
 }
 
@@ -273,6 +294,7 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
         position: Vec3::new(1.25, -3.5, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     };
     let message = FromZone::States {
@@ -385,6 +407,7 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
                     position: Vec3::default(),
                     velocity: Vec3::default(),
                     heading: 0.0,
+                    lean: Lean::default(),
                     aboard: None,
                 },
                 _ => random.entity(),
@@ -437,6 +460,7 @@ fn one_entity_adds_at_most_the_stated_bytes() {
         position: Vec3::new(3_000.0, -2_000.0, 30.0),
         velocity: Vec3::new(1.0, -1.0, 0.0),
         heading: 2.0,
+        lean: Lean::default(),
         aboard: None,
     };
     assert_eq!(length(11, typical) - length(10, typical), 26);
@@ -452,6 +476,10 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
         position: Vec3::new(f32::NAN, f32::INFINITY, -1e30),
         velocity: Vec3::new(f32::NEG_INFINITY, f32::MAX, f32::NAN),
         heading: f32::NAN,
+        lean: Lean {
+            pitch: f32::NAN,
+            roll: f32::INFINITY,
+        },
         aboard: None,
     };
     let datagrams = ToClient::State {
@@ -476,6 +504,7 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
                 position: Vec3::new(0.0, MAX_COORDINATE, -MAX_COORDINATE),
                 velocity: Vec3::new(-MAX_SPEED, MAX_SPEED, 0.0),
                 heading: 0.0,
+                lean: Lean::default(),
                 aboard: None,
             }],
             placed: None,
@@ -489,6 +518,7 @@ fn assert_close_motion(sent: &Motion, got: &Motion) {
         position: motion.position,
         velocity: motion.velocity,
         heading: motion.heading,
+        lean: motion.lean,
         ..largest()
     };
     assert_close(&state(sent), &state(got));
@@ -550,6 +580,10 @@ struct RawMotion {
     east_cm_s: i32,
     #[prost(uint32, tag = "8")]
     heading: u32,
+    #[prost(sint32, tag = "9")]
+    pitch: i32,
+    #[prost(sint32, tag = "10")]
+    roll: i32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -589,6 +623,14 @@ fn a_motion_outside_the_limits_is_refused() {
         },
         RawMotion {
             heading: 16384,
+            ..fine.clone()
+        },
+        RawMotion {
+            pitch: 8192,
+            ..fine.clone()
+        },
+        RawMotion {
+            roll: -8193,
             ..fine
         },
     ] {

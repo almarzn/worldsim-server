@@ -11,18 +11,20 @@ mod common;
 mod crashes;
 #[path = "common/grid.rs"]
 mod grid;
+#[path = "driving/jumps.rs"]
+mod jumps;
 
 use common::{Block, geometry, walker, world};
 use grid::{Roads, TOP_SPEED, WIDTH, flat, length_of};
 use worldsim_core::{
-    Board, EntityId, EntityState, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId, Tick,
-    Traffic, Universe, Vec3, Wish,
+    Board, EntityId, EntityState, Lean, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId,
+    Tick, Traffic, Universe, Vec3, Wish,
 };
-use worldsim_navigation::{Geometry, Lanes, Mesh, Way};
+use worldsim_navigation::{Geometry, Lanes, Mesh, Solid, Way};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{
-    Blocks, Blow, FIRST_PARKED, FIRST_RIDE, Following, Input, Judge, Limits, Simulation, Speeds,
-    Walker, World,
+    Blocks, Blow, FIRST_PARKED, FIRST_RIDE, Following, Input, Judge, Leap, Limits, Simulation,
+    Speeds, Walker, World,
 };
 
 const SECOND: u64 = 20;
@@ -152,7 +154,8 @@ impl Game {
     /// One tick in which the driver says that the ride is at `position`, going at `velocity`.
     fn say(&mut self, ride: EntityId, position: Vec3, velocity: Vec3, heading: f32) {
         let placed = self.placed(DRIVER).expect("at the wheel");
-        let motion = Motion::new(placed, position, velocity, heading).expect("finite");
+        let motion =
+            Motion::new(placed, position, velocity, heading, Lean::default()).expect("finite");
         let input = self.input(DRIVER, Some(ride), Some(motion));
         self.step(&[input]);
     }
@@ -190,7 +193,8 @@ impl Game {
             let (east, north) = (goal.x - at.x, goal.y - at.y);
             let left = east.hypot(north);
             let share = (0.5 / left).min(1.0);
-            let to = Vec3::new(at.x + east * share, at.y + north * share, at.z);
+            // A little under the ground, onto which the zone lifts it.
+            let to = Vec3::new(at.x + east * share, at.y + north * share, at.z - 0.3);
             self.say(ride, to, Vec3::default(), heading);
             let now = self.state(ride).position;
             assert!(
@@ -333,16 +337,16 @@ fn what_breaks_a_limit_is_refused_and_the_ride_stays() {
 }
 
 #[test]
-fn a_ride_a_little_over_or_under_the_ground_is_put_on_it() {
+fn a_ride_is_lifted_onto_the_ground_and_keeps_a_little_height() {
     let mut game = Game::new(1);
     game.board(DRIVER, RIDE);
     game.wait(Some(RIDE), 10);
     let placed = game.placed(DRIVER);
-    for height in [2.5, -0.8] {
+    for (height, is) in [(0.3, 0.3), (-0.8, 0.0)] {
         let at = game.state(RIDE).position;
         game.say(RIDE, Vec3::new(at.x, at.y, height), Vec3::default(), 0.0);
         assert_eq!(game.placed(DRIVER), placed);
-        assert!(game.state(RIDE).position.z.abs() < 0.01);
+        assert!((game.state(RIDE).position.z - is).abs() < 0.01);
         game.wait(Some(RIDE), 10);
     }
 }
@@ -374,7 +378,14 @@ fn a_motion_that_starts_from_before_a_correction_is_ignored() {
     let ride = game.state(RIDE);
     refused(&mut game, ahead(&ride, 50.0), Vec3::default());
     let new = game.placed(DRIVER);
-    let motion = Motion::new(old, ahead(&ride, 0.3), Vec3::default(), 0.0).expect("finite");
+    let motion = Motion::new(
+        old,
+        ahead(&ride, 0.3),
+        Vec3::default(),
+        0.0,
+        Lean::default(),
+    )
+    .expect("finite");
     let input = game.input(DRIVER, Some(RIDE), Some(motion));
     game.step(&[input]);
     assert_eq!(game.state(RIDE).position, ride.position);
@@ -395,7 +406,8 @@ fn eight_late_packets_that_come_in_one_tick_are_fine() {
         .map(|n| {
             let to = ahead(&ride, 30.0 * TICK * f32::from(n));
             let velocity = Vec3::new(30.0, 0.0, 0.0);
-            let motion = Motion::new(placed.expect("aboard"), to, velocity, 0.0).expect("finite");
+            let motion = Motion::new(placed.expect("aboard"), to, velocity, 0.0, Lean::default())
+                .expect("finite");
             game.input(DRIVER, Some(RIDE), Some(motion))
         })
         .collect();
@@ -483,7 +495,8 @@ fn a_player_gets_out_of_a_slow_ride_only_and_it_then_stands() {
     let ride = game.state(RIDE);
     let placed = game.placed(DRIVER).expect("aboard");
     let slow = Vec3::new(2.5, 0.0, 0.0);
-    let motion = Motion::new(placed, ahead(&ride, 0.1), slow, 0.0).expect("finite");
+    let motion =
+        Motion::new(placed, ahead(&ride, 0.1), slow, 0.0, Lean::default()).expect("finite");
     let input = game.input(DRIVER, None, Some(motion));
     game.step(&[input]);
     let (player, ride) = (game.player(DRIVER), game.state(RIDE));
@@ -571,7 +584,8 @@ fn an_abandoned_ride_goes_back_to_its_place_once_it_is_free() {
         let (east, north) = (home.position.x - at.x, home.position.y - at.y);
         let share = (0.5 / east.hypot(north)).min(1.0);
         at = Vec3::new(at.x + east * share, at.y + north * share, at.z);
-        let motion = Motion::new(placed, at, Vec3::default(), 0.0).expect("finite");
+        let motion =
+            Motion::new(placed, at, Vec3::default(), 0.0, Lean::default()).expect("finite");
         let input = game.input(OTHER, Some(second), Some(motion));
         game.step(&[input]);
     }
@@ -588,7 +602,8 @@ fn an_abandoned_ride_goes_back_to_its_place_once_it_is_free() {
     let mut at = game.state(second).position;
     while at.x < home.position.x + 8.0 {
         at.x += 0.5;
-        let motion = Motion::new(placed, at, Vec3::default(), 0.0).expect("finite");
+        let motion =
+            Motion::new(placed, at, Vec3::default(), 0.0, Lean::default()).expect("finite");
         let input = game.input(OTHER, Some(second), Some(motion));
         game.step(&[input]);
     }
@@ -615,7 +630,14 @@ fn a_second_connection_takes_over_the_wheel() {
     game.board(DRIVER, RIDE);
     game.speed_up(RIDE, 5.0, 6.0);
     let (ride, placed) = (game.state(RIDE), game.placed(DRIVER).expect("aboard"));
-    let motion = Motion::new(placed, ahead(&ride, 0.25), ride.velocity, 0.0).expect("finite");
+    let motion = Motion::new(
+        placed,
+        ahead(&ride, 0.25),
+        ride.velocity,
+        0.0,
+        Lean::default(),
+    )
+    .expect("finite");
     let second = Input {
         connection: 2,
         sequence: 1,
@@ -625,7 +647,8 @@ fn a_second_connection_takes_over_the_wheel() {
     assert!(apart(game.state(RIDE).position, motion.position) < 0.01);
     assert_eq!(game.placed(DRIVER), Some(placed));
     // The first one is no longer heard.
-    let back = Motion::new(placed, ride.position, Vec3::default(), 0.0).expect("finite");
+    let back =
+        Motion::new(placed, ride.position, Vec3::default(), 0.0, Lean::default()).expect("finite");
     let first = game.input(DRIVER, Some(RIDE), Some(back));
     game.step(&[first]);
     // Others see it go on for the moment.
@@ -773,6 +796,7 @@ fn every_judge_holds_a_ride_to_its_speed_and_its_gain_of_speed() {
         position: Vec3::default(),
         velocity: Vec3::new(10.0, 0.0, 0.0),
         heading: 0.0,
+        lean: Lean::default(),
     };
     let judges: [&dyn Judge; 2] = [&Speeds, &Limits];
     for judge in judges {
@@ -782,8 +806,16 @@ fn every_judge_holds_a_ride_to_its_speed_and_its_gain_of_speed() {
                 position: Vec3::new(x, 0.0, 0.0),
                 velocity: Vec3::new(velocity, 0.0, 0.0),
                 heading: 0.0,
+                lean: Lean::default(),
             };
-            judge.judge(&world, &ride, &from, &mut motion, time)
+            judge.judge(
+                &world,
+                &ride,
+                &from,
+                &mut Leap::new(&from),
+                &mut motion,
+                time,
+            )
         };
         assert_eq!(answer(0.0, 10.0, 0.0), Some(0.0));
         // The distance sets the time: 33 m/s is the most.
@@ -846,30 +878,43 @@ fn a_ride_climbs_no_sheer_wall() {
     assert!(game.refuses_leap(Vec3::new(54.0, 10.0, 9.0), north));
 }
 
+/// Ground that goes up and down from west to east, by the points that `rows` gives.
+fn relief(rows: &[(f32, f32)]) -> Mesh {
+    let vertices = rows
+        .iter()
+        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
+        .collect();
+    let last = u32::try_from(rows.len()).expect("a few rows") - 1;
+    let triangles = (0..last)
+        .map(|row| row * 2)
+        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
+        .collect();
+    Mesh::new(vertices, triangles).expect("a mesh")
+}
+
+fn uneven(rows: &[(f32, f32)], obstacles: Vec<Solid>) -> World {
+    let ground = Geometry {
+        ground: relief(rows),
+        obstacles,
+    };
+    let mut world = world(&ground, walker());
+    world.lanes = road();
+    world
+}
+
 /// The road goes up a ramp of 12 m, `top` high, and from 62 m down again within `drop` meters.
 fn ramp(top: f32, drop: f32) -> World {
-    let rows = [
+    uneven(&ramp_rows(top, drop), Vec::new())
+}
+
+fn ramp_rows(top: f32, drop: f32) -> [(f32, f32); 5] {
+    [
         (-420.0, 0.0),
         (50.0, 0.0),
         (62.0, top),
         (62.0 + drop, 0.0),
         (420.0, 0.0),
-    ];
-    let vertices = rows
-        .iter()
-        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
-        .collect();
-    let triangles = (0..4)
-        .map(|row| row * 2)
-        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
-        .collect();
-    let ground = Geometry {
-        ground: Mesh::new(vertices, triangles).expect("a mesh"),
-        obstacles: Vec::new(),
-    };
-    let mut world = world(&ground, walker());
-    world.lanes = road();
-    world
+    ]
 }
 
 #[test]

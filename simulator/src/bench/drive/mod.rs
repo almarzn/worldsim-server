@@ -15,14 +15,14 @@ use std::{
     time::Duration,
 };
 
-use worldsim_core::{Board, EntityId, Motion, Ride, RideState, Shots, Tick, Vec3, Wish};
+use worldsim_core::{Board, EntityId, Lean, Motion, Ride, RideState, Shots, Tick, Vec3, Wish};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_navigation::Geometry;
 use worldsim_network::{Client, Datagrams, Faults, MemoryNetwork, MemorySocket};
 use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{
-    Body, FIRST_PARKED, Figures, Input, Judge as Judges, Limits, Pace, Report as Times, Server,
-    Simulation, Speeds, Walker, World,
+    Body, FIRST_PARKED, Figures, Input, Judge as Judges, Leap, Limits, Pace, Report as Times,
+    Server, Simulation, Speeds, Walker, World,
 };
 
 pub use course::Course;
@@ -58,8 +58,10 @@ pub enum Refusal {
     Gain,
     /// It went further than the ride can in the time that it had.
     Way,
-    /// No ground is near enough, above or below.
+    /// There is no ground, or it is above the ride.
     Height,
+    /// It is higher than it can leap.
+    Leap,
     /// A wall, or a step in the ground.
     Wall,
 }
@@ -109,8 +111,9 @@ pub struct Driven {
     /// How far the speed of a ride on the screen of another driver is from the one that it has in its own client at the
     /// same instant, in meters per second. This is what makes it shake.
     pub shake: Spread,
-    /// How far a ride leans in its own client, in degrees. The wire does not carry it.
+    /// How far a ride leans in its own client, in degrees, and how far from that the newest state of another driver is.
     pub leans: Spread,
+    pub leans_off: Spread,
     /// The screens of the drivers, with the rides of the others only.
     pub screens: Report,
 }
@@ -167,11 +170,12 @@ impl fmt::Display for Driven {
         )?;
         writeln!(
             f,
-            "  others see it {} m away, {} m too high or low, and it shakes by {} m/s; it leans by {} degrees",
+            "  others see it {} m away, {} m too high or low, and it shakes by {} m/s; it leans by {} degrees, {} degrees off for others",
             three(&self.seen, 2),
             three(&self.height, 2),
             three(&self.shake, 2),
-            three(&self.leans, 1)
+            three(&self.leans, 1),
+            three(&self.leans_off, 1)
         )?;
         write!(f, "{}", self.screens)
     }
@@ -188,11 +192,12 @@ impl Judges for Noted {
         world: &World,
         ride: &Ride,
         from: &RideState,
+        leap: &mut Leap,
         motion: &mut Motion,
         time: f32,
     ) -> Option<f32> {
         let said = *motion;
-        let taken = Limits.judge(world, ride, from, motion, time);
+        let taken = Limits.judge(world, ride, from, leap, motion, time);
         if taken.is_none() {
             let why = why(world, ride, from, said, time);
             let mut refused = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -205,7 +210,16 @@ impl Judges for Noted {
 fn why(world: &World, ride: &Ride, from: &RideState, said: Motion, time: f32) -> Refusal {
     // Long enough for any way and any gain: what is left is the speed itself.
     const LONG: f32 = 1e6;
-    let takes = |motion: Motion, time| Speeds.judge(world, ride, from, &mut { motion }, time);
+    let takes = |motion: Motion, time| {
+        Speeds.judge(
+            world,
+            ride,
+            from,
+            &mut Leap::new(from),
+            &mut { motion },
+            time,
+        )
+    };
     if takes(said, LONG).is_none() {
         return Refusal::Speed;
     }
@@ -221,21 +235,32 @@ fn why(world: &World, ride: &Ride, from: &RideState, said: Motion, time: f32) ->
         };
     }
     let at = said.position;
-    let (above, below) = (
-        Vec3 {
-            z: at.z + 1.0,
-            ..at
-        },
-        Vec3 {
-            z: at.z - 3.0,
-            ..at
-        },
-    );
-    if world.collisions.first_hit(above, below).is_none() {
-        Refusal::Height
-    } else {
+    let hits = |up: f32, down: f32| {
+        let point = |up: f32| Vec3 { z: at.z + up, ..at };
+        world
+            .collisions
+            .first_hit(point(up), point(-down))
+            .is_some()
+    };
+    if hits(1.0, 0.5) {
         Refusal::Wall
+    } else if hits(0.0, 100.0) {
+        Refusal::Leap
+    } else {
+        Refusal::Height
     }
+}
+
+/// The angle between two ways to lean, in degrees.
+fn off_by(one: Lean, other: Lean) -> f64 {
+    let up = |lean: Lean| {
+        let (sin, cos) = lean.pitch.sin_cos();
+        let (side, top) = lean.roll.sin_cos();
+        Vec3::new(-sin * top, -side, cos * top)
+    };
+    let (a, b) = (up(one), up(other));
+    let cos = a.x * b.x + a.y * b.y + a.z * b.z;
+    f64::from(cos.clamp(-1.0, 1.0).acos().to_degrees())
 }
 
 struct Run {
@@ -491,7 +516,7 @@ impl Run {
 
     /// Every driver looks at the rides of the others.
     fn draw(&mut self, now: Duration) {
-        let there: BTreeMap<EntityId, Vec3> = self
+        let there: BTreeMap<EntityId, (Vec3, Lean)> = self
             .drivers
             .iter()
             .filter_map(|driver| {
@@ -503,17 +528,18 @@ impl Run {
                 self.driven.flown += if vehicle.flies() { seconds } else { 0.0 };
                 self.driven.speed.add(f64::from(speed));
                 self.driven.leans.add(f64::from(vehicle.leans()));
-                Some((driver.ride, stance.position))
+                Some((driver.ride, (stance.position, stance.lean)))
             })
             .collect();
         for driver in &self.drivers {
-            let (Some(at), Some(own)) = (driver.screen.shows(now), there.get(&driver.ride)) else {
+            let (Some(at), Some((own, _))) = (driver.screen.shows(now), there.get(&driver.ride))
+            else {
                 continue;
             };
             let mut shown = Vec::new();
             let mut last = BTreeMap::new();
-            for (id, [x, y]) in driver.screen.picture(now, at) {
-                let Some(place) = there.get(&id).filter(|_| id != driver.ride) else {
+            for (id, [x, y, z]) in driver.screen.picture(now, at) {
+                let Some((place, leaned)) = there.get(&id).filter(|_| id != driver.ride) else {
                     continue;
                 };
                 shown.push((id, [x, y]));
@@ -529,8 +555,9 @@ impl Run {
                         self.driven.shake.add(east.hypot(north) * PICTURES);
                     }
                     last.insert(id, ([x, y], *place));
-                    if let Some(z) = driver.height(id) {
-                        self.driven.height.add(f64::from((z - place.z).abs()));
+                    self.driven.height.add((z - f64::from(place.z)).abs());
+                    if let Some(lean) = driver.lean(id) {
+                        self.driven.leans_off.add(off_by(*leaned, lean));
                     }
                 }
             }

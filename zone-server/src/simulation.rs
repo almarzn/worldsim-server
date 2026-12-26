@@ -43,8 +43,6 @@ const MOST_GETTING_UP: usize = 8;
 /// A ride harms whoever it runs into from this speed on, and takes a whole health from that one on, in meters per second.
 const HARMS_FROM: f32 = 3.0;
 const KILLS_FROM: f32 = 15.0;
-/// A ride this far above or below someone is on another level, in meters.
-const LEVEL: f32 = 2.0;
 
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
@@ -377,6 +375,7 @@ impl Simulation {
                     position: ride.position,
                     velocity: ride.velocity,
                     heading: ride.heading,
+                    lean: ride.lean,
                     aboard: None,
                 },
                 controlled: None,
@@ -605,7 +604,7 @@ impl Simulation {
             for (target, at) in on_foot(&self.players, &self.parked, self.inhabitants.as_ref()) {
                 let hits = (1..=steps).any(|step| {
                     let on = placed.on_the_way(was, share(step, steps));
-                    on.away(at) <= radius && (at.z - on.state.position.z).abs() <= LEVEL
+                    on.away(at) <= radius && on.level(at.z, self.body.height())
                 });
                 if !hits {
                     continue;

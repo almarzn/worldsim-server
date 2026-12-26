@@ -15,8 +15,8 @@ use std::{
 };
 
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
-    Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, Shot, ShotNumber, Shots, StanceId,
+    Tick, Vec3, Wish,
 };
 use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
 use worldsim_network::{
@@ -80,6 +80,7 @@ fn entity(id: u64, x: f32, y: f32) -> ZoneEntity {
             position: Vec3::new(x, y, 0.0),
             velocity: Vec3::new(1.0, 0.0, 0.0),
             heading: 0.0,
+            lean: Lean::default(),
             aboard: None,
         },
         controlled: None,
@@ -1135,7 +1136,14 @@ fn each_player_gets_the_same_datagrams_however_many_threads_send() {
 fn what_a_player_says_of_rides_reaches_the_zone_and_placed_only_the_one_at_the_wheel() {
     let mut run = run();
     let session = run.join(1, 1);
-    let motion = Motion::new(Tick(90), Vec3::new(1.5, -2.25, 0.0), Vec3::default(), 0.0).unwrap();
+    let motion = Motion::new(
+        Tick(90),
+        Vec3::new(1.5, -2.25, 0.0),
+        Vec3::default(),
+        0.0,
+        Lean::default(),
+    )
+    .unwrap();
     run.zone.sent.clear();
     let input = FromClient::Input {
         session,

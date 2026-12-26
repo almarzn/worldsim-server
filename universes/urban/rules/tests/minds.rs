@@ -6,8 +6,8 @@
 )]
 
 use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, Health, KindId, Order, Sense, Signs, StanceId,
-    TICKS_PER_SECOND, Tick, Universe, Vec3,
+    Ability, Character, EntityId, EntityState, Go, Health, KindId, Lean, Order, Sense, Signs,
+    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_urban_rules::{KINDS, STANCES, Urban};
 
@@ -36,6 +36,7 @@ fn body(id: u64, x: f32, stance: StanceId) -> EntityState {
         position: Vec3::new(x, 0.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     }
 }

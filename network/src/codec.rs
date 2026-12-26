@@ -11,8 +11,8 @@ use std::{error::Error, f32::consts::TAU, fmt};
 
 use prost::Message;
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Shots, StanceId, Tick,
-    Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, Shot, ShotNumber, Shots, StanceId,
+    Tick, Vec3, Wish,
 };
 
 use crate::{
@@ -29,9 +29,10 @@ pub const MAX_TICK: Tick = Tick(1 << 53);
 /// The least length of a [`FromClient::Hello`] datagram. No answer to it is longer.
 pub const HELLO_SIZE: usize = 64;
 /// The most that one entity adds to a [`ToClient::State`] datagram. A typical one adds about 30.
-pub const MAX_ENTITY_BYTES: usize = 64;
+pub const MAX_ENTITY_BYTES: usize = 70;
 
 const HEADINGS: u32 = 1 << 14;
+const HALF_TURN: i32 = 1 << 13;
 const CENTIMETERS: f32 = 100.0;
 const THOUSANDTHS: f32 = 1000.0;
 
@@ -546,6 +547,8 @@ fn encode_motion(motion: Motion) -> proto::Motion {
         north_cm_s: velocity(motion.velocity.y),
         up_cm_s: velocity(motion.velocity.z),
         heading: encode_heading(motion.heading),
+        pitch: encode_angle(motion.lean.pitch),
+        roll: encode_angle(motion.lean.roll),
     }
 }
 
@@ -565,6 +568,7 @@ fn decode_motion(motion: &proto::Motion) -> Result<Motion, DecodeError> {
             velocity(motion.up_cm_s)?,
         ),
         decode_heading(motion.heading)?,
+        decode_lean(motion.pitch, motion.roll)?,
     )
     .ok_or(DecodeError::Invalid)
 }
@@ -642,6 +646,31 @@ fn decode_heading(heading: u32) -> Result<f32, DecodeError> {
     Ok(heading as f32 / HEADINGS as f32 * TAU)
 }
 
+/// From minus half a turn to half a turn, so that a small lean takes few bytes.
+#[expect(clippy::cast_possible_wrap, reason = "below 16384")]
+fn encode_angle(radians: f32) -> i32 {
+    let angle = encode_heading(radians) as i32;
+    if angle >= HALF_TURN {
+        angle - 2 * HALF_TURN
+    } else {
+        angle
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "below 16384, exact in an f32")]
+fn decode_lean(pitch: i32, roll: i32) -> Result<Lean, DecodeError> {
+    let angle = |angle: i32| {
+        (-HALF_TURN..HALF_TURN)
+            .contains(&angle)
+            .then_some(angle as f32 / HEADINGS as f32 * TAU)
+            .ok_or(DecodeError::Invalid)
+    };
+    Ok(Lean {
+        pitch: angle(pitch)?,
+        roll: angle(roll)?,
+    })
+}
+
 fn encode_entity(state: &EntityState) -> proto::Entity {
     let position = |value| whole(value, CENTIMETERS, MAX_COORDINATE);
     let velocity = |value| whole(value, CENTIMETERS, MAX_SPEED);
@@ -658,6 +687,8 @@ fn encode_entity(state: &EntityState) -> proto::Entity {
         stance: state.stance.0.into(),
         lost_health: (Health::FULL.percent() - state.health.percent()).into(),
         aboard: encode_ride(state.aboard),
+        pitch: encode_angle(state.lean.pitch),
+        roll: encode_angle(state.lean.roll),
     }
 }
 
@@ -685,6 +716,7 @@ fn decode_entity(entity: &proto::Entity) -> Result<EntityState, DecodeError> {
             velocity(entity.up_cm_s)?,
         ),
         heading: decode_heading(entity.heading)?,
+        lean: decode_lean(entity.pitch, entity.roll)?,
         aboard: decode_ride(entity.aboard),
     })
 }
