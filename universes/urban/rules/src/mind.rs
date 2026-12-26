@@ -125,7 +125,8 @@ struct Townsperson {
     /// Its own pace.
     stroll: f32,
     /// Where the screams came from when it began to hurry. It keeps to them, because each new one
-    /// would turn it around, and in a panic they come from everywhere.
+    /// would turn it around, and in a panic they come from everywhere. Whoever saves a character
+    /// saves these too, since a resumed task does not note them again.
     screams: Places,
     run: Run,
 }
@@ -218,9 +219,7 @@ impl Tasks for Doing<'_> {
             *self.screams = self.rumors;
         }
     }
-    fn resume(&mut self, task: TaskId) {
-        self.enter(task);
-    }
+    fn resume(&mut self, _: TaskId) {}
     fn exit(&mut self, _: TaskId) {}
 
     fn tick(&mut self, task: TaskId) -> Status {

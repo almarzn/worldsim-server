@@ -128,6 +128,13 @@ fn nearest(at: Vec3, players: &[Vec3]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+fn seen(blocks: &[Block], at: Vec3, players: &[Vec3]) -> bool {
+    players
+        .iter()
+        .filter(|&&player| flat(player, at) < 99.0)
+        .any(|&player| !blocks.iter().any(|block| block.crossed(player, at)))
+}
+
 #[test]
 fn characters_are_as_many_as_ever_with_no_player() {
     let mut simulation = town(&blocks());
@@ -146,16 +153,14 @@ fn a_crowd_of_players_makes_characters_leave_out_of_sight_and_come_back() {
     let before = within(&characters(&simulation), 50.0);
     arrive(&mut simulation, 80, 4, (-2.2, -15.0));
     // The players alone do not fill the room, so nobody disappears before their eyes.
-    let out_of_sight = |state: &EntityState, players: &[Vec3], _: bool| {
+    live(&mut simulation, 390, 80, "usual", |state, players, _| {
         let at = state.position;
         assert!(nearest(at, players) > 19.0, "{at:?}");
-        let seen = players
-            .iter()
-            .filter(|&&player| flat(player, at) < 99.0)
-            .any(|&player| !blocks.iter().any(|block| block.crossed(player, at)));
-        assert!(!seen, "{at:?} came or went in plain sight");
-    };
-    live(&mut simulation, 390, 80, "usual", out_of_sight);
+        assert!(
+            !seen(&blocks, at, players),
+            "{at:?} came or went in plain sight"
+        );
+    });
     // Then it matters less and less.
     let not_close = |state: &EntityState, players: &[Vec3], _: bool| {
         assert!(nearest(state.position, players) > 19.0);
@@ -168,6 +173,33 @@ fn a_crowd_of_players_makes_characters_leave_out_of_sight_and_come_back() {
     // The players stop, and leave after a while.
     live(&mut simulation, 2400, 0, "usual", |_, _, _| {});
     assert_eq!(simulation.characters(), all);
+}
+
+/// Many who see nothing do not hide a character from the few who are farther away.
+#[test]
+fn nobody_disappears_in_sight_of_players_behind_a_crowd() {
+    let blocks = blocks();
+    let mut simulation = town(&blocks);
+    arrive(&mut simulation, 100, 4, (-2.2, -18.0));
+    for number in 101..=130_u8 {
+        // In the next street, and farther from its other end than the crowd is.
+        let along = f32::from(number - 101) * 0.8 + 61.0;
+        let at = Vec3::new(29.0, along, 0.0);
+        simulation.enter(&input(number.into(), 0, "usual"), at);
+    }
+    let (mut gone, mut in_sight) = (0, 0);
+    live(
+        &mut simulation,
+        390,
+        130,
+        "usual",
+        |state, players, came| {
+            gone += u32::from(!came);
+            in_sight += u32::from(seen(&blocks, state.position, players));
+        },
+    );
+    // One that walks behind a corner may go in the same tick.
+    assert!(gone > 50 && in_sight <= 3, "{gone}, {in_sight} in sight");
 }
 
 #[test]
