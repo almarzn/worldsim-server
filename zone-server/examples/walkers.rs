@@ -29,7 +29,7 @@ use worldsim_core::{
     Tick, Universe, Vec3, Wish,
 };
 use worldsim_navigation::{
-    Agent, Ball, Collisions, Contact, Geometry, Hit, Mesh, Navmesh, NoPath, Paths,
+    Agent, Ball, Collisions, Contact, Geometry, Hit, Lanes, Mesh, Navmesh, NoPath, Paths,
     RapierCollisions, Solid,
 };
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
@@ -125,6 +125,7 @@ impl Shared {
             notice: String::new(),
             collisions: Box::new(self.clone()),
             paths: Box::new(self.clone()),
+            lanes: Lanes::default(),
             start: self.0.start,
         }
     }
@@ -142,6 +143,7 @@ fn made_up(body: Body) -> World {
         notice: String::new(),
         collisions: Box::new(RapierCollisions::new(&geometry)),
         paths: Box::new(Navmesh::new(&geometry, &agent).expect("paths")),
+        lanes: Lanes::default(),
         start: Vec3::default(),
     }
 }

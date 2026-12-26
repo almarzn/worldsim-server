@@ -43,6 +43,15 @@
   <node id="36" version="1" lat="43.60885" lon="3.8803"/>
   <node id="37" version="1" lat="43.6088" lon="3.8805"/>
   <node id="38" version="1" lat="43.6089" lon="3.8805"/>
+  <node id="39" version="1" lat="43.6079" lon="3.8789"/>
+  <node id="40" version="1" lat="43.6079" lon="3.8793"/>
+  <node id="41" version="1" lat="43.6079" lon="3.8796"/>
+  <node id="42" version="1" lat="43.6081" lon="3.8793"/>
+  <node id="43" version="1" lat="43.60775" lon="3.8793"/>
+  <node id="44" version="1" lat="43.6079" lon="3.8798"/>
+  <node id="45" version="1" lat="43.60805" lon="3.8798"/>
+  <node id="46" version="1" lat="43.6079" lon="3.8788"/>
+  <node id="47" version="1" lat="43.60805" lon="3.8788"/>
   <!-- A river. -->
   <way id="1" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/><tag k="natural" v="water"/></way>
   <!-- A footbridge over it. -->
@@ -67,6 +76,20 @@
   <way id="11" version="1"><nd ref="32"/><nd ref="33"/><nd ref="34"/><nd ref="35"/><nd ref="36"/><nd ref="32"/></way>
   <!-- Its courtyard, which touches the outline at one point. -->
   <way id="12" version="1"><nd ref="36"/><nd ref="37"/><nd ref="38"/><nd ref="36"/></way>
+  <!-- A street in the south west. -->
+  <way id="13" version="1"><nd ref="39"/><nd ref="40"/><nd ref="41"/><tag k="highway" v="residential"/></way>
+  <!-- A slow street across it, which leaves the village to the south. -->
+  <way id="14" version="1"><nd ref="43"/><nd ref="40"/><nd ref="42"/><tag k="highway" v="residential"/><tag k="maxspeed" v="20"/></way>
+  <!-- A roundabout at its east end. -->
+  <way id="15" version="1"><nd ref="41"/><nd ref="44"/><nd ref="45"/><nd ref="41"/><tag k="highway" v="tertiary"/><tag k="junction" v="roundabout"/></way>
+  <!-- A one way loop at its west end, drawn backwards. -->
+  <way id="16" version="1"><nd ref="39"/><nd ref="46"/><nd ref="47"/><nd ref="39"/><tag k="highway" v="residential"/><tag k="oneway" v="-1"/></way>
+  <!-- None of the next three is for cars to take. -->
+  <way id="17" version="1"><nd ref="41"/><nd ref="42"/><tag k="highway" v="service"/></way>
+  <!-- A private street. -->
+  <way id="18" version="1"><nd ref="41"/><nd ref="42"/><tag k="highway" v="residential"/><tag k="access" v="private"/></way>
+  <!-- A tunnel. -->
+  <way id="19" version="1"><nd ref="41"/><nd ref="42"/><tag k="highway" v="primary"/><tag k="tunnel" v="yes"/></way>
   <!-- The building, 12 m high, around its courtyard. -->
   <relation id="1" version="1"><member type="way" ref="3" role="outer"/><member type="way" ref="4" role="outer"/><member type="way" ref="5" role="inner"/><tag k="type" v="multipolygon"/><tag k="building" v="yes"/><tag k="height" v="12"/></relation>
   <!-- The other building. Contributors count zero floors for some that have only a ground floor. -->

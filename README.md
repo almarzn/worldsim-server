@@ -52,16 +52,16 @@ To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
 mise run play
 ```
 
-It starts a zone server, a gateway, the police, 40 bots, 150 passers-by and a web page on <http://127.0.0.1:8080>. Walk with the arrow keys or WASD. Press F to draw a weapon, and see who runs, who calls and who comes for you. Click to fire at a point, or hold Space to fire where you look. To be left alone, put it away and stay out of sight. Ctrl-C stops everything.
+It starts a zone server, a gateway, the police, 40 bots, 150 passers-by, 40 cars and a web page on <http://127.0.0.1:8080>. Walk with the arrow keys or WASD. Press F to draw a weapon, and see who runs, who calls and who comes for you. Click to fire at a point, or hold Space to fire where you look. To be left alone, put it away and stay out of sight. Ctrl-C stops everything.
 
 - `mise run play montpellier.world` plays on the real city. The next section says how to prepare it.
-- `--bots 200` changes the number of bots, and `--characters 500` the number of passers-by.
+- `--bots 200` changes the number of bots, `--characters 500` the number of passers-by, and `--traffic 100` the number of cars.
 - `--patrol 20` makes 20% of them officers. It is 8% unless told otherwise.
 - `--listen 0.0.0.0:8080` lets a phone on the same network open the page. Anyone else on that network can too.
 
 ## The real map
 
-Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes that `navigation` reads:
+Download the Montpellier extract of [BBBike](https://download.bbbike.org/osm/bbbike/Montpellier/), then turn it into the shapes and the lanes that `navigation` reads:
 
 ```bash
 cargo run --release --bin map -- import Montpellier.osm.pbf montpellier.map

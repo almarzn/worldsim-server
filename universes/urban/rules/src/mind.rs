@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Sense, Sight,
-    Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
+    Ability, Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Ride, Sense,
+    Sight, Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::officer::Officer;
 use crate::{
-    ARMED, BELIEVED, CALLING, CONFRONTING, ERRANDS, FIRING, FLEEING, HURRYING, OUTFITS, PEDESTRIAN,
-    PLAYER, Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, holds_weapon,
-    worst,
+    ARMED, BELIEVED, CALLING, CAR, CONFRONTING, ERRANDS, FIRING, FLEEING, HURRYING, OUTFITS,
+    PEDESTRIAN, PLAYER, Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World,
+    holds_weapon, worst,
 };
 
 /// Meters.
@@ -119,6 +119,19 @@ impl Universe for Urban {
 
     fn errands(&self) -> &[&'static str] {
         &ERRANDS
+    }
+
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        let mut dice = Dice(seed);
+        let mut between = |low: f32, high: f32| low + (high - low) * dice.roll();
+        Some(Ride {
+            kind: CAR,
+            length: between(3.8, 4.8),
+            width: 1.8,
+            top_speed: between(30.0, 42.0),
+            gains: between(1.5, 2.5),
+            brakes: between(2.5, 3.5),
+        })
     }
 
     fn signs(&self, state: &EntityState) -> Signs {

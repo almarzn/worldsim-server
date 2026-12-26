@@ -630,7 +630,7 @@ function hear(next) {
   const present = new Set();
   for (const [id, tick, x, y, east, north, heading, kind, stance, health] of next.others) {
     present.add(id);
-    speed = Math.max(speed, Math.hypot(east, north));
+    if (names.kinds[kind] !== "car") speed = Math.max(speed, Math.hypot(east, north));
     if (!others.has(id)) others.set(id, { samples: [], gap: NO_GAP, since: now });
     const other = others.get(id);
     other.kind = kind;
@@ -788,6 +788,36 @@ function sprite(direction, { radius, color, mark }) {
   return picture;
 }
 
+// Every car is drawn at this size, in meters: a state does not say how long one is.
+const CAR_LONG_M = 4.3;
+const CAR_WIDE_M = 1.8;
+
+// A rounded box to scale, with a lighter windshield towards the front.
+function carSprite(direction) {
+  const key = `car ${zoom} ${ratio} ${direction}`;
+  let picture = sprites.get(key);
+  if (picture) return picture;
+  if (sprites.size > 2000) sprites.clear();
+  const [long, wide] = [CAR_LONG_M * zoom, CAR_WIDE_M * zoom];
+  picture = document.createElement("canvas");
+  const half = Math.ceil((long / 2 + 3) * ratio);
+  picture.width = picture.height = 2 * half;
+  const target = picture.getContext("2d");
+  target.translate(half, half);
+  target.scale(ratio, ratio);
+  target.rotate((-direction / DIRECTIONS) * 2 * Math.PI);
+  target.fillStyle = colors.car;
+  target.beginPath();
+  target.roundRect(-long / 2, -wide / 2, long, wide, wide * 0.3);
+  target.fill();
+  target.fillStyle = colors.windshield;
+  target.beginPath();
+  target.roundRect(long * 0.08, -wide * 0.38, long * 0.18, wide * 0.76, wide * 0.1);
+  target.fill();
+  sprites.set(key, picture);
+  return picture;
+}
+
 // Where a point of the map is on the screen, and back.
 function onScreen(x, y) {
   return { x: width / 2 + (x - camera.x) * zoom, y: height / 2 - (y - camera.y) * zoom };
@@ -797,8 +827,8 @@ function onMap(x, y) {
   return { x: camera.x + (x - width / 2) / zoom, y: camera.y - (y - height / 2) / zoom };
 }
 
-function seen({ x, y }) {
-  return x >= -50 && y >= -50 && x <= width + 50 && y <= height + 50;
+function seen({ x, y }, out = 50) {
+  return x >= -out && y >= -out && x <= width + out && y <= height + out;
 }
 
 // An entity that is out: flat and faded, with no side that it looks to.
@@ -830,9 +860,10 @@ function hurt(x, y, radius, health) {
 
 function marker(x, y, heading, appearance) {
   const { x: sx, y: sy } = onScreen(x, y);
-  if (!seen({ x: sx, y: sy })) return;
+  if (!seen({ x: sx, y: sy }, appearance ? 50 : CAR_LONG_M * zoom)) return;
   const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
-  const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, appearance);
+  const direction = ((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS;
+  const picture = appearance ? sprite(direction, appearance) : carSprite(direction);
   const size = picture.width / ratio;
   context.drawImage(
     picture,
@@ -871,14 +902,19 @@ function frame(now) {
   const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
   if (clock !== null) {
     const at = time + clock - BEHIND_MS;
-    // Players over passers-by: a crowd must not hide them. Who is out lies under both.
-    const layers = [[], [], []];
+    // Players over passers-by, and both over cars: neither must hide them. Who is out lies under both.
+    const layers = [[], [], [], []];
     for (const other of others.values()) {
       const picture = place(other, time, at);
-      const above = names.kinds[other.kind] === "player" ? 2 : 1;
+      const who = names.kinds[other.kind];
+      const above = who === "player" ? 3 : who === "car" ? 1 : 2;
       layers[picture.health === 0 ? 0 : above].push({ kind: other.kind, ...picture });
     }
     for (const { x, y, heading, kind, stance, health } of layers.flat()) {
+      if (names.kinds[kind] === "car") {
+        marker(x, y, heading, null);
+        continue;
+      }
       const appearance = look(kind, stance, small);
       if (health === 0) {
         lying(x, y, appearance);
@@ -917,14 +953,15 @@ function write(now) {
   light.classList.toggle("on", connected && state.silent < 1000);
   if (connected) {
     const count = (kind) => state.others.filter((other) => names.kinds[other[7]] === kind).length;
-    const [players, passers, officers] = [count("player"), count("pedestrian"), count("officer")];
-    const strangers = state.others.length - players - passers - officers;
+    const [players, passers, officers, cars] = ["player", "pedestrian", "officer", "car"].map(count);
+    const strangers = state.others.length - players - passers - officers - cars;
     const many = (number, word) => `${number} ${word}${number > 1 ? "s" : ""}`;
     const parts = ["Connecté"];
     if (state.own) parts.push(`santé ${state.own[7]} %`);
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
     parts.push(many(players, "joueur"), many(passers, "passant"));
     if (officers > 0) parts.push(many(officers, "agent"));
+    parts.push(many(cars, "voiture"));
     if (strangers > 0) parts.push(many(strangers, "autre"));
     parts.push(`${newStates.length} états/s`);
     // A narrow screen breaks the line between two figures, never inside one.
@@ -965,7 +1002,7 @@ function fit() {
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "running", "confronting", "officer", "ring", "ink", "flash", "bad"]) {
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "car", "windshield", "running", "confronting", "officer", "ring", "ink", "flash", "bad"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
   sprites.clear();

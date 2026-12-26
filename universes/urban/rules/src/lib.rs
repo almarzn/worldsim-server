@@ -16,7 +16,7 @@ use worldsim_core::{
 };
 
 /// The name of each [`KindId`](worldsim_core::KindId), in order.
-pub const KINDS: [&str; 4] = ["unknown", "player", "pedestrian", "officer"];
+pub const KINDS: [&str; 5] = ["unknown", "player", "pedestrian", "car", "officer"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
@@ -65,6 +65,7 @@ pub const ERRANDS: [&str; 1] = ["search"];
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const PEDESTRIAN: KindId = KindId(number(&KINDS, "pedestrian"));
+const CAR: KindId = KindId(number(&KINDS, "car"));
 
 const USUAL: StanceId = StanceId(number(&STANCES, "usual"));
 const ARMED: StanceId = StanceId(number(&STANCES, "armed"));

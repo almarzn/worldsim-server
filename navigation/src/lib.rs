@@ -8,12 +8,16 @@
 mod collisions;
 mod convert;
 mod geometry;
+mod lanes;
 mod navmesh;
 mod paths;
+mod ways;
 mod world;
 
 pub use collisions::{Ball, BruteForceCollisions, Collisions, Contact, Hit, RapierCollisions};
 pub use geometry::{BadMesh, Geometry, MAX_COORDINATE, Mesh, Solid};
+pub use lanes::{BadLane, Lane, LaneId, LaneShape, Lanes};
 pub use navmesh::Navmesh;
 pub use paths::{Agent, BuildError, GridPaths, NoPath, Paths, REACH};
+pub use ways::Way;
 pub use world::{ReadError, World, WriteError};
