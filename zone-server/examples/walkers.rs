@@ -113,6 +113,10 @@ impl Paths for Shared {
     fn path(&self, from: Vec3, to: Vec3) -> Result<Vec<Vec3>, NoPath> {
         self.0.paths.path(from, to)
     }
+
+    fn end(&self, from: Vec3, to: Vec3) -> Result<Vec3, NoPath> {
+        self.0.paths.end(from, to)
+    }
 }
 
 impl Shared {

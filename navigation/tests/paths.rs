@@ -38,6 +38,7 @@ contract! {
     a_path_goes_through_a_door
     a_gap_too_narrow_is_closed
     a_closed_yard_cannot_be_left
+    the_end_of_a_path_is_known_without_the_path
     a_gap_in_the_ground_is_not_crossed
     a_path_climbs_a_gentle_slope
     a_path_does_not_climb_a_steep_slope
@@ -165,6 +166,31 @@ fn a_closed_yard_cannot_be_left(build: Build) {
     let path = paths.path(at(0.0, 0.0), at(15.0, 0.0));
     assert_eq!(path, Err(NoPath::Unreachable));
     assert!(paths.path(at(-3.0, 0.0), at(3.0, 0.0)).is_ok());
+}
+
+/// In a closed yard, around it, inside its walls and off the ground.
+fn the_end_of_a_path_is_known_without_the_path(build: Build) {
+    let paths = build(&plain(
+        12.0,
+        vec![
+            block([-6.0, -6.0, -1.0], [6.0, -5.0, 3.0]),
+            block([-6.0, 5.0, -1.0], [6.0, 6.0, 3.0]),
+            block([-6.0, -6.0, -1.0], [-5.0, 6.0, 3.0]),
+            block([5.0, -6.0, -1.0], [6.0, 6.0, 3.0]),
+        ],
+    ));
+    let mut ends = 0;
+    for from in [at(0.0, 0.0), at(9.0, 9.0), at(30.0, 0.0)] {
+        for x in (-15_i8..=15).step_by(3) {
+            for y in (-15_i8..=15).step_by(3) {
+                let to = at(f32::from(x) + 0.3, f32::from(y) + 0.3);
+                let last = paths.path(from, to).map(|path| path[path.len() - 1]);
+                assert_eq!(paths.end(from, to), last, "{from:?} to {to:?}");
+                ends += u32::from(last.is_ok());
+            }
+        }
+    }
+    assert!(ends > 30, "{ends}");
 }
 
 fn a_gap_in_the_ground_is_not_crossed(build: Build) {

@@ -179,6 +179,17 @@ impl Paths for Navmesh {
             .map(|turn| convert::vec3(self.on_ground(turn)))
             .collect())
     }
+
+    fn end(&self, from: Vec3, to: Vec3) -> Result<Vec3, NoPath> {
+        let start = self.locate(from).ok_or(NoPath::StartOffGround)?;
+        let end = self.locate(to).ok_or(NoPath::EndOffGround)?;
+        let island = |polygon: u32| self.polygons[polygon as usize].island;
+        if island(start.0) == island(end.0) {
+            Ok(convert::vec3(self.on_ground(end.1)))
+        } else {
+            Err(NoPath::Unreachable)
+        }
+    }
 }
 
 /// The height of a triangle above `point`, if it is above or below it.

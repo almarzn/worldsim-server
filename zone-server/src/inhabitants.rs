@@ -226,11 +226,10 @@ fn place(
     let spot = Vec3::new(middle.x + far * cos, middle.y + far * sin, middle.z);
     let spot = on_surface(world, spot, 50.0)?;
     let spot = body.fits(world.collisions.as_ref(), spot)?;
-    // The way there takes the longest to find, so it comes last.
     if !suits(spot) {
         return None;
     }
-    let end = *world.paths.path(anchor, spot).ok()?.last()?;
+    let end = world.paths.end(anchor, spot).ok()?;
     ((end.x - spot.x).hypot(end.y - spot.y) <= 2.0 * body.radius()).then_some(spot)
 }
 
