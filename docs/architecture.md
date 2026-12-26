@@ -132,9 +132,9 @@ pub trait Universe {
     fn player(&self) -> KindId;
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
-    fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride and how it moves, if anything rides
+    fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride, how it moves and how it is driven, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
-    fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire
+    fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire, aboard a ride or not
     // Later, with carjacking, and characters that choose between several abilities.
     fn interactions(&self) -> &[Interaction];
 }
