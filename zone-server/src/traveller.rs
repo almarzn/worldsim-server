@@ -4,8 +4,10 @@ use prost::Message;
 use worldsim_core::{EntityId, Health, Shot, ShotNumber, StanceId, Tick, Vec3, Wish};
 use worldsim_snapshots::Epoch;
 
+use crate::hits::Taken;
+
 /// The generated protobuf types.
-mod proto {
+pub(crate) mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.zone.v1.rs"));
 }
 
@@ -35,6 +37,8 @@ pub struct Traveller {
     pub fired: Option<(Tick, StanceId)>,
     /// The first tick without it, for a player that left the world. Its zone keeps it for when it comes back.
     pub asleep_since: Option<Tick>,
+    /// The hits that it took from other zones. A kernel leaves it empty, and the border fills it in.
+    pub taken: Taken,
 }
 
 impl Traveller {
@@ -127,6 +131,7 @@ impl Traveller {
                 stance: stance.0.into(),
             }),
             asleep_since: self.asleep_since.map(|tick| tick.0),
+            taken: self.taken.to_proto(),
         }
     }
 
@@ -162,6 +167,7 @@ impl Traveller {
                 None => None,
             },
             asleep_since: from.asleep_since.map(Tick),
+            taken: Taken::from_proto(from.taken),
         })
     }
 }

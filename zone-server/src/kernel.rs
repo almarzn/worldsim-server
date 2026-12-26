@@ -1,8 +1,8 @@
 //! What the zone server asks of whatever moves its entities.
 
-use worldsim_core::{EntityId, Errand, Tick, Universe};
+use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
 
-use crate::{Input, Said, Traveller, Walker};
+use crate::{Blow, Input, Said, Traveller, Walker};
 
 /// The entities of a zone, one tick at a time. [`crate::Server`] tells the gateways about them, and [`crate::Link`] the
 /// slow modules. The same calls give the same answers (rule 23).
@@ -45,4 +45,13 @@ pub trait Kernel {
 
     /// Those that left in the last tick because they said nothing, each as it was. The next tick drops what nobody took.
     fn take_left(&mut self) -> Vec<(EntityId, Traveller)>;
+
+    /// Entities that others have, as they were at `tick`. They can be seen and hit here, and nothing else.
+    fn show(&mut self, tick: Tick, others: &[EntityState]);
+
+    /// The blows of the last tick to those that are not here. The next tick drops what nobody took.
+    fn take_blows(&mut self) -> Vec<Blow>;
+
+    /// Takes health away in the next tick. A blow to one that is not here then does nothing.
+    fn hurt(&mut self, blow: Blow);
 }

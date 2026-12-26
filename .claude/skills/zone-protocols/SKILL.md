@@ -57,6 +57,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | Model | Code | Last compared |
 |---|---|---|
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
+| `hit` | `hits.rs`, and `is_hit`, `found` and `send_hits` in `border.rs`, both in `zone-server/src`. `zone-server/tests/across.rs` plays it on a bad bus, with a target that changes zone and servers that die. A target frozen or on its way in is not tested on purpose | the commit that adds `hits.rs` |
 | `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |

@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Input, Traveller,
+    Input, Taken, Traveller,
     harm::Life,
     simulation::{Controlled, Pose},
 };
@@ -117,6 +117,7 @@ impl Player {
             waiting: self.waiting.iter().copied().collect(),
             fired: self.fired.map(|fired| (fired.until, fired.stance)),
             asleep_since: None,
+            taken: Taken::default(),
         }
     }
 

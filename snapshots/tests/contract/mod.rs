@@ -100,6 +100,23 @@ pub fn only_the_owner_saves(bench: &mut impl Bench) {
     );
 }
 
+pub fn anyone_can_ask_who_has_an_entity(bench: &mut impl Bench) {
+    let mut store = bench.store();
+    let mut ask = |question| ask(bench, &mut store, question, 1);
+    let find = Question::Find { entity: ALMA };
+    let found = |zone| [Answer::Found { entity: ALMA, zone }];
+    assert_eq!(ask(find.clone()), found(None));
+    ask(take(record(WEST, 1, "enters")));
+    ask(take(record(EAST, 2, "crosses")));
+    assert_eq!(ask(find), found(Some(EAST)));
+    // It changed nothing.
+    let saved = Answer::Saved {
+        entity: ALMA,
+        done: true,
+    };
+    assert_eq!(ask(save(record(EAST, 2, "walks"))), [saved]);
+}
+
 pub fn what_is_loaded_gets_a_new_epoch(bench: &mut impl Bench) {
     let mut store = bench.store();
     let mut ask = |question| ask(bench, &mut store, question, 1);

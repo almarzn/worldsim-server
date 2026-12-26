@@ -36,6 +36,27 @@ message Traveller {
   optional Fired fired = 16;
 
   optional uint64 asleep_since = 17;
+
+  // The hits that it took from other zones. They go with its health, so both go back together after a crash.
+  repeated Taken taken = 18;
+}
+
+// From one zone.
+message Taken {
+  uint32 zone = 1;
+  repeated uint64 knows = 2;
+  // Those before it are refused.
+  uint64 oldest = 3;
+}
+
+// A shot that hit an entity of another zone.
+message Hit {
+  uint64 target = 1;
+  uint64 by = 2;
+  uint32 harm = 3;
+  uint64 number = 4;
+  // The first one on this target that the zone still sends.
+  uint64 oldest = 5;
 }
 
 message Point {

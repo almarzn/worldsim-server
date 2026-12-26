@@ -290,6 +290,11 @@ impl Inhabitants {
         self.room = Some(Room::new(most));
     }
 
+    /// Whether it is here, up or not.
+    pub(crate) fn has(&self, character: EntityId) -> bool {
+        self.slots.contains_key(&character)
+    }
+
     /// Whether it is here, and up.
     pub(crate) fn lives_here(&self, character: EntityId) -> bool {
         self.slots

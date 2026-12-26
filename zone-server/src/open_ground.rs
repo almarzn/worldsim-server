@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Body, Controlled, Input, Kernel, Said, Traveller, Walker,
+    Blow, Body, Controlled, Input, Kernel, Said, Taken, Traveller, Walker,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 
@@ -102,6 +102,7 @@ impl Player {
             waiting: Vec::new(),
             fired: None,
             asleep_since: None,
+            taken: Taken::default(),
         }
     }
 
@@ -232,4 +233,12 @@ impl Kernel for OpenGround {
     fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
         std::mem::take(&mut self.just_left)
     }
+
+    fn show(&mut self, _: Tick, _: &[EntityState]) {}
+
+    fn take_blows(&mut self) -> Vec<Blow> {
+        Vec::new()
+    }
+
+    fn hurt(&mut self, _: Blow) {}
 }

@@ -23,7 +23,7 @@ use crate::{
     places::{Places, Taken},
     player::Player,
     rides::{FIRST_PARKED, Rides},
-    shots::{Past, Ray},
+    shots::{Past, Ray, nearer},
     slides::Slides,
     traffic::{FIRST_RIDE, Following},
 };
@@ -36,6 +36,9 @@ pub(crate) const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 pub(crate) const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 /// A player that is out gets up after this long: 5 s.
 const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
+
+/// Another zone sends its entities at each tick. One that does not come again for this long is not there any more: 250 ms.
+const SHOWN_FOR: u64 = TICKS_PER_SECOND / 4;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
@@ -205,6 +208,14 @@ pub struct Simulation {
     pains: Vec<(EntityId, EntityId)>,
     /// Where the bodies stood in the last ticks, for the shots that were aimed then.
     past: Past,
+    /// The same for the entities of other zones.
+    past_of_others: Past,
+    /// Those as they were last shown, and at which tick.
+    others: BTreeMap<EntityId, (Tick, EntityState)>,
+    /// The blows of the last tick to those that are not here.
+    away: Vec<Blow>,
+    /// Those that came from elsewhere, for the next tick.
+    coming: Vec<Blow>,
 }
 
 impl Kernel for Simulation {
@@ -262,6 +273,28 @@ impl Kernel for Simulation {
     fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
         std::mem::take(&mut self.just_left)
     }
+
+    fn show(&mut self, tick: Tick, others: &[EntityState]) {
+        let up = others
+            .iter()
+            .filter(|state| state.id.0 < FIRST_RIDE && state.health != Health::NONE);
+        self.past_of_others
+            .add(tick, up.map(|state| (state.id, state.position)));
+        for &state in others {
+            let last = self.others.entry(state.id).or_insert((tick, state));
+            if last.0 <= tick {
+                *last = (tick, state);
+            }
+        }
+    }
+
+    fn take_blows(&mut self) -> Vec<Blow> {
+        std::mem::take(&mut self.away)
+    }
+
+    fn hurt(&mut self, blow: Blow) {
+        self.coming.push(blow);
+    }
 }
 
 impl Simulation {
@@ -287,6 +320,10 @@ impl Simulation {
             harms: Vec::new(),
             pains: Vec::new(),
             past: Past::default(),
+            past_of_others: Past::default(),
+            others: BTreeMap::new(),
+            away: Vec::new(),
+            coming: Vec::new(),
         }
     }
 
@@ -538,7 +575,10 @@ impl Simulation {
         // What the characters notice and the rides brake for: everyone as at the end of the last tick, which is also what
         // the players have been told. Taken before the tick changes what is shown.
         let seen: Vec<EntityState> = if self.inhabitants.is_some() || self.traffic.is_some() {
-            self.walkers().map(|walker| walker.state).collect()
+            self.walkers()
+                .map(|walker| walker.state)
+                .chain(self.others())
+                .collect()
         } else {
             Vec::new()
         };
@@ -551,6 +591,7 @@ impl Simulation {
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
         self.harms.clear();
+        self.away.clear();
         // In the order of their first input.
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
@@ -584,6 +625,8 @@ impl Simulation {
         }
         self.remove_silent();
         self.fire();
+        let coming = std::mem::take(&mut self.coming);
+        self.strike(&coming);
         self.walk_all(&seen);
         if let Some(inhabitants) = &mut self.inhabitants {
             inhabitants.make_way(&self.world, self.body, &seen);
@@ -775,11 +818,11 @@ impl Simulation {
                 Some(wall) => ray.up_to(wall.point),
                 None => ray,
             };
-            let hit = self
-                .past
-                .at(shot.seen)
-                .and_then(|record| record.nearest(&ray, self.body, id));
-            if let Some(target) = hit {
+            let hit = [&self.past, &self.past_of_others]
+                .into_iter()
+                .filter_map(|past| past.at(shot.seen)?.nearest(&ray, self.body, id))
+                .min_by(nearer);
+            if let Some((_, target)) = hit {
                 blows.push(Blow {
                     by: id,
                     target,
@@ -787,7 +830,29 @@ impl Simulation {
                 });
             }
         }
-        self.strike(&blows);
+        let (here, away) = blows
+            .into_iter()
+            .partition(|blow: &Blow| self.has(blow.target));
+        self.away = away;
+        self.strike(&here);
+    }
+
+    fn has(&self, entity: EntityId) -> bool {
+        self.players.contains_key(&entity)
+            || self
+                .inhabitants
+                .as_ref()
+                .is_some_and(|inhabitants| inhabitants.has(entity))
+    }
+
+    /// The entities of other zones, as last shown. One that has just come here is not among them.
+    fn others(&self) -> impl Iterator<Item = EntityState> + '_ {
+        self.others
+            .values()
+            .filter(|(at, state)| {
+                self.tick.0.saturating_sub(at.0) <= SHOWN_FOR && !self.has(state.id)
+            })
+            .map(|&(_, state)| state)
     }
 
     /// Records where everyone who is up stands at the end of this tick.
@@ -802,6 +867,10 @@ impl Simulation {
             .map(|(&id, player)| (id, player.pose.position));
         self.past
             .record(self.tick, players.chain(inhabitants.bodies()));
+        let tick = self.tick;
+        self.past_of_others.forget(tick);
+        self.others
+            .retain(|_, (at, _)| tick.0.saturating_sub(at.0) <= SHOWN_FOR);
     }
 
     fn remove_silent(&mut self) {

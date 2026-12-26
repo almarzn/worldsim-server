@@ -1,18 +1,24 @@
 //! Which players this zone has: those that come in, those that cross to a neighbor, and those that a server before
 //! this one left in the store.
 //!
-//! It is `proofs/handover` in code. It never waits (rules 9 and 20): the program calls it before and after each tick,
+//! It also tells the neighbors about what is near the line, and carries hits across. It is `proofs/handover` in code. It never waits (rules 9 and 20): the program calls it before and after each tick,
 //! and what takes longer is answered later. Until then, a player that arrives is not in the world.
 
 use std::collections::BTreeMap;
 
-use worldsim_bus::{Edge, MustArrive, ZoneBus, ZoneNews};
-use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, Vec3, ZoneId};
+use worldsim_bus::{Edge, MustArrive, Passing, ZoneBus, ZoneNews};
+use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, ZoneId};
+use worldsim_network::{FromZone, ZoneEntity};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::{ZoneLayout, crosses_to};
+use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
 
-use crate::{Input, Kernel, Traveller, inhabitants::FIRST_CHARACTER, traveller::Handover};
+use crate::{
+    Input, Kernel, Taken, Traveller,
+    hits::{Hit, Sending},
+    inhabitants::FIRST_CHARACTER,
+    traveller::Handover,
+};
 
 /// Each player is saved this often, if something changed: 2.5 s. With the 3 s for which a server goes
 /// on when it is cut off, the world goes back by less than 6 s.
@@ -20,6 +26,8 @@ const SAVE_EVERY: u64 = 5 * TICKS_PER_SECOND / 2;
 /// Another zone has the player, or it is on its way there. Ask again after this long, if its gateway still sends its
 /// input here.
 const ASK_AGAIN_AFTER: u64 = TICKS_PER_SECOND;
+/// The zone that showed an entity is where a hit on it goes first, for this long: 1 s.
+const SHOWN_FOR: u64 = TICKS_PER_SECOND;
 /// The most players that this zone asks the store about in one tick: made-up ones cannot flood it.
 const MOST_ASKED: usize = 200;
 
@@ -36,6 +44,11 @@ pub struct Border<B, S> {
     leaving: BTreeMap<Ticket, EntityId>,
     /// Everything that the server before this one had is here.
     ready: bool,
+    /// The zone that showed each entity last, and at which tick.
+    shown_by: BTreeMap<EntityId, (Tick, ZoneId)>,
+    sending: Sending,
+    /// The hits that the characters of this zone took from others.
+    taken: BTreeMap<EntityId, Taken>,
 }
 
 /// What the zone knows of one player.
@@ -56,7 +69,7 @@ enum Copy {
     #[default]
     None,
     /// This zone has it.
-    Here(Here),
+    Here(Box<Here>),
     /// It has left, and the neighbor has not said yet that it arrived.
     Frozen { epoch: Epoch, ticket: Ticket },
 }
@@ -69,6 +82,8 @@ struct Here {
     connection: u64,
     /// Why it is not in the world, if it is not.
     outside: Option<Outside>,
+    /// The hits that it took from other zones.
+    taken: Taken,
 }
 
 enum Outside {
@@ -105,6 +120,9 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             entries: BTreeMap::new(),
             leaving: BTreeMap::new(),
             ready: false,
+            shown_by: BTreeMap::new(),
+            sending: Sending::default(),
+            taken: BTreeMap::new(),
         }
     }
 
@@ -137,7 +155,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             others.extend(self.hear(answer, kernel, next));
         }
         while let Some(news) = self.bus.receive() {
-            self.take(news);
+            self.take(news, kernel, next);
         }
         for (&id, entry) in &mut self.entries {
             let Copy::Here(here) = &mut entry.copy else {
@@ -205,12 +223,24 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         false
     }
 
-    fn take(&mut self, news: ZoneNews) {
+    fn take(&mut self, news: ZoneNews, kernel: &mut impl Kernel, next: Tick) {
         match news {
             ZoneNews::MustArrive {
                 delivery,
                 message: MustArrive::Handover(edge),
             } => self.receive(&edge.payload, delivery),
+            ZoneNews::MustArrive {
+                delivery,
+                message: MustArrive::Hit(edge),
+            } => {
+                if let Some(hit) = Hit::decode(&edge.payload)
+                    && self.is_hit(kernel, next, edge.from, hit)
+                {
+                    self.bus.acknowledge(delivery);
+                }
+            }
+            ZoneNews::Passing(Passing::Ghosts(edge)) => self.see(kernel, &edge),
+            ZoneNews::Acknowledged(ticket) if self.sending.acknowledged(ticket) => {}
             ZoneNews::Acknowledged(ticket) => {
                 if let Some(id) = self.leaving.remove(&ticket)
                     && let Some(entry) = self.entries.get_mut(&id)
@@ -219,9 +249,53 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     entry.copy = Copy::None;
                 }
             }
-            // Nobody sends hits nor ghosts yet.
-            ZoneNews::MustArrive { .. } | ZoneNews::Passing(_) => {}
+            ZoneNews::Passing(Passing::Load { .. }) => {}
         }
+    }
+
+    /// What a neighbor has near the line.
+    fn see(&mut self, kernel: &mut impl Kernel, edge: &Edge) {
+        let Ok(FromZone::States { tick, states }) = FromZone::decode(&edge.payload) else {
+            return;
+        };
+        let states: Vec<EntityState> = states.into_iter().map(|entity| entity.state).collect();
+        for state in &states {
+            let last = self.shown_by.entry(state.id).or_insert((tick, edge.from));
+            if last.0 <= tick {
+                *last = (tick, edge.from);
+            }
+        }
+        kernel.show(tick, &states);
+    }
+
+    /// `Receive` of the model: whether to answer the hit. If not, it comes again, here or in the zone that has the
+    /// target by then.
+    fn is_hit(&mut self, kernel: &mut impl Kernel, next: Tick, from: ZoneId, hit: Hit) -> bool {
+        let target = hit.blow.target;
+        let taken = if target.0 >= FIRST_CHARACTER {
+            // A character never leaves its server, so one that is not here is no more.
+            if !kernel.has_character(target) {
+                return true;
+            }
+            self.taken.entry(target).or_default()
+        } else {
+            let Some(Entry {
+                copy: Copy::Here(here),
+                ..
+            }) = self.entries.get_mut(&target)
+            else {
+                return false;
+            };
+            // Its handover, or its record, is here, but it is not yet.
+            if matches!(here.outside, Some(Outside::Arriving(..))) {
+                return false;
+            }
+            &mut here.taken
+        };
+        if taken.take(from, hit) && hit.hurts(next) {
+            kernel.hurt(hit.blow);
+        }
+        true
     }
 
     /// A handover. One that is not taken now comes again.
@@ -259,6 +333,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         match answer {
             Answer::Held { .. } | Answer::NotHeld { .. } => return Some(answer),
             Answer::AllLoaded => self.ready = true,
+            Answer::Found { entity, zone } => self.found(kernel, next, entity, zone),
             Answer::Taken { entity } => {
                 let entry = self.entries.entry(entity).or_default();
                 match entry.asked.take() {
@@ -338,6 +413,78 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         None
     }
 
+    /// The store says which zone has the target of some hits.
+    fn found(
+        &mut self,
+        kernel: &mut impl Kernel,
+        next: Tick,
+        target: EntityId,
+        zone: Option<ZoneId>,
+    ) {
+        for ticket in self.sending.hear(next, target, zone) {
+            self.bus.give_up(ticket);
+        }
+        // It came here after the shot.
+        if zone == Some(self.zone) {
+            for hit in self.sending.to(target) {
+                if self.is_hit(kernel, next, self.zone, hit) {
+                    self.sending.forget(target, hit.number);
+                }
+            }
+        }
+    }
+
+    /// Sends the hits of the last tick, and the earlier ones that go to another zone now.
+    fn send_hits(&mut self, kernel: &mut impl Kernel, tick: Tick) {
+        for blow in kernel.take_blows() {
+            let shown_by = self.shown_by.get(&blow.target).map(|&(_, zone)| zone);
+            self.sending.fire(tick, blow, shown_by);
+        }
+        for (to, hit) in self.sending.due(self.zone) {
+            let message = MustArrive::Hit(Edge {
+                from: self.zone,
+                to,
+                payload: hit.encode(),
+            });
+            // Only a message too large for any bus is refused.
+            if let Ok(ticket) = self.bus.send_until_acknowledged(message) {
+                self.sending.sent(hit, ticket);
+            }
+        }
+        for entity in self.sending.questions(tick) {
+            self.store.ask(Question::Find { entity });
+        }
+    }
+
+    /// Tells the neighbors about what is near the line. Losing it is harmless: the next tick tells it again.
+    fn show(&mut self, kernel: &impl Kernel) {
+        let mut near: BTreeMap<ZoneId, Vec<ZoneEntity>> = BTreeMap::new();
+        for walker in kernel.walkers() {
+            let state = walker.state;
+            for zone in shown_to(self.layout.as_ref(), self.zone, state.position) {
+                near.entry(zone).or_default().push(ZoneEntity {
+                    state,
+                    controlled: None,
+                });
+            }
+        }
+        for (to, states) in near {
+            let states = FromZone::States {
+                tick: kernel.tick(),
+                states,
+            };
+            for payload in states.encode() {
+                let edge = Edge {
+                    from: self.zone,
+                    to,
+                    payload,
+                };
+                // A datagram fits in any message of the bus.
+                self.bus.send(Passing::Ghosts(edge)).ok();
+            }
+        }
+    }
+
     /// The player is here now, instead of whatever was.
     fn put(&mut self, entity: EntityId, here: Here) {
         let entry = self.entries.entry(entity).or_default();
@@ -345,13 +492,19 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             self.leaving.remove(&ticket);
             self.bus.give_up(ticket);
         }
-        entry.copy = Copy::Here(here);
+        entry.copy = Copy::Here(Box::new(here));
     }
 
     /// Call it after the tick, once the gateways have its states: hands over those that crossed, and saves the others by
-    /// turns.
+    /// turns. Tells the neighbors what they must know.
     pub fn after(&mut self, kernel: &mut impl Kernel) {
         let tick = kernel.tick();
+        // Those that leave now were still here in this tick.
+        self.show(kernel);
+        self.send_hits(kernel, tick);
+        self.shown_by
+            .retain(|_, (at, _)| tick.0.saturating_sub(at.0) < SHOWN_FOR);
+        self.taken.retain(|&id, _| kernel.has_character(id));
         for (id, traveller) in kernel.take_left() {
             if let Some(entry) = self.entries.get_mut(&id)
                 && let Copy::Here(here) = &mut entry.copy
@@ -381,7 +534,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             let crosses = crosses_to(self.layout.as_ref(), self.zone, position);
             if let Some(to) = crosses.filter(|_| !aboard) {
                 let epoch = here.epoch.next();
-                if let Some(traveller) = kernel.release(id) {
+                if let Some(mut traveller) = kernel.release(id) {
+                    traveller.taken = std::mem::take(&mut here.taken);
                     self.hand_over(to, id, epoch, tick, traveller);
                 }
                 continue;
@@ -432,14 +586,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             .entries
             .iter()
             .filter(|(_, entry)| entry.asked.is_none())
-            .filter_map(|(&id, entry)| match &entry.copy {
-                Copy::Here(Here {
-                    outside: Some(Outside::Asleep(traveller)),
-                    connection,
-                    saved,
-                    ..
-                }) if *connection != 0 || saved.is_empty() => Some((id, traveller.clone())),
-                Copy::Here(_) | Copy::Frozen { .. } | Copy::None => None,
+            .filter_map(|(&id, entry)| {
+                let Copy::Here(here) = &entry.copy else {
+                    return None;
+                };
+                let Some(Outside::Asleep(traveller)) = &here.outside else {
+                    return None;
+                };
+                let new = here.connection != 0 || here.saved.is_empty();
+                new.then(|| (id, traveller.clone()))
             })
             .collect();
         for (id, traveller) in asleep {
@@ -451,12 +606,19 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     }
 
     fn save(&mut self, entity: EntityId, traveller: Traveller) {
+        let Some(entry) = self.entries.get_mut(&entity) else {
+            return;
+        };
+        let Copy::Here(here) = &entry.copy else {
+            return;
+        };
         let connection = traveller.connection;
-        let state = traveller.for_the_store().encode();
-        if let Some(entry) = self.entries.get_mut(&entity)
-            && let Copy::Here(here) = &entry.copy
-            && here.saved != state
-        {
+        let traveller = Traveller {
+            taken: here.taken.clone(),
+            ..traveller.for_the_store()
+        };
+        let state = traveller.encode();
+        if here.saved != state {
             entry.asked = Some(Asked::Save(state.clone(), connection));
             let record = Record {
                 zone: self.zone,
@@ -480,8 +642,15 @@ impl Entry {
 }
 
 impl Here {
-    fn new(epoch: Epoch, saved: Vec<u8>, connection: u64, outside: Outside) -> Self {
+    fn new(epoch: Epoch, saved: Vec<u8>, connection: u64, mut outside: Outside) -> Self {
+        let taken = match &mut outside {
+            Outside::New => Taken::default(),
+            Outside::Arriving(traveller, _) | Outside::Asleep(traveller) => {
+                std::mem::take(&mut traveller.taken)
+            }
+        };
         Self {
+            taken,
             epoch,
             saved,
             connection,

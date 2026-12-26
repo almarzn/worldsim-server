@@ -116,9 +116,8 @@ Each variant removes one precaution:
 | `broken-two-records` | The list and the health are in the same record | After a crash, the target refuses a hit that its health has lost |
 | `broken-forgets-too-early` | The target refuses a number older than its list | A late copy of a forgotten shot counts again |
 | `broken-same-numbers` | A zone that restarts takes new numbers | A new shot is taken for an old one, and is lost |
-| `broken-owner-unknown` | A zone that no longer has the target says who does | The shooter’s zone sends the hit for ever |
-| `broken-any-answer` | The shooter’s zone only believes the answer to its last question | Two late answers send the hit from one wrong zone to the other for ever |
-| `broken-nobody-answers` | A zone acknowledges a hit on an entity that the store does not have | The shooter’s zone sends the hit for ever |
+| `broken-owner-unknown` | While nobody answers, the shooter’s zone asks the store who has the target | It sends the hit for ever to a zone that no longer has it |
+| `broken-never-stops` | The shooter’s zone stops once the store does not have the target | It sends the hit for ever |
 | `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
 | `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
 | `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
@@ -218,7 +217,7 @@ The `ai-save` model stands on the handover model: it takes for granted that one 
 - When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
-The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.
+The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 5.1 million states in about 1 minute on four cores. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.
 
 All of them take the shared tick counter for granted: it never goes back, even when every server restarts. With several zones, the code takes the clock of the store for it, and a zone server follows that clock: a simulation of two servers checks it in `zone-server/tests/simulation.rs`, not a model. The `gateway` model also takes for granted that a gateway finds the zone of a player. The code sends the input to every zone instead, and only the one that has the player takes it.
 
