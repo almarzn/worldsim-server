@@ -361,7 +361,7 @@ What ghosts do not do yet:
 
 **A ride crosses with its driver**, in the same handover. It keeps its ID, the `placed` of its last decision and the bank of its driver, so the driver feels nothing. The handover says which seed the universe made the ride from, since every zone has the same universe.
 
-- **A ride has a record and an epoch of its own**, from the moment someone first drives it. The next zone asks the store for the ride, then for the driver, and only then says that the handover arrived. A driver whose ride has no record yet waits for it before it crosses, a few milliseconds.
+- **A ride has a record and an epoch of its own**, from the moment someone first drives it. The next zone asks the store for the ride, then for the driver, and only then says that the handover arrived. A driver crosses once its ride has a record and no save of it is on its way.
 - **No record says who drives.** The driver's can be older than the moment when it got out, and someone else may have driven the ride away since: it would be there twice. So after a crash the ride stands there with nobody aboard, and its driver is on foot. Both are saved in the same tick, so they are at the same place, and a driver whose client still asks for the ride is soon back at the wheel. They are two writes: when the server dies between them, the two can be up to 2.5 s of driving apart.
 - **A crash can part them, never double them or lose the ride.** The next zone can have the ride while a new server of the zone before has loaded the driver. The ride then stands alone near the line.
 - **A new server gives new IDs to the rides that it stands itself.** Those that it loads keep theirs. Those of the server before it can still be in another zone.
@@ -526,7 +526,7 @@ pub trait SnapshotStore {
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
 - **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player and per ride that someone has driven, with its zone, its epoch and its state. A driver and its ride cross in one handover, but each has its own epoch, see [Crossing a border](#crossing-a-border). Groups come with the first entities that must stay together. The leases are in the same store.
-- **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
+- **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own. One that crosses first waits for a save that is on its way, its own or that of its ride, a few milliseconds.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Each player at the wheel adds the writes of its ride, so 4,000 more if all of them drive. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
