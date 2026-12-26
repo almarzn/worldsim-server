@@ -1,6 +1,7 @@
 //! Rides that run into each other and into people.
 
 use worldsim_core::Health;
+use worldsim_zone_server::Ghosts;
 
 use super::*;
 
@@ -67,6 +68,18 @@ fn a_ride_run_into_slides_away_and_the_driver_starts_again_from_the_crash() {
     let placed = game.placed(DRIVER);
     game.say(RIDE, ahead(&own, -0.2), Vec3::default(), 0.0);
     assert_eq!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn ghosts_drive_through_each_other() {
+    let mut game = Game::new(2);
+    game.simulation = game.simulation.crashing_by(Box::new(Ghosts));
+    let target = game.state(SECOND_RIDE);
+    game.board(DRIVER, RIDE);
+    run_up(&mut game, target.position, 10.0);
+    assert!(!drive_into(&mut game));
+    assert!(game.state(RIDE).position.x > target.position.x + 4.0);
+    assert_eq!(game.state(SECOND_RIDE), target);
 }
 
 #[test]

@@ -23,6 +23,7 @@ mod traffic;
 mod walk;
 mod world;
 
+pub use crash::{Boxes, Crashes, Ghosts, Placed};
 pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK};

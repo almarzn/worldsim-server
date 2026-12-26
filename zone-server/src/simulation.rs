@@ -15,7 +15,7 @@ use worldsim_navigation::Lanes;
 
 use crate::{
     Blow, Body, Harm, Judge, World,
-    crash::{Placed, crash, meet, share, steps},
+    crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
@@ -195,6 +195,7 @@ pub struct Simulation {
     slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
+    crashes: Box<dyn Crashes>,
     /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
     run_over: BTreeSet<(EntityId, EntityId)>,
     harms: Vec<Harm>,
@@ -220,6 +221,7 @@ impl Simulation {
             traffic: None,
             slides: Slides::default(),
             parked: Rides::default(),
+            crashes: Box::new(Boxes),
             run_over: BTreeSet::new(),
             harms: Vec::new(),
             pains: Vec::new(),
@@ -285,6 +287,13 @@ impl Simulation {
     #[must_use]
     pub fn judged_by(mut self, judge: Box<dyn Judge>) -> Self {
         self.parked.judge = judge;
+        self
+    }
+
+    /// Lets `crashes` say what happens to rides that meet, instead of [`Boxes`].
+    #[must_use]
+    pub fn crashing_by(mut self, crashes: Box<dyn Crashes>) -> Self {
+        self.crashes = crashes;
         self
     }
 
@@ -502,7 +511,7 @@ impl Simulation {
     /// Takes the rides of the traffic that were hit back to their lanes, then works out who hits whom now. Those that the
     /// traffic drives keep out of each other's way, so each pair has another one in it.
     fn collide(&mut self) {
-        let world = self.world.as_ref();
+        let (world, crashes) = (self.world.as_ref(), self.crashes.as_ref());
         let boxes: Vec<Placed> = self.parked.boxes().copied().collect();
         if let Some(traffic) = self.traffic.as_deref_mut() {
             let on_foot: Vec<Vec3> =
@@ -529,6 +538,7 @@ impl Simulation {
             let near = order[at + 1..].iter();
             for &(_, other) in near.take_while(|&&(east, _)| east <= x + 2.0 * reach) {
                 if let Some([first, second]) = meet(
+                    crashes,
                     &self.parked.at(one),
                     self.parked.from(one),
                     &self.parked.at(other),
@@ -551,6 +561,7 @@ impl Simulation {
             for &(_, one) in near.take_while(|&&(east, _)| east <= x + reach) {
                 let hit = shown(traffic, &self.slides, number);
                 if let Some([first, second]) = meet(
+                    crashes,
                     &self.parked.at(one),
                     self.parked.from(one),
                     &hit,
@@ -563,7 +574,7 @@ impl Simulation {
             for &one in sliding.iter().filter(|&&one| one != number) {
                 let pushed = shown(traffic, &self.slides, one);
                 let hit = shown(traffic, &self.slides, number);
-                if let Some([first, second]) = crash(&pushed, &hit) {
+                if let Some([first, second]) = crashes.crash(&pushed, &hit) {
                     self.slides.knock(world, traffic, one, pushed, first);
                     self.slides.knock(world, traffic, number, hit, second);
                 }

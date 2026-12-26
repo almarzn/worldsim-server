@@ -32,10 +32,31 @@ const DROPS: f32 = 1.0;
 const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
 
 /// The box of a ride, somewhere.
-#[derive(Clone, Copy)]
-pub(crate) struct Placed {
-    pub(crate) ride: Ride,
-    pub(crate) state: RideState,
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    pub ride: Ride,
+    pub state: RideState,
+}
+
+/// Says when two rides crash and what it does to them. The same calls give the same answers (rule 23).
+pub trait Crashes: Send {
+    /// Where the two are after they crashed, and how fast they go. `None` if nothing happens to them. The order of the
+    /// two changes nothing.
+    fn crash(&self, one: &Placed, other: &Placed) -> Option<[RideState; 2]>;
+}
+
+/// Boxes that overlap share the speed at which they meet, and part. Each weighs as much as it covers ground.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Boxes;
+
+/// Rides go through each other, as the ghosts of a race do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ghosts;
+
+impl Crashes for Ghosts {
+    fn crash(&self, _: &Placed, _: &Placed) -> Option<[RideState; 2]> {
+        None
+    }
 }
 
 impl Placed {
@@ -136,42 +157,48 @@ impl Placed {
     }
 }
 
-/// Where two rides that touch are after it, and how fast they go. Each weighs as much as it covers ground. `None` if
-/// nothing happens to them.
-pub(crate) fn crash(one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
-    let ((x, y), depth) = one.overlap(other)?;
-    let (was, its) = (one.state.velocity, other.state.velocity);
-    let closing = (was.x - its.x) * x + (was.y - its.y) * y;
-    let toward = |velocity: Vec3| (velocity.x * x + velocity.y * y).abs();
-    let slower = toward(was).min(toward(its));
-    // At most half of a ride, so that they never pass through each other.
-    let half = one.ride.width.min(other.ride.width) / 2.0;
-    let stuck = (STUCK + slower * TICK).min(half);
-    if depth <= BRUSH || (closing <= GENTLE && depth <= stuck) {
-        return None;
+impl Crashes for Boxes {
+    fn crash(&self, one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
+        let ((x, y), depth) = one.overlap(other)?;
+        let (was, its) = (one.state.velocity, other.state.velocity);
+        let closing = (was.x - its.x) * x + (was.y - its.y) * y;
+        let toward = |velocity: Vec3| (velocity.x * x + velocity.y * y).abs();
+        let slower = toward(was).min(toward(its));
+        // At most half of a ride, so that they never pass through each other.
+        let half = one.ride.width.min(other.ride.width) / 2.0;
+        let stuck = (STUCK + slower * TICK).min(half);
+        if depth <= BRUSH || (closing <= GENTLE && depth <= stuck) {
+            return None;
+        }
+        let weight = |placed: &Placed| placed.ride.length * placed.ride.width;
+        let share = weight(other) / (weight(one) + weight(other));
+        let push = (1.0 + BOUNCE) * closing.max(0.0);
+        let moved = |state: &RideState, by: f32| RideState {
+            position: Vec3 {
+                x: state.position.x + x * by * depth,
+                y: state.position.y + y * by * depth,
+                ..state.position
+            },
+            velocity: Vec3 {
+                x: state.velocity.x + x * by * push,
+                y: state.velocity.y + y * by * push,
+                ..state.velocity
+            },
+            ..*state
+        };
+        Some([moved(&one.state, -share), moved(&other.state, 1.0 - share)])
     }
-    let weight = |placed: &Placed| placed.ride.length * placed.ride.width;
-    let share = weight(other) / (weight(one) + weight(other));
-    let push = (1.0 + BOUNCE) * closing.max(0.0);
-    let moved = |state: &RideState, by: f32| RideState {
-        position: Vec3 {
-            x: state.position.x + x * by * depth,
-            y: state.position.y + y * by * depth,
-            ..state.position
-        },
-        velocity: Vec3 {
-            x: state.velocity.x + x * by * push,
-            y: state.velocity.y + y * by * push,
-            ..state.velocity
-        },
-        ..*state
-    };
-    Some([moved(&one.state, -share), moved(&other.state, 1.0 - share)])
 }
 
 /// The first crash on the way of two rides, each going straight from where it was, or else where they are now. A motion
 /// can be longer than a ride, so its end alone does not show what it went through.
-pub(crate) fn meet(one: &Placed, was: Vec3, other: &Placed, its: Vec3) -> Option<[RideState; 2]> {
+pub(crate) fn meet(
+    crashes: &dyn Crashes,
+    one: &Placed,
+    was: Vec3,
+    other: &Placed,
+    its: Vec3,
+) -> Option<[RideState; 2]> {
     if one.reach() + other.reach() + one.gone(was) + other.gone(its)
         < one.gone(other.state.position)
     {
@@ -180,7 +207,7 @@ pub(crate) fn meet(one: &Placed, was: Vec3, other: &Placed, its: Vec3) -> Option
     let steps = steps(one.gone(was).max(other.gone(its)));
     (1..=steps).find_map(|step| {
         let share = share(step, steps);
-        crash(&one.on_the_way(was, share), &other.on_the_way(its, share))
+        crashes.crash(&one.on_the_way(was, share), &other.on_the_way(its, share))
     })
 }
 
@@ -277,8 +304,9 @@ mod tests {
 
     #[test]
     fn a_ride_gives_its_speed_to_one_that_stands() {
-        let [behind, ahead] =
-            crash(&at(0.0, 0.0, 10.0, 0.0), &at(3.8, 0.0, 0.0, 0.0)).unwrap_or_else(|| panic!());
+        let [behind, ahead] = Boxes
+            .crash(&at(0.0, 0.0, 10.0, 0.0), &at(3.8, 0.0, 0.0, 0.0))
+            .unwrap_or_else(|| panic!());
         assert!((behind.velocity.x - 4.0).abs() < 1e-3);
         assert!((ahead.velocity.x - 6.0).abs() < 1e-3);
         assert!((ahead.position.x - behind.position.x - 4.0).abs() < 1e-3);
@@ -287,8 +315,8 @@ mod tests {
     #[test]
     fn the_order_of_the_two_changes_nothing() {
         let (one, other) = (at(0.0, 0.0, 10.0, 0.4), at(2.0, 1.5, -3.0, 2.0));
-        let [a, b] = crash(&one, &other).unwrap_or_else(|| panic!());
-        let [d, c] = crash(&other, &one).unwrap_or_else(|| panic!());
+        let [a, b] = Boxes.crash(&one, &other).unwrap_or_else(|| panic!());
+        let [d, c] = Boxes.crash(&other, &one).unwrap_or_else(|| panic!());
         for (left, right) in [(a, c), (b, d)] {
             assert!((left.velocity.x - right.velocity.x).abs() < 1e-3);
             assert!((left.velocity.y - right.velocity.y).abs() < 1e-3);
@@ -298,11 +326,19 @@ mod tests {
 
     #[test]
     fn rides_side_by_side_or_on_two_levels_do_not_touch() {
-        assert!(crash(&at(0.0, 0.0, 10.0, 0.0), &at(0.0, 2.05, 0.0, 0.0)).is_none());
+        assert!(
+            Boxes
+                .crash(&at(0.0, 0.0, 10.0, 0.0), &at(0.0, 2.05, 0.0, 0.0))
+                .is_none()
+        );
         // The corner of a box that stands across points past the other.
-        assert!(crash(&at(0.0, 0.0, 0.0, 0.0), &at(3.3, 2.3, 0.0, 0.785)).is_none());
+        assert!(
+            Boxes
+                .crash(&at(0.0, 0.0, 0.0, 0.0), &at(3.3, 2.3, 0.0, 0.785))
+                .is_none()
+        );
         let mut above = at(1.0, 0.0, 0.0, 0.0);
         above.state.position.z = 5.0;
-        assert!(crash(&at(0.0, 0.0, 10.0, 0.0), &above).is_none());
+        assert!(Boxes.crash(&at(0.0, 0.0, 10.0, 0.0), &above).is_none());
     }
 }

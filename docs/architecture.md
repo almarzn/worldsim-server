@@ -76,7 +76,8 @@ Each part of the core is behind an interface and can be replaced alone.
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
 | Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and for contacts with the ground and the walls. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
 | Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
-| Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls and ground, or limits of speed alone. Crashes between rides are not behind an interface: flat boxes, compared in the zone server |
+| Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls and ground, or limits of speed alone. |
+| Crashes | Says when two rides crash, and what it does to them | Two, written for the project: flat boxes that push each other, or ghosts that go through each other, as in some races |
 | AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -641,6 +642,8 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 The model is `proofs/driving`. Rides do not change zone yet.
 
 ### Crashes
+
+A `Crashes` looks at two rides that are near and answers where they are after it, or that nothing happens. The rest of this section is about the one with boxes.
 
 Two clients each see the other ride a little late. If each worked out the crash for itself, they would disagree on it. So the zone decides, once and for both rides, and everyone sees its result.
 
