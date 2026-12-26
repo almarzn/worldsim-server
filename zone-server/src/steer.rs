@@ -47,6 +47,9 @@ pub(crate) struct Steering {
     pub(crate) waits: bool,
     /// The angles of getting away that have led nowhere.
     tried: usize,
+    /// Without a way, the direction in which it gets away, and since when, in ticks lived through. It
+    /// holds for 1 s, unless the threats move: between two of them, each step would turn it around.
+    straight: Option<(f32, u64)>,
     /// Where it last made progress, and when, in ticks lived through.
     mark: (Vec3, u64),
     random: Random,
@@ -136,19 +139,31 @@ impl Steering {
             goes_on: false,
             waits: false,
             tried: 0,
+            straight: None,
             mark: (at, 0),
             random,
         }
     }
 
     /// Takes the order of this tick. Whether a search is now due.
-    pub(crate) fn heed(&mut self, lived: u64, at: Vec3, order: &Order, body: Body) -> bool {
+    pub(crate) fn heed(&mut self, lived: u64, pose: &Pose, order: &Order, body: Body) -> bool {
+        let (at, heading) = (pose.position, pose.heading);
         let aim = match order.go {
             Go::Stay => Aim::Nowhere,
             Go::Wander => Aim::Wander,
             Go::To { goal, near } if flat(at, goal) <= near.max(ARRIVED) => Aim::Nowhere,
             Go::To { goal, .. } => Aim::To(goal),
             Go::AwayFrom(threats) => Aim::Away(threats),
+        };
+        self.straight = match (self.straight, aim) {
+            (Some((_, since)), Aim::Away(threats))
+                if lived - since < STUCK
+                    && matches!(self.aim, Aim::Away(old) if old == threats) =>
+            {
+                self.straight
+            }
+            (_, Aim::Away(threats)) => Some((away(at, &threats, heading), lived)),
+            _ => None,
         };
         let unchanged = match (self.aim, aim) {
             (Aim::Nowhere, Aim::Nowhere) | (Aim::Wander, Aim::Wander) => true,
@@ -261,8 +276,10 @@ impl Steering {
             },
             Go::AwayFrom(threats) => {
                 // With no way yet, straight away: the walk slides along what is in the way.
-                let straight = toward(at, away(at, &threats, pose.heading), FLEES);
-                (next.unwrap_or(straight), stride)
+                let angle = self
+                    .straight
+                    .map_or_else(|| away(at, &threats, pose.heading), |(angle, _)| angle);
+                (next.unwrap_or(toward(at, angle, FLEES)), stride)
             }
         };
         let (east, north) = (target.x - at.x, target.y - at.y);

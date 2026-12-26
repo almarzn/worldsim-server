@@ -15,7 +15,7 @@ use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
-                     [--characters N] [--traffic N] [--rides N]";
+                     [--characters N] [--traffic N] [--rides N] [--room N]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -32,6 +32,8 @@ struct Options {
     traffic: usize,
     /// Rides that stand for players to drive. With neither rides nor characters, there is no universe either.
     rides: usize,
+    /// The most entities in a square of 150 m before characters make way for players.
+    room: usize,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
@@ -43,6 +45,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         characters: 0,
         traffic: 0,
         rides: 0,
+        room: 150,
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -53,6 +56,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--characters" => options.characters = value.parse().ok()?,
             "--traffic" => options.traffic = value.parse().ok()?,
             "--rides" => options.rides = value.parse().ok()?,
+            "--room" => options.room = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -130,7 +134,8 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         simulation = simulation
             .inhabited(Box::new(town), options.characters)
             .with_traffic(lanes, options.traffic)
-            .with_rides(options.rides);
+            .with_rides(options.rides)
+            .with_room(options.room);
     }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
     let mut figures = Figures::default();

@@ -27,7 +27,7 @@ use crate::Tick;
 
 /// The AI part of the core.
 pub trait Ai {
-    /// Advances one character by one tick, with at most one change of state.
+    /// Advances one character to this tick, however long since the last one, with at most one change of state.
     fn step(&self, run: &mut Run, input: &Input, tasks: &mut dyn Tasks);
 
     fn save(&self, run: &Run) -> Saved;
