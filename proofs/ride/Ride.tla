@@ -33,6 +33,7 @@ CONSTANTS
     RideFirst,      \* a zone asks for the driver once the store has answered for the ride
     StandAlone,     \* a zone keeps a ride whose driver the store refused
     KeepMarker,     \* the store remembers a ride that was taken out of the world
+    OnFoot,         \* no record says who drives, so a new server puts nobody at the wheel
     NewIds          \* a new server gives new IDs to the rides that it stands at their places
 
 VARIABLES
@@ -42,7 +43,8 @@ VARIABLES
     sending,    \* sending[z]: the handovers that zone z sends until they are acknowledged
     loading,    \* loading[z]: zone z has a new server that still loads. It takes no handover
     store,      \* store[p]: the zone and the epoch of each player
-    record,     \* the same for the ride, and whether it is a marker. Epoch 0 is no record
+    record,     \* the same for the ride, and whether it is a marker. Epoch 0 is no record.
+                \* Its driver is always Nobody in the design
     removed,    \* the ride was taken out of the world
     net,        \* every handover ever sent: any can arrive again
     moves, crashes
@@ -61,7 +63,7 @@ Init ==
         /\ taken = [z \in Zones |-> {}] /\ sending = [z \in Zones |-> {}]
         /\ loading = [z \in Zones |-> FALSE]
         /\ store = [p \in Players |-> [zone |-> at[p], epoch |-> 1]]
-        /\ record = [zone |-> Home, epoch |-> 0, marker |-> FALSE]
+        /\ record = [zone |-> Home, epoch |-> 0, marker |-> FALSE, driver |-> Nobody]
         /\ removed = FALSE
         /\ net = {} /\ moves = 0 /\ crashes = 0
 
@@ -78,10 +80,13 @@ GetOut(z) ==
     /\ ride' = [ride EXCEPT ![z] = Nobody]
     /\ UNCHANGED <<here, taken, sending, loading, store, record, removed, net, moves, crashes>>
 
+\* What the record says of who drives.
+AtTheWheel(p) == IF OnFoot THEN Nobody ELSE p
+
 \* The first record of a ride that someone drives.
 Write(z) ==
     /\ ride[z] \in Players /\ record.epoch = 0
-    /\ record' = [zone |-> z, epoch |-> 1, marker |-> FALSE]
+    /\ record' = [zone |-> z, epoch |-> 1, marker |-> FALSE, driver |-> AtTheWheel(ride[z])]
     /\ UNCHANGED <<here, ride, taken, sending, loading, store, removed, net, moves, crashes>>
 
 \* A ride that is left in another zone disappears after a while.
@@ -89,7 +94,7 @@ TakeOut(z) ==
     /\ z # Home /\ ride[z] = Nobody
     /\ ride' = [ride EXCEPT ![z] = None] /\ removed' = TRUE
     /\ record' = IF KeepMarker THEN [record EXCEPT !.marker = TRUE]
-                 ELSE [zone |-> Home, epoch |-> 0, marker |-> FALSE]
+                 ELSE [zone |-> Home, epoch |-> 0, marker |-> FALSE, driver |-> Nobody]
     /\ UNCHANGED <<here, taken, sending, loading, store, net, moves, crashes>>
 
 -----------------------------------------------------------------------------
@@ -113,7 +118,7 @@ DriverIsNew(m) == m.epoch > store[m.player].epoch
 \* The ride is not in the world before the store has answered for its driver.
 TakeRide(m) ==
     /\ m \in net /\ ~loading[m.to] /\ RideIsNew(m) /\ m \notin taken[m.to]
-    /\ record' = [zone |-> m.to, epoch |-> m.ride, marker |-> FALSE]
+    /\ record' = [zone |-> m.to, epoch |-> m.ride, marker |-> FALSE, driver |-> AtTheWheel(m.player)]
     /\ IF DriverIsNew(m) \/ m.player \notin here[m.to]
        THEN taken' = [taken EXCEPT ![m.to] = @ \cup {m}] /\ UNCHANGED ride
        ELSE ride' = [ride EXCEPT ![m.to] = Nobody] /\ UNCHANGED taken
@@ -156,17 +161,19 @@ LoadPlayer(z, p) ==
     /\ here' = [here EXCEPT ![z] = @ \cup {p}]
     /\ UNCHANGED <<ride, taken, sending, loading, record, removed, net, moves, crashes>>
 
+PlayersLoaded(z) == \A p \in Players : store[p].zone = z => p \in here[z]
+
 HasRecord(z) == record.epoch > 0 /\ record.zone = z /\ ~record.marker
 
 LoadRide(z) ==
-    /\ loading[z] /\ HasRecord(z) /\ ride[z] = None
+    /\ loading[z] /\ HasRecord(z) /\ ride[z] = None /\ (OnFoot \/ PlayersLoaded(z))
     /\ record' = [record EXCEPT !.epoch = IF NewEpoch THEN @ + 1 ELSE @]
-    /\ ride' = [ride EXCEPT ![z] = Nobody]
+    /\ ride' = [ride EXCEPT ![z] = record.driver]
     /\ UNCHANGED <<here, taken, sending, loading, store, removed, net, moves, crashes>>
 
 EndLoading(z) ==
     /\ loading[z] /\ (HasRecord(z) => ride[z] # None)
-    /\ \A p \in Players : store[p].zone = z => p \in here[z]
+    /\ PlayersLoaded(z)
     /\ loading' = [loading EXCEPT ![z] = FALSE]
     /\ UNCHANGED <<here, ride, taken, sending, store, record, removed, net, moves, crashes>>
 

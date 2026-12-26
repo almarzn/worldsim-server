@@ -175,7 +175,8 @@ Each variant removes one precaution:
 | `broken-no-note` | A module without a database notes in the stream how bad a case is | A new instance takes it for a lesser one |
 | `broken-noted-once` | It notes it again from time to time | The same, later |
 | `broken-noted-too-late` | The time between two notes, plus an outage, is less than what a new instance reads again | The same |
-| `broken-left-behind` | A ride leaves the world of its zone together with its driver | The driver of a ride is in another zone |
+| `broken-left-behind` | A ride leaves the world of its zone together with its driver | Two zones have the ride |
+| `broken-record-says-driver` | No record says who drives | A new server puts at the wheel a player who is in another zone by now |
 | `broken-driver-first` | A zone asks the store for the ride before its driver | A crash between the two loses the ride |
 | `broken-ride-alone` | A zone keeps a ride whose driver the store refused | The ride is gone |
 | `broken-takes-any-ride` | The store takes a ride only with a higher epoch than the one it has | A repeated message brings the ride back a second time |
