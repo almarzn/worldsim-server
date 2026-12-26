@@ -433,6 +433,8 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 **In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 4.9 s and 5.1 s in two runs, at most 17 m from where they had been: the last save is up to 5 s old. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
 
+With NATS killed for 8 s, the two zones stopped, and 60 bots were back 5.4 s to 5.6 s after it returned, at most 28 m from where they had been. With NATS and every zone server killed at once, 5.1 s after the first of them was started again. These are single runs too.
+
 **A server that is only cut off costs more.** It goes on for up to 3 s after its last renewal, and what happens then is not saved. So the world can go back by 8 s, not 5. Nobody is in two places meanwhile: it has stopped before the store gives its zone away.
 
 **Who gets saved:**

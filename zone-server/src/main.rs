@@ -44,6 +44,9 @@ const STORE: NatsStoreOptions = NatsStoreOptions {
 };
 /// How often a server that has no tick to run yet looks for answers.
 const LOOK_EVERY: Duration = Duration::from_millis(10);
+/// A server starts with the time of the store once it knows it to half a tick, or after a few answers from a slow store.
+const CLOSE: Duration = Duration::from_millis(25);
+const MOST_TIMES: usize = 4;
 
 /// The zones of the world, in a grid.
 #[derive(Clone)]
@@ -208,24 +211,30 @@ impl<'a> Held<'a> {
         };
         held.store.check_split(&layout.text)?;
         report("waits for a zone without a server");
+        // Every time that the store gave, how far it can be wrong first.
+        let mut times: Vec<(Duration, Duration)> = Vec::new();
         loop {
             let now = clock();
-            if let Some(time) = held.renew(now)
-                && let Some(zone) = held.lease.zone(now)
+            let heard = held.renew(now);
+            times.extend(heard.map(|(time, wrong)| (wrong, time.saturating_sub(now))));
+            // A store that has just come back answers late, and says little about the time. The next answer is better.
+            if let Some(zone) = held.lease.zone(now)
+                && let Some(&(wrong, epoch)) = times.iter().min()
+                && (wrong <= CLOSE || times.len() >= MOST_TIMES)
             {
                 report(&format!("has zone {}", zone.0));
-                return Ok((Self { zone, ..held }, time.saturating_sub(now)));
+                return Ok((Self { zone, ..held }, epoch));
             }
             pause();
         }
     }
 
     /// Hears what the store says of the lease, and asks for what is due. Gives how far the clock of the store is into
-    /// the Unix epoch at `now`, if it says so.
-    fn renew(&mut self, now: Duration) -> Option<Duration> {
+    /// the Unix epoch at `now`, and how wrong that can be, if it says so.
+    fn renew(&mut self, now: Duration) -> Option<(Duration, Duration)> {
         let mut time = None;
         while let Some(answer) = self.store.answer() {
-            time = self.lease.hear(now, &answer).map(|(time, _)| time).or(time);
+            time = self.lease.hear(now, &answer).or(time);
         }
         if let Some(question) = self.lease.question(now) {
             self.store.ask(question);
