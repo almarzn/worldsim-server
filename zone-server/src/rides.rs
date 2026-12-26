@@ -22,11 +22,6 @@ use crate::{
 /// The first ID of a ride that stands, and the others follow. Those of the traffic come before.
 pub const FIRST_PARKED: u64 = FIRST_RIDE + (1 << 50);
 
-/// How close to the box of a ride one gets in from, in meters.
-const BOARDS_FROM: f32 = 3.0;
-/// Below this speed one gets in, and below that one gets out, in meters per second.
-const BOARDS_BELOW: f32 = 1.0;
-const LEAVES_BELOW: f32 = 3.0;
 /// Without a motion for this long, a ride with a driver stands: 500 ms.
 const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without a motion for up to this many ticks, others see a ride go on as it went. Motions leave at an even pace, but
@@ -414,7 +409,7 @@ impl Rides {
             self.drive(world, number, player.motion.take(), tick);
             let parked = &self.all[number];
             if player.board != Some(Board::In(id(number)))
-                && flat_speed(&parked.at.state) < LEAVES_BELOW
+                && flat_speed(&parked.at.state) < parked.at.ride.driving.leaves_below
                 && !flies(world.collisions.as_ref(), &parked.at)
             {
                 self.get_out(world, body, number, player, tick);
@@ -444,11 +439,12 @@ impl Rides {
                 continue;
             };
             let at = player.pose.position;
-            let near = parked.at.away(at) <= BOARDS_FROM
-                && (at.z - parked.at.state.position.z).abs() <= BOARDS_FROM;
+            let rules = parked.at.ride.driving;
+            let near = parked.at.away(at) <= rules.boards_from
+                && (at.z - parked.at.state.position.z).abs() <= rules.boards_from;
             if parked.seat.is_none()
                 && near
-                && flat_speed(&parked.at.state) < BOARDS_BELOW
+                && flat_speed(&parked.at.state) < rules.boards_below
                 && !flies(world.collisions.as_ref(), &parked.at)
                 && in_reach(world, body, at, parked.at.state.position)
             {

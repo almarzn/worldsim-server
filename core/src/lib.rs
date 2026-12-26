@@ -15,7 +15,7 @@ pub use motion::{Board, Motion};
 pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
 pub use traffic::{Obstacle, RideState, Traffic};
-pub use universe::{Ability, Character, Go, Order, Places, Ride, Sense, Signs, Universe};
+pub use universe::{Ability, Character, Driving, Go, Order, Places, Ride, Sense, Signs, Universe};
 
 pub const TICKS_PER_SECOND: u64 = 20;
 

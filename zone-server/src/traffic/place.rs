@@ -37,7 +37,7 @@ impl Ground {
     }
 }
 
-/// Whether every number of a ride is a positive one.
+/// Whether every number of a ride is a positive one, and it kills only faster than it harms.
 pub(crate) fn makes_sense(ride: &Ride) -> bool {
     let numbers = [
         ride.length,
@@ -47,10 +47,16 @@ pub(crate) fn makes_sense(ride: &Ride) -> bool {
         ride.gains,
         ride.most_gains,
         ride.brakes,
+        ride.driving.boards_from,
+        ride.driving.boards_below,
+        ride.driving.leaves_below,
+        ride.driving.harms_from,
+        ride.driving.kills_from,
     ];
     numbers
         .iter()
         .all(|&number| number > 0.0 && number.is_finite())
+        && ride.driving.harms_from < ride.driving.kills_from
 }
 
 /// Up to `count` rides, standing on lanes that are not turns, never closer to each other than the standstill gap.

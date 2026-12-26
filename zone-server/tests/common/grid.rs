@@ -4,7 +4,7 @@
 #![allow(clippy::expect_used, reason = "made-up lanes that are wrong fail")]
 
 use worldsim_core::{
-    Ability, Character, EntityState, KindId, Ride, Signs, StanceId, Universe, Vec3,
+    Ability, Character, Driving, EntityState, KindId, Ride, Signs, StanceId, Universe, Vec3,
 };
 use worldsim_navigation::{LaneId, LaneShape, Lanes};
 
@@ -29,6 +29,13 @@ pub fn ride(seed: u64) -> Ride {
         gains: 2.0,
         brakes: 3.0,
         most_gains: 6.0,
+        driving: Driving {
+            boards_from: 3.0,
+            boards_below: 1.0,
+            leaves_below: 3.0,
+            harms_from: 3.0,
+            kills_from: 15.0,
+        },
         height: 1.5,
     }
 }
