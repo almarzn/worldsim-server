@@ -395,7 +395,7 @@ fn a_ride_never_gets_lost_on_a_bad_bus() {
     }
 }
 
-/// `broken-record-has-ride` and `broken-same-ids` of `proofs/ride`: Bob takes the ride of Ann back, then the zones die.
+/// `broken-same-epoch` and `broken-same-ids` of `proofs/ride`: Bob takes the ride of Ann back, then the zones die.
 #[test]
 fn a_ride_is_never_there_twice_when_servers_die() {
     for seed in 0..10 {
@@ -416,12 +416,153 @@ fn a_ride_is_never_there_twice_when_servers_die() {
         game.wait(60);
         assert_eq!(game.has(ride).0, EAST, "seed {seed}");
         assert_eq!(game.has(ANN).1.aboard, None);
-        // The server that has it dies: the ride is no more, and Bob is on foot.
+        // The server that has it dies too. The next one has the ride, and Bob gets in again by himself.
+        let before = game.has(ride).1.position;
         game.dies(EAST);
-        game.wait(60);
         assert_eq!(game.get(ride), None);
-        assert_eq!(game.has(BOB).1.aboard, None);
+        game.wait(60);
+        assert_eq!(game.has(ride).0, EAST);
+        assert_eq!(game.has(BOB).1.aboard, Some(ride));
+        assert!((game.has(ride).1.position.x - before.x).abs() < 0.1);
     }
+}
+
+/// `NeverLost` of `proofs/ride`, whatever dies in the middle of a handover. `Game::all` checks that it is never there
+/// twice.
+#[test]
+fn a_ride_is_never_lost_when_servers_die() {
+    for seed in 0..60 {
+        let mut game = Game::new(seed, BAD, [beside(-30.0), beside(-60.0)]);
+        let ride = game.ride_of(WEST);
+        game.gets_in(0, ride);
+        game.wait(20);
+        // It is 75 m past the line after about 9 s.
+        game.clients[0].way = 1.0;
+        while game.get(ride).is_some_and(|(zone, _)| zone == WEST) {
+            game.tick();
+        }
+        // Nobody has it in this tick, then the next zone does, then the store and the zone before hear of it.
+        game.wait(seed % 12);
+        match seed % 3 {
+            0 => game.dies(WEST),
+            1 => game.dies(EAST),
+            _ => {
+                game.dies(WEST);
+                game.dies(EAST);
+            }
+        }
+        game.clients[0].way = 0.0;
+        game.wait(15 * TICKS_PER_SECOND);
+        assert!(game.get(ride).is_some(), "seed {seed}");
+        assert!(game.get(ANN).is_some(), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_new_server_has_the_ride_and_its_place() {
+    let mut game = Game::new(5, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let home = game.has(ride).1.position;
+    game.gets_in(0, ride);
+    game.drives_to(0, -80.0);
+    game.gets_out(0);
+    game.wait(60);
+    let left = game.has(ride).1.position.x;
+    game.dies(WEST);
+    game.wait(5);
+    // Nothing else stands at its place, because it comes back there.
+    let (zone, back) = game.has(ride);
+    assert_eq!(zone, WEST);
+    assert!((back.position.x - left).abs() < 0.01);
+    let rides = |game: &Game| {
+        let all = game.all();
+        all.keys().filter(|id| id.0 >= FIRST_PARKED).count()
+    };
+    assert_eq!(rides(&game), 2, "one in each zone");
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.has(ride).1.position, home);
+    assert_eq!(rides(&game), 2);
+}
+
+/// The ride is back in its own zone, and a server dies at that moment.
+#[test]
+fn a_ride_that_comes_back_goes_home_whoever_dies() {
+    for (dying, after) in [WEST, EAST]
+        .into_iter()
+        .flat_map(|z| (0..6).map(move |n| (z, n)))
+    {
+        let late = Faults {
+            longest_delay: 4,
+            ..Faults::NONE
+        };
+        let mut game = Game::new(1, late, [beside(-30.0), beside(-120.0)]);
+        let ride = game.ride_of(WEST);
+        let home = game.has(ride).1.position;
+        game.gets_in(0, ride);
+        game.drives_to(0, 110.0);
+        game.clients[0].way = -1.0;
+        while game.get(ride).is_some_and(|(zone, _)| zone == EAST) {
+            game.tick();
+        }
+        game.wait(after);
+        game.dies(dying);
+        game.clients[0].way = 0.0;
+        game.clients[0].board = None;
+        game.wait(10 * TICKS_PER_SECOND);
+        let (zone, _) = game.has(ride);
+        game.wait(125 * TICKS_PER_SECOND);
+        let there = game.get(ride).map(|(_, state)| state.position);
+        // In the east it has no place, so there it is no more.
+        assert_eq!(there, (zone == WEST).then_some(home), "{dying:?}, {after}");
+    }
+}
+
+/// The store answers in any order.
+#[test]
+fn a_ride_loaded_at_the_place_of_another_does_not_take_it() {
+    let rides = || {
+        let mut world = still_world(&[]);
+        world.lanes = grid::grid(4, &[40.0]);
+        Simulation::new(world, walker(), Tick(FIRST))
+            .inhabited(Box::new(Roads), 0)
+            .with_rides(2)
+    };
+    let ids = [EntityId(FIRST_PARKED + 77), EntityId(FIRST_PARKED + 78)];
+    let old = rides();
+    let homes: Vec<_> = old.walkers().map(|walker| walker.state.id).collect();
+    let [mut first, mut second] =
+        [homes[0], homes[1]].map(|id| Kernel::ride(&old, id).expect("a ride"));
+    let places = [first.position, second.position];
+    first.position = places[1];
+    second.position.x += 60.0;
+    for order in [[0, 1], [1, 0]] {
+        let mut new = rides();
+        for one in order {
+            assert!(new.stand(ids[one], [&first, &second][one]));
+        }
+        for now in 0..125 * TICKS_PER_SECOND {
+            Kernel::step(&mut new, Tick(FIRST + 1 + now), &[]);
+        }
+        let there = new.walkers().map(|walker| walker.state);
+        let there: Vec<_> = there.map(|state| (state.id, state.position)).collect();
+        assert_eq!(there, [(ids[0], places[0]), (ids[1], places[1])]);
+    }
+}
+
+/// `broken-no-marker` of `proofs/ride`.
+#[test]
+fn a_ride_that_is_no_more_stays_away_after_a_crash() {
+    let mut game = Game::new(4, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    game.gets_in(0, ride);
+    game.drives_to(0, 110.0);
+    game.gets_out(0);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.get(ride), None);
+    game.dies(EAST);
+    game.dies(WEST);
+    game.wait(60);
+    assert_eq!(game.get(ride), None);
 }
 
 #[test]

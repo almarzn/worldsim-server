@@ -361,12 +361,15 @@ What ghosts do not do yet:
 
 **A ride crosses with its driver**, in the same handover. It keeps its ID, the `placed` of its last decision and the bank of its driver, so the driver feels nothing. The handover says which seed the universe made the ride from, since every zone has the same universe.
 
-- **The store never hears of a ride.** A driver who comes back after a crash is on foot. Its last save can be older than the moment when it got out, and someone else may have driven the ride away since: it would be there twice.
+- **A ride has a record and an epoch of its own**, from the moment someone first drives it. The next zone asks the store for the ride, then for the driver, and only then says that the handover arrived. A driver whose ride has no record yet waits for it before it crosses, a few milliseconds.
+- **No record says who drives.** The driver's can be older than the moment when it got out, and someone else may have driven the ride away since: it would be there twice. So after a crash the ride stands there with nobody aboard, and its driver is on foot. Both are saved in the same tick, so they are at the same place, and a driver whose client still asks for the ride is soon back at the wheel. They are two writes: when the server dies between them, the two can be up to 2.5 s of driving apart.
+- **A crash can part them, never double them or lose the ride.** The next zone can have the ride while a new server of the zone before has loaded the driver. The ride then stands alone near the line.
 - **A new server gives its rides new IDs.** Those of the server before it can still be in another zone.
 - **To get in a ride of the other zone, a player goes to that zone first.** Its own zone hands it over once it is within 8 m of the ride. From there on, that zone decides, as for any ride. As long as the player wants to get in and is that near, it stays with the zone of the ride, even 75 m past the line.
-- **A ride that is left in another zone disappears after 2 min.** At home, a ride goes back to its place then. When a ride leaves for another zone, a new one stands at its place after the same time, unless it came back before.
+- **A ride that is left in another zone disappears after 2 min.** At home, a ride goes back to its place then. When a ride leaves for another zone, a new one stands at its place after the same time, unless it came back before. The ride keeps its place in mind from zone to zone. One that comes back later takes it again, unless someone has driven the new one. The store keeps an empty record of a ride that disappeared: without it, a late handover would bring it back.
+- **A ride that nobody ever drove is not saved.** A new server stands others at the same places. One that it loads takes its own place again, instead of the one that stands there.
 - **Who was run over is hit once.** The handover says whom the ride still touches. And someone of the other zone whose pictures are lost still counts as touched for 1 s.
-- **A lost answer of the store puts the driver on foot**, and the ride is gone. The zone cannot tell whether it or the server before it took the handover, so it loads the record.
+- **A lost answer of the store puts the driver on foot**, beside its ride. The zone cannot tell whether it or the server before it took the handover, so it loads the record.
 
 The model is `proofs/ride`.
 
@@ -450,11 +453,13 @@ Each zone server saves what matters to the players every 2.5 seconds. When it di
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
-**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. New passers-by and rides appear. A player who drove is on foot where it was, because rides are not saved. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
+**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. It loads the rides that someone has driven too. New passers-by and other rides appear. A player who drove is on foot in the place of its ride, and gets in again. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
 
 **In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 5.0 s, at most 9 m from where they had been. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
 
 With NATS killed for 8 s, the two zones stopped after 3 s. The screens of 60 bots stood still for 6.8 s, and the bots were back at most 19 m from where they had been. With NATS and every zone server killed at once, it took 5.2 s and at most 9 m. These are single runs too.
+
+In four more trials, one player drove back and forth across the line between two zones, and the server that had it was killed 47 times in all. It was back at the wheel of the same ride within 5.5 s each time.
 
 **A server that is only cut off costs more.** It goes on for up to 3 s after its last renewal, and what happens then is not saved. This is why a save comes every 2.5 s and not every 5 s: 5.5 s in all is still less than 6 s. Nobody is in two places meanwhile: it has stopped before the store gives its zone away.
 
@@ -462,7 +467,8 @@ With NATS killed for 8 s, the two zones stopped after 3 s. The screens of 60 bot
 
 | Entity | When |
 | --- | --- |
-| Players | Every 2.5 s, if something changed. The vehicle they use is not saved so far |
+| Players | Every 2.5 s, if something changed |
+| Rides that a player has driven | The same, together with whoever drives them |
 | Characters tied to a player: in a fight with one, or carrying out an intention | Every 2.5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they come close to a border, or join a group |
 
@@ -521,7 +527,7 @@ pub trait SnapshotStore {
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
 - **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, with its zone, its epoch and its state. Groups come with the first entities that must cross together. The leases are in the same store.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Each player at the wheel adds the writes of its ride, so 4,000 more if all of them drive. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
 
@@ -978,7 +984,7 @@ Seventeen designs are already checked:
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. The zone of the target deals with every shot, unless a crash takes it back or the target is gone for good. No hit is sent for ever. The same for a character, which the store does not know | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal. For a character: 2 shots from two zones, 1 crash of each, 1 removal |
 | Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
 | Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. When the server that decides dies, two limits are accepted, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
-| Ride that crosses | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost until a server crashes | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
+| Ride that crosses | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
 | Saving a character | No task of a character starts or ends twice, and none is skipped. After a move or a crash, the AI goes on as if the character had only paused since its save. When the tasks of its active states have changed, it starts again from the top | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |

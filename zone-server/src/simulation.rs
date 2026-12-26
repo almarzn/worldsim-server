@@ -18,7 +18,7 @@ use crate::{
     others::Others,
     places::{Places, Taken},
     player::Player,
-    rides::{Drives, FIRST_PARKED, Rides},
+    rides::{Drives, FIRST_PARKED, RideRecord, Rides},
     shots::{Past, Ray, Record, nearer},
     slides::Slides,
     traffic::{FIRST_RIDE, Following},
@@ -290,6 +290,34 @@ impl Kernel for Simulation {
             self.run_over.extend(touched);
         }
         self.players.insert(id, player);
+    }
+
+    fn used_rides(&self) -> Vec<EntityId> {
+        self.parked.used()
+    }
+
+    fn ride(&self, ride: EntityId) -> Option<RideRecord> {
+        self.parked.record(ride)
+    }
+
+    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool {
+        let Some(inhabitants) = &self.inhabitants else {
+            return false;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let stands = self.parked.stand(universe, ride, record, self.tick);
+        if stands {
+            drop(self.others.take(ride));
+        }
+        stands
+    }
+
+    fn remove(&mut self, entity: EntityId) {
+        if self.players.remove(&entity).is_some() {
+            self.parked.is_left(entity, self.tick);
+        } else {
+            self.parked.remove(entity, self.tick);
+        }
     }
 
     fn wants(&self, id: EntityId) -> Option<Wanted> {

@@ -2,7 +2,7 @@
 
 use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
 
-use crate::{Blow, Drives, Input, Said, Traveller, Walker};
+use crate::{Blow, Drives, Input, RideRecord, Said, Traveller, Walker};
 
 /// A ride that a player on foot wants to get in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +51,20 @@ pub trait Kernel {
 
     /// Puts a player where it was, from the next tick on, at the wheel of what it drove.
     fn admit(&mut self, player: EntityId, traveller: Traveller, drives: Option<Drives>);
+
+    /// The rides that someone has driven, here or before they came, in the order of their IDs. Only these are saved.
+    fn used_rides(&self) -> Vec<EntityId>;
+
+    /// What to save of a ride. `None` if it is not here.
+    fn ride(&self, ride: EntityId) -> Option<RideRecord>;
+
+    /// Puts a ride back, with nobody aboard. It takes its place again from the one that a new server stood there. False
+    /// if the universe knows no such ride.
+    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool;
+
+    /// Takes a player or a ride out: another zone has it. The ride of a player stays, and the driver of a ride is on
+    /// foot.
+    fn remove(&mut self, entity: EntityId);
 
     /// The ride that this player wants to get in, and is beside.
     fn wants(&self, player: EntityId) -> Option<Wanted>;

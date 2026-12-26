@@ -15,7 +15,7 @@ message Handover {
 }
 
 // Not in the record of the player: one that comes back after a crash is on foot, since its ride may have gone on with
-// someone else (proofs/ride).
+// someone else. The ride has a record of its own (proofs/ride).
 message Drives {
   uint64 id = 1;
   // What the universe made it from.
@@ -39,6 +39,26 @@ message Drives {
   repeated uint64 touches = 16;
   // Ticks since its last motion.
   uint32 quiet = 17;
+  uint64 epoch = 18;
+  // As in its record.
+  optional Place home = 19;
+}
+
+// The record of a ride in the store, from the moment someone first drives it. It does not say who drives. That of a ride
+// that is no more is empty.
+message Ride {
+  // What the universe made it from.
+  uint64 seed = 1;
+  Place at = 2;
+  // Where it stood when its first server started. Only the zone of this place takes it back there.
+  optional Place home = 3;
+}
+
+message Place {
+  Point position = 1;
+  float heading = 2;
+  float pitch = 3;
+  float roll = 4;
 }
 
 // How high a ride can be, see `judge.rs`.
