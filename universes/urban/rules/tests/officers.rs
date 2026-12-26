@@ -511,3 +511,28 @@ fn a_passer_by_in_the_same_clothes_is_not_the_suspect() {
     show(&mut *officer, 0, &passer);
     assert_eq!(think(&mut *officer, 0, 0.0).0.stance, stance("searching"));
 }
+
+#[test]
+fn an_officer_goes_after_who_fires_or_hits_it() {
+    let world = world();
+    for (sense, chased) in [
+        (Sense::Sight, true),
+        (Sense::Pain, true),
+        (Sense::Hearing, false),
+    ] {
+        let mut officer = world.character(0);
+        officer.notice(Tick(0), &me(0.0), &body(1, "player", "firing", 30.0), sense);
+        let (order, words) = think(&mut *officer, 0, 0.0);
+        assert_eq!(order.stance == stance("pursuing"), chased, "{sense:?}");
+        assert_eq!(words.iter().any(|word| is(word, "weapon_seen")), chased);
+    }
+}
+
+#[test]
+fn who_fires_is_never_caught_with_a_weapon_in_hand() {
+    let world = world();
+    let mut officer = world.character(0);
+    let sees = |_| Some(body(1, "player", "firing", 1.0));
+    let caught = ticks_of(&mut *officer, "suspect_caught", (20 * SECOND, 1), sees);
+    assert_eq!(caught, []);
+}

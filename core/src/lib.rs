@@ -2,14 +2,16 @@
 
 pub mod ai;
 mod entity;
+mod shot;
 mod space;
 mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
+pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
 pub use universe::{
-    Character, Description, Errand, ErrandId, ErrandKind, Go, LookId, Order, Places, Sense, Sight,
-    Signs, TopicId, Universe, Word,
+    Ability, Character, Description, Errand, ErrandId, ErrandKind, Go, LookId, Order, Places,
+    Sense, Sight, Signs, TopicId, Universe, Word,
 };
 
 pub const TICKS_PER_SECOND: u64 = 20;

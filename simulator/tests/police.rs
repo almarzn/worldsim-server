@@ -6,13 +6,13 @@ use std::{
 };
 
 use worldsim_bus::{Faults, MemoryNetwork, MemoryWorldBus, Reader, WorldBus};
-use worldsim_core::{EntityId, EntityState, StanceId, Tick, Universe, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Shots, StanceId, Tick, Universe, Vec3, Wish};
 use worldsim_urban_police::{Level, Police};
 use worldsim_urban_rules::{ERRANDS, KINDS, STANCES, TOPICS, Urban};
 use worldsim_world_messages::{
     CharacterId, Ending, Filter, IntentionId, Name, Timestamp, WorldMessage, WorldNews,
 };
-use worldsim_zone_server::{Body, Input, Link, Simulation, load_world};
+use worldsim_zone_server::{Blow, Body, Input, Link, Simulation, load_world};
 
 const TICK: Duration = Duration::from_millis(50);
 const SECOND: u64 = 20;
@@ -64,6 +64,7 @@ impl Town {
             sequence: 0,
             seen: simulation.tick(),
             wish: Wish::STAY,
+            shots: Shots::default(),
         };
         simulation.enter(&input, Vec3::default());
         let mut town = Self {
@@ -98,6 +99,7 @@ impl Town {
             sequence: self.sequence,
             seen: self.simulation.tick(),
             wish,
+            shots: Shots::default(),
         };
         self.link.before(&mut self.simulation, self.clock);
         self.simulation.step(Tick(self.clock.0 / 50), &[input]);
@@ -274,4 +276,28 @@ fn a_weapon_drawn_again_after_a_catch_brings_the_police_back() {
     let sent = town.sent.len();
     let back = |town: &Town| town.level().is_some() && town.sent.len() > sent;
     assert!(town.until(5, armed(), back));
+}
+
+#[test]
+fn another_officer_takes_over_from_one_who_is_killed() {
+    let mut town = Town::new(20, HONEST);
+    assert!(town.until(30, armed(), |town| !town.sent.is_empty() && town.busy() > 0));
+    let victims: BTreeSet<CharacterId> = town.sent.values().copied().collect();
+    let blows: Vec<Blow> = victims
+        .iter()
+        .map(|officer| Blow {
+            by: SUSPECT,
+            target: EntityId(officer.0),
+            harm: 100,
+        })
+        .collect();
+    town.simulation.strike(&blows);
+    let sent = town.sent.len();
+    let others = |town: &Town| {
+        let mut sent = town.sent.values();
+        sent.any(|officer| !victims.contains(officer))
+    };
+    assert!(town.until(60, armed(), others), "{sent} sent");
+    assert!(town.until(300, Wish::STAY, |town| town.level().is_none()));
+    assert!(town.until(60, Wish::STAY, |town| town.busy() == 0));
 }

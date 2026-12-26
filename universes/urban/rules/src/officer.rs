@@ -15,8 +15,8 @@ use worldsim_core::{
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
 use crate::{
-    ARMED, OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
-    WEAPON_SEEN, ticks,
+    OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
+    WEAPON_SEEN, holds_weapon, ticks,
 };
 
 /// Meters per second.
@@ -260,7 +260,7 @@ impl Officer {
 
     /// Whether it lets be whoever it saw like this.
     fn lets_be(&self, now: Tick, sight: &Sight) -> bool {
-        sight.stance != ARMED
+        !holds_weapon(sight.stance)
             && self
                 .caught
                 .is_some_and(|(who, until)| who == described(sight) && now < until)
@@ -268,7 +268,7 @@ impl Officer {
 
     /// Whether it has had the suspect within reach for long enough.
     fn catches(&mut self, now: Tick, own: &EntityState, suspect: &Sight) -> bool {
-        let held = suspect.stance != ARMED
+        let held = !holds_weapon(suspect.stance)
             && now.0.saturating_sub(suspect.at.0) <= OUT_OF_HAND
             && flat(own.position, suspect.place) <= HELD_WITHIN;
         if !held {
@@ -338,7 +338,7 @@ impl Officer {
             && rested
         {
             self.words.say(Word::News {
-                topic: if sight.stance == ARMED {
+                topic: if holds_weapon(sight.stance) {
                     WEAPON_SEEN
                 } else {
                     SUSPECT_SEEN
@@ -356,14 +356,14 @@ impl Character for Officer {
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
-        if other.kind == OFFICER || sense != Sense::Sight {
+        if other.kind == OFFICER || sense == Sense::Hearing {
             return;
         }
         let seen = Description {
             kind: other.kind,
             look: look_of(other),
         };
-        let armed = other.stance == ARMED;
+        let armed = sense == Sense::Pain || holds_weapon(other.stance);
         if !(armed || self.wanted() == Some(seen)) {
             return;
         }

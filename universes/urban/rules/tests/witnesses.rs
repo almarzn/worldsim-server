@@ -229,3 +229,28 @@ fn an_outfit_stays_and_only_people_wear_one() {
         "{worn:?}"
     );
 }
+
+#[test]
+fn a_shot_is_a_weapon_and_one_that_is_only_heard_cannot_be_described() {
+    let world = world();
+    let seed = caller(&world, "fleeing");
+    let shot = body(1, "player", "firing", 10.0);
+    let lived = |senses: &'static [(u64, Sense)]| {
+        let mut character = world.character(seed);
+        live(&mut *character, (0, 30 * SECOND), |now| {
+            let felt = senses.iter().filter(|(at, _)| *at == now);
+            felt.map(|&(_, sense)| (shot, sense)).collect()
+        })
+    };
+    let (_, words) = lived(&[(0, Sense::Sight)]);
+    assert_eq!(words.len(), 1);
+    assert!(is(&words[0].1, "weapon_reported"));
+    for unseen in [&[(0, Sense::Hearing)], &[(0, Sense::Pain)]] {
+        let (orders, words) = lived(unseen);
+        assert_eq!(orders[0].stance, stance("fleeing"));
+        assert_eq!(words, []);
+    }
+    let (orders, _) = lived(&[(0, Sense::Sight), (60, Sense::Hearing)]);
+    let expected: Vec<usize> = (40..60).chain(100..=160).collect();
+    assert_eq!(calling(&orders), expected);
+}

@@ -20,14 +20,15 @@ pub const KINDS: [&str; 4] = ["unknown", "player", "pedestrian", "officer"];
 
 /// The name of each [`StanceId`](worldsim_core::StanceId), in order.
 ///
-/// `armed` holds a weapon in plain sight. `fleeing` runs and screams, `hurrying` runs without a sound. `calling` tells
-/// of a weapon. `searching` and `pursuing` are an officer after someone.
-pub const STANCES: [&str; 8] = [
+/// `armed` holds a weapon in plain sight, and `firing` has just fired it. `fleeing` runs and screams, `hurrying` runs
+/// without a sound. `calling` tells of a weapon. `searching` and `pursuing` are an officer after someone.
+pub const STANCES: [&str; 9] = [
     "usual",
     "armed",
     "fleeing",
     "hurrying",
     "confronting",
+    "firing",
     "calling",
     "searching",
     "pursuing",
@@ -70,6 +71,7 @@ const ARMED: StanceId = StanceId(number(&STANCES, "armed"));
 const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
 const HURRYING: StanceId = StanceId(number(&STANCES, "hurrying"));
 const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
+const FIRING: StanceId = StanceId(number(&STANCES, "firing"));
 const CALLING: StanceId = StanceId(number(&STANCES, "calling"));
 const SEARCHING: StanceId = StanceId(number(&STANCES, "searching"));
 const PURSUING: StanceId = StanceId(number(&STANCES, "pursuing"));
@@ -81,6 +83,11 @@ const WEAPON_SEEN: TopicId = TopicId(number(&TOPICS, "weapon_seen"));
 const SUSPECT_SEEN: TopicId = TopicId(number(&TOPICS, "suspect_seen"));
 const SUSPECT_CAUGHT: TopicId = TopicId(number(&TOPICS, "suspect_caught"));
 const SEARCH: ErrandKind = ErrandKind(number(&ERRANDS, "search"));
+
+/// Whether whoever stands like this has a weapon in hand.
+fn holds_weapon(stance: StanceId) -> bool {
+    stance == ARMED || stance == FIRING
+}
 
 /// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
 const fn number(names: &[&str], wanted: &str) -> u16 {

@@ -18,6 +18,7 @@ pub struct Health(u8);
 
 impl Health {
     pub const FULL: Self = Self(100);
+    pub const NONE: Self = Self(0);
 
     /// `None` above 100.
     pub fn new(percent: u8) -> Option<Self> {
@@ -26,6 +27,12 @@ impl Health {
 
     pub fn percent(self) -> u8 {
         self.0
+    }
+
+    /// What is left once `harm` percent of a whole one are taken.
+    #[must_use]
+    pub fn less(self, harm: u8) -> Self {
+        Self(self.0.saturating_sub(harm))
     }
 }
 

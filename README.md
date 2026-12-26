@@ -52,7 +52,7 @@ To work from [claude.ai/code](https://claude.ai/code) or the mobile app instead:
 mise run play
 ```
 
-It starts a zone server, a gateway, the police, 40 bots, 150 passers-by and a web page on <http://127.0.0.1:8080>. Walk with the arrow keys or WASD. Press F to draw a weapon, and see who runs, who calls and who comes for you. To be left alone, put it away and stay out of sight. Ctrl-C stops everything.
+It starts a zone server, a gateway, the police, 40 bots, 150 passers-by and a web page on <http://127.0.0.1:8080>. Walk with the arrow keys or WASD. Press F to draw a weapon, and see who runs, who calls and who comes for you. Click to fire at a point, or hold Space to fire where you look. To be left alone, put it away and stay out of sight. Ctrl-C stops everything.
 
 - `mise run play montpellier.world` plays on the real city. The next section says how to prepare it.
 - `--bots 200` changes the number of bots, and `--characters 500` the number of passers-by.

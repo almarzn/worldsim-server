@@ -59,10 +59,10 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |
 | `intention`, the module side | `world-messages/src/open_intentions.rs` | `92b3732` |
 | `intention`, the zone side | `Intention::duty_at` and `Intention::end_forgotten_at` in `world-messages/src/message.rs`, run by `bus/tests/intentions.rs` | `92b3732` |
-| `gateway`, the gateway side, without shots, crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `62ee8e5` |
-| `gateway`, the client: `See`, `Reconnect` and `SendAgain`, without shots | `network/src/client.rs` | `62ee8e5` |
-| `gateway`, the zone side, without shots, crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then | `zone-server/src/simulation.rs` | `62ee8e5` |
-| `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `62ee8e5` |
+| `gateway`, the gateway side, without crossings nor the store: `Look` has no code, a gateway knows one zone | `gateway/src/lib.rs`, `gateway/src/round.rs` | `9024727` |
+| `gateway`, the client: `See`, `Reconnect` and `SendAgain` | `network/src/client.rs` | `9024727` |
+| `gateway`, the zone side, without crossings nor the store. So a new server does not know the last connection: the code is `broken-old-connection` until then. An answered shot is not always fired: the zone drops one that is too late, one too many, or one from a player who cannot fire. `ShotsHappen` does not cover that | `zone-server/src/simulation.rs`, `zone-server/src/player.rs` | `9024727` |
+| `connection` | `from_zone`, `from_player`, `take_over`, `raise` and `forget` in `gateway/src/lib.rs`, `hear` and `controller` in `gateway/src/round.rs`, `step` and `remove_silent` in `zone-server/src/simulation.rs` | `9024727` |
 | `intention`, the zone side, without saving nor crossings: a new server has new characters | `zone-server/src/link.rs`, played by `zone-server/tests/link.rs` | `a4eda66` |
 | `stream-memory` | `Police::run`, `hear`, `record`, `hear_outcome` and `forget` in `universes/urban/modules/police/src/lib.rs` | `ba53c77` |
 | `case-level` | `Police::note` in `universes/urban/modules/police/src/lib.rs`, `Case::needs_note` and `Case::add` in `cases.rs`. `a_long_case_is_as_bad_after_restarts` plays it | `33b0993` |

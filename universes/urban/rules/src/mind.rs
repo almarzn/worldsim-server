@@ -5,19 +5,27 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Sense, Sight, Signs,
-    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
+    Ability, Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Sense, Sight,
+    Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::officer::Officer;
 use crate::{
-    ARMED, BELIEVED, CALLING, CONFRONTING, ERRANDS, FLEEING, HURRYING, OUTFITS, PEDESTRIAN, PLAYER,
-    Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, worst,
+    ARMED, BELIEVED, CALLING, CONFRONTING, ERRANDS, FIRING, FLEEING, HURRYING, OUTFITS, PEDESTRIAN,
+    PLAYER, Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World, holds_weapon,
+    worst,
 };
 
 /// Meters.
 const WEAPON_SEEN_FROM: f32 = 40.0;
+const SHOT_HEARD_FROM: f32 = 60.0;
 const SCREAM_HEARD_FROM: f32 = 15.0;
+
+const PISTOL_RANGE: f32 = 60.0;
+/// Percent of a whole health.
+const PISTOL_HARM: u8 = 34;
+/// Ticks.
+const PISTOL_COOLDOWN: u64 = 5;
 
 /// Meters per second.
 const STROLL_SPEED: f32 = 1.2;
@@ -57,6 +65,15 @@ impl Universe for Urban {
 
     fn player_stance(&self, wished: StanceId) -> StanceId {
         if wished == ARMED { ARMED } else { USUAL }
+    }
+
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        (own.stance == ARMED).then_some(Ability {
+            range: PISTOL_RANGE,
+            harm: PISTOL_HARM,
+            cooldown: PISTOL_COOLDOWN,
+            stance: FIRING,
+        })
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {
@@ -106,8 +123,15 @@ impl Universe for Urban {
 
     fn signs(&self, state: &EntityState) -> Signs {
         let mut signs = Signs::default();
+        // Whoever is down draws no attention.
+        if state.health.percent() == 0 {
+            return signs;
+        }
         if state.stance == ARMED {
             signs.seen = WEAPON_SEEN_FROM;
+        } else if state.stance == FIRING {
+            signs.seen = WEAPON_SEEN_FROM;
+            signs.heard = SHOT_HEARD_FROM;
         } else if state.stance == FLEEING {
             signs.heard = SCREAM_HEARD_FROM;
         }
@@ -229,8 +253,10 @@ impl Character for Townsperson {
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
-        let weapon = other.stance == ARMED && sense == Sense::Sight;
-        let (memory, certainty) = if weapon {
+        let threatens = sense == Sense::Pain
+            || other.stance == FIRING
+            || (other.stance == ARMED && sense == Sense::Sight);
+        let (memory, certainty) = if threatens {
             // Forgotten and seen again is new.
             self.witness.forget(&self.person.memory, now);
             (&mut self.person.memory, Score::ONE)
@@ -252,8 +278,11 @@ impl Character for Townsperson {
             at: now,
             certainty,
         });
-        if weapon {
+        if threatens {
             self.witness.last_weapon = Some(now);
+        }
+        // One who only hears a shot, or feels it, cannot say what the other looks like.
+        if holds_weapon(other.stance) && sense == Sense::Sight {
             let sight = sight_of(other, now);
             self.witness
                 .seen

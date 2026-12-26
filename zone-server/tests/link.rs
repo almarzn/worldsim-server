@@ -14,8 +14,8 @@ use std::{
 use common::{Random, still_world, walker};
 use worldsim_bus::{Faults, MemoryNetwork, MemoryWorldBus, Reader, WorldBus};
 use worldsim_core::{
-    Character, EntityId, EntityState, Errand, ErrandId, ErrandKind, Go, KindId, LookId, Order,
-    Sense, Sight, Signs, StanceId, Tick, TopicId, Universe, Vec3, Word,
+    Ability, Character, EntityId, EntityState, Errand, ErrandId, ErrandKind, Go, KindId, LookId,
+    Order, Sense, Sight, Signs, StanceId, Tick, TopicId, Universe, Vec3, Word,
 };
 use worldsim_world_messages::{
     CharacterId, Ending, Event, EventType, Filter, Intention, IntentionId, IntentionType,
@@ -49,6 +49,10 @@ impl Apiary {
 }
 
 impl Universe for Apiary {
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
+    }
+
     fn player(&self) -> KindId {
         KindId(1)
     }
@@ -576,6 +580,10 @@ fn one_that_comes_again_does_not_start_again() {
 fn a_universe_with_a_bad_name_is_refused_at_start_up() {
     struct Loud;
     impl Universe for Loud {
+        fn ability(&self, _: &EntityState) -> Option<Ability> {
+            None
+        }
+
         fn player(&self) -> KindId {
             KindId(1)
         }

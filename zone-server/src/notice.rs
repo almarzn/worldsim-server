@@ -19,7 +19,7 @@ const RAYS: usize = 4;
 /// fits the description.
 const RAYS_FOR_OTHERS: usize = 2;
 /// The side of a cell, in meters.
-const CELL: f32 = 16.0;
+pub(crate) const CELL: f32 = 16.0;
 /// Entities noticed from farther than this are few, and every look goes through them all.
 const FAR: f32 = 64.0;
 /// From how far one who seeks someone notices whoever fits, whatever their signs.
@@ -53,7 +53,13 @@ pub(crate) struct Noteworthy {
     sought: Vec<((Description, Cell), Shown)>,
 }
 
-fn along(value: f32) -> i32 {
+/// The eyes of a body that stands on `feet`.
+pub(crate) fn eyes(body: Body, feet: Vec3) -> Vec3 {
+    Vec3::new(feet.x, feet.y, feet.z + body.height() * EYES)
+}
+
+/// The row or column of the cell that `value` is in.
+pub(crate) fn along(value: f32) -> i32 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a map is a few kilometers wide"
@@ -239,11 +245,10 @@ impl Noteworthy {
                 glimpses.select_nth_unstable_by(RAYS - 1, first);
             }
         }
-        let eyes = |feet: Vec3| Vec3::new(feet.x, feet.y, feet.z + body.height() * EYES);
         for (number, glimpse) in glimpses.into_iter().enumerate() {
             let seen = number < RAYS
                 && collisions
-                    .first_hit(eyes(own.position), eyes(glimpse.state.position))
+                    .first_hit(eyes(body, own.position), eyes(body, glimpse.state.position))
                     .is_none();
             if seen {
                 notice(glimpse.state, Sense::Sight);

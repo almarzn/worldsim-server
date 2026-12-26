@@ -5,19 +5,25 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
-    Universe, Vec3,
+    Ability, Character, EntityId, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId,
+    Tick, Universe, Vec3,
 };
 
 use crate::{
-    BLADE_DRAWN, CONFRONTING, FLEEING, GUARD, Knows, Medieval, PLAYER, USUAL, VILLAGER, Villager,
-    World,
+    BLADE_DRAWN, CONFRONTING, FLEEING, GUARD, Knows, Medieval, PLAYER, STRIKING, USUAL, VILLAGER,
+    Villager, World,
 };
 
 /// Meters.
 const BLADE_SEEN_FROM: f32 = 30.0;
 /// Meters: how near a guard comes with its bow.
 const BOW_RANGE: f32 = 15.0;
+
+const SWORD_REACH: f32 = 2.0;
+/// Percent of a whole health.
+const SWORD_HARM: u8 = 40;
+/// Ticks.
+const SWORD_COOLDOWN: u64 = 12;
 
 /// Meters per second.
 const WALK_SPEED: f32 = 1.3;
@@ -72,6 +78,15 @@ impl Universe for Medieval {
         }
     }
 
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        (own.stance == BLADE_DRAWN).then_some(Ability {
+            range: SWORD_REACH,
+            harm: SWORD_HARM,
+            cooldown: SWORD_COOLDOWN,
+            stance: STRIKING,
+        })
+    }
+
     fn character(&self, seed: u64) -> Box<dyn Character> {
         let mut dice = Dice(seed);
         // One in ten keeps watch.
@@ -95,7 +110,7 @@ impl Universe for Medieval {
 
     fn signs(&self, state: &EntityState) -> Signs {
         let mut signs = Signs::default();
-        if state.stance == BLADE_DRAWN {
+        if state.stance == BLADE_DRAWN || state.stance == STRIKING {
             signs.seen = BLADE_SEEN_FROM;
         }
         signs
@@ -131,7 +146,8 @@ impl Character for Inhabitant {
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
-        if other.stance != BLADE_DRAWN || sense != Sense::Sight {
+        let drawn = other.stance == BLADE_DRAWN || other.stance == STRIKING;
+        if sense != Sense::Pain && !(drawn && sense == Sense::Sight) {
             return;
         }
         let (from, place) = (own.position, other.position);

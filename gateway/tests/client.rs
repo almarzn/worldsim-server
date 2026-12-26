@@ -3,11 +3,11 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3};
+use worldsim_core::{EntityId, EntityState, Health, KindId, ShotNumber, StanceId, Tick, Vec3};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
-    Client, Connection, Datagrams, Faults, FromZone, MemoryNetwork, MemorySocket, ToZone,
-    ZoneEntity,
+    Client, Connection, Controlled, Datagrams, Faults, FromZone, MemoryNetwork, MemorySocket,
+    ToZone, ZoneEntity,
 };
 
 const STEP: Duration = Duration::from_millis(10);
@@ -210,9 +210,13 @@ impl Zone {
         let entity = &mut self.entities[found];
         if entity
             .controlled
-            .is_none_or(|held| (connection, sequence) > held)
+            .is_none_or(|held| (connection, sequence) > (held.connection, held.sequence))
         {
-            entity.controlled = Some((connection, sequence));
+            entity.controlled = Some(Controlled {
+                connection,
+                sequence,
+                shot: ShotNumber(0),
+            });
         }
     }
 }

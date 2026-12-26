@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use common::{Block, still_world, walker};
 use worldsim_core::{
-    Character, Description, EntityId, EntityState, Go, KindId, LookId, Order, Sense, Signs,
-    StanceId, Tick, Universe, Vec3, Wish,
+    Ability, Character, Description, EntityId, EntityState, Go, KindId, LookId, Order, Sense,
+    Shots, Signs, StanceId, Tick, Universe, Vec3, Wish,
 };
 use worldsim_zone_server::{FIRST_CHARACTER, Input, Simulation};
 
@@ -42,6 +42,10 @@ struct Crowd {
 }
 
 impl Universe for Crowd {
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
+    }
+
     fn player(&self) -> KindId {
         PLAYER
     }
@@ -161,6 +165,7 @@ fn one_look(
             sequence: 1,
             seen: Tick(0),
             wish: Wish::STAY.with_stance(StanceId(placed.stance)),
+            shots: Shots::default(),
         })
         .collect();
     for (input, placed) in inputs.iter().zip(placed) {
