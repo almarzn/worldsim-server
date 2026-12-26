@@ -28,5 +28,8 @@ worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
 worldsim-zones = { version = "0.1.0", path = "../zones" }
 worldsim-zone-server = { version = "0.1.0", path = "../zone-server" }
 
+[dev-dependencies]
+worldsim-urban-police = { version = "0.1.0", path = "../universes/urban/modules/police" }
+
 [lints]
 workspace = true

@@ -19,6 +19,8 @@ pub enum Layer {
     Mapping,
     FastRules,
     SlowModule,
+    /// The small program that connects one slow module to the bus.
+    ModuleProgram,
     ZoneProgram,
     EdgeProgram,
     Bench,
@@ -37,6 +39,7 @@ impl Layer {
             ["mapping"] => Some(Self::Mapping),
             ["universes", _, "rules"] => Some(Self::FastRules),
             ["universes", _, "modules", _] => Some(Self::SlowModule),
+            ["universes", _, "programs", _] => Some(Self::ModuleProgram),
             ["zone-server"] => Some(Self::ZoneProgram),
             ["gateway" | "coordinator"] => Some(Self::EdgeProgram),
             ["simulator"] => Some(Self::Bench),
@@ -48,14 +51,15 @@ impl Layer {
     /// The layers whose crates this layer may depend on, for every kind of dependency.
     fn may_depend_on(self) -> &'static [Self] {
         use Layer::{
-            Bench, Contract, EdgeProgram, FastRules, IoPart, Kernel, Mapping, SlowModule, TickPart,
-            ZoneProgram,
+            Bench, Contract, EdgeProgram, FastRules, IoPart, Kernel, Mapping, ModuleProgram,
+            SlowModule, TickPart, ZoneProgram,
         };
         match self {
             Self::Contract | Self::Kernel | Self::Harness => &[],
             Self::TickPart | Self::Mapping | Self::FastRules => &[Kernel],
             Self::IoPart => &[Kernel, Contract],
             Self::SlowModule => &[Contract],
+            Self::ModuleProgram => &[Contract, IoPart, SlowModule],
             Self::ZoneProgram => &[Kernel, Contract, TickPart, IoPart, Mapping, FastRules],
             Self::EdgeProgram => &[Kernel, Contract, TickPart, IoPart],
             Self::Bench => &[
@@ -66,6 +70,7 @@ impl Layer {
                 Mapping,
                 FastRules,
                 SlowModule,
+                ModuleProgram,
                 ZoneProgram,
                 EdgeProgram,
                 Bench,
@@ -84,6 +89,7 @@ impl Layer {
             | Self::IoPart
             | Self::Mapping
             | Self::SlowModule
+            | Self::ModuleProgram
             | Self::ZoneProgram
             | Self::EdgeProgram
             | Self::Bench

@@ -2598,6 +2598,7 @@ dependencies = [
  "worldsim-gateway",
  "worldsim-navigation",
  "worldsim-network",
+ "worldsim-urban-police",
  "worldsim-urban-rules",
  "worldsim-world-messages",
  "worldsim-zone-server",
@@ -2623,6 +2624,18 @@ version = "0.1.0"
 [[package]]
 name = "worldsim-urban-police"
 version = "0.1.0"
+dependencies = [
+ "worldsim-world-messages",
+]
+
+[[package]]
+name = "worldsim-urban-police-program"
+version = "0.1.0"
+dependencies = [
+ "worldsim-bus",
+ "worldsim-urban-police",
+ "worldsim-world-messages",
+]
 
 [[package]]
 name = "worldsim-urban-rules"
@@ -2646,10 +2659,12 @@ name = "worldsim-zone-server"
 version = "0.1.0"
 dependencies = [
  "shuttle",
+ "worldsim-bus",
  "worldsim-core",
  "worldsim-navigation",
  "worldsim-network",
  "worldsim-urban-rules",
+ "worldsim-world-messages",
 ]
 
 [[package]]

@@ -994,15 +994,19 @@ function look(kind, stance, small) {
   let color = colors.stranger;
   if (who === "player") [radius, color] = [small + 1, colors.other];
   if (who === "pedestrian") [radius, color] = [small * 0.8, colors.passer];
+  if (who === "officer") [radius, color] = [small, colors.officer];
   let mark = "";
   if (how === "armed" || how === "firing") mark = how;
   if (how === "fleeing" || how === "hurrying") [mark, color] = ["running", colors.running];
   if (how === "confronting") [mark, color] = ["confronting", colors.confronting];
+  if (how === "calling") mark = "calling";
+  if (how === "searching") mark = "confronting";
+  if (how === "pursuing") mark = "running";
   return { radius: Math.round(radius * 2) / 2, color, mark };
 }
 
 // How far each mark goes from the center, in radii.
-const REACH = { "": 1.85, armed: 3.3, firing: 6, running: 2.9, confronting: 1.85 };
+const REACH = { "": 1.85, armed: 3.3, firing: 6, running: 2.9, confronting: 1.85, calling: 2.6 };
 
 function sprite(direction, { radius, color, mark }) {
   const key = `${color} ${radius} ${mark} ${ratio} ${direction}`;
@@ -1051,6 +1055,14 @@ function sprite(direction, { radius, color, mark }) {
     target.beginPath();
     target.arc(0, 0, radius * 1.7, -1.1, 1.1);
     target.stroke();
+  } else if (mark === "calling") {
+    target.strokeStyle = color;
+    target.lineWidth = 1.5;
+    for (const far of [1.7, 2.4]) {
+      target.beginPath();
+      target.arc(0, 0, radius * far, 0, 2 * Math.PI);
+      target.stroke();
+    }
   }
   sprites.set(key, picture);
   return picture;
@@ -1232,13 +1244,15 @@ function write(now) {
   light.classList.toggle("on", connected && state.silent < 1000);
   if (connected) {
     const count = (kind) => state.others.filter((other) => names.kinds[other[7]] === kind).length;
-    const [players, passers, cars] = [count("player"), count("pedestrian"), count("car")];
-    const strangers = state.others.length - players - passers - cars;
+    const [players, passers, officers, cars] = ["player", "pedestrian", "officer", "car"].map(count);
+    const strangers = state.others.length - players - passers - officers - cars;
     const many = (number, word) => `${number} ${word}${number > 1 ? "s" : ""}`;
     const parts = ["Connecté"];
     if (state.own) parts.push(`santé ${state.own[7]} %`);
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
-    parts.push(many(players, "joueur"), many(passers, "passant"), many(cars, "voiture"));
+    parts.push(many(players, "joueur"), many(passers, "passant"));
+    if (officers > 0) parts.push(many(officers, "agent"));
+    parts.push(many(cars, "voiture"));
     if (strangers > 0) parts.push(many(strangers, "autre"));
     parts.push(`${newStates.length} états/s`);
     // A narrow screen breaks the line between two figures, never inside one.
@@ -1279,7 +1293,7 @@ function fit() {
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "car", "windshield", "running", "confronting", "ring", "ink", "flash", "bad"]) {
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "car", "windshield", "running", "confronting", "officer", "ring", "ink", "flash", "bad"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
   sprites.clear();

@@ -23,6 +23,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
 | `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of the deciding server breaks this in two ways that the design accepts | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
+| `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
+| `case-level/` | How bad a case is outlives the module that decided it, even when the cause is too old to be read again | A new instance reads 4 steps back, notes every 2 steps, an outage of 2 steps, 3 restarts, 14 steps |
 
 Each variant removes one precaution:
 
@@ -157,6 +159,15 @@ Each variant removes one precaution:
 | `broken-publish-first` | A zone saves the character before it publishes the outcome | A crash undoes what the module was told |
 | `broken-send-once` | A zone publishes the outcome until the bus has it | The module counts expired for something done |
 | `broken-silent-heir` | The next server publishes the outcome that it finds in the character | The same |
+| `broken-send-at-once` | A new module without a database sends nothing before it has caught up | It sends a second intention to a character that already has one |
+| `broken-forget-own` | It also reads its own intentions again | The same |
+| `broken-read-from-now` | It reads as far back as the longest lifetime | The same |
+| `broken-drop-early` | It keeps an outcome that comes before its intention | It takes an intention that ended for one that goes on |
+| `broken-no-catch-up`, also in `stream-memory` | It reads what the bus holds before it takes silence for an answer | It counts as expired what was done |
+| `broken-wait-for-ever` | Silence after the deadline counts as expired | The intention stays open for good |
+| `broken-no-note` | A module without a database notes in the stream how bad a case is | A new instance takes it for a lesser one |
+| `broken-noted-once` | It notes it again from time to time | The same, later |
+| `broken-noted-too-late` | The time between two notes, plus an outage, is less than what a new instance reads again | The same |
 | `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
 | `broken-old-state` | After the answer, only states of the other ride as new as the answer count | An older state shows a crash that is over, and it counts again |
 | `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
