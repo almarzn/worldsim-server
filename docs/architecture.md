@@ -76,8 +76,8 @@ Each part of the core is behind an interface and can be replaced alone.
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
 | Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and for contacts with the ground and the walls. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
 | Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
-| Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls and ground, or limits of speed alone. |
-| Crashes | Says when two rides crash, and what it does to them | Two, written for the project: flat boxes that push each other, or ghosts that go through each other, as in some races |
+| Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls, ground and gravity, or limits of speed alone. |
+| Crashes | Says when two rides crash, and what it does to them | Two, written for the project: upright boxes that push each other, or ghosts that go through each other, as in some races |
 | AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -181,7 +181,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **The universe says what, the zone server says how.** A character orders “away from there, at 4 m/s”. The zone server finds the way, walks the body around the walls and decides what the character can notice. So a universe knows no wall and no path, and the zone server does not know why anyone runs.
 
-**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean, with one exception: at 0 health, the zone server lays the entity down, whatever the universe. Its state also says which ride it is in, if any: a client then draws the ride alone. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
+**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean, with one exception: at 0 health, the zone server lays the entity down, whatever the universe. Its state also says which ride it is in, if any: a client then draws the ride alone. That of a ride says how it leans. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
 
 **Characters notice little, on purpose.** Each one looks around and thinks 5 times per second within 100 m of a player, and twice per second far from all of them, by turns. In between, it carries out its last order. So where the rules of a state tree say one tick, count one turn: 4 ticks near a player, 10 far from all of them. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not, and thinks at once. One look casts 4 rays at most, and of those that it only hears, it reports the 8 clearest in each stance: in a battle everybody is loud, and screams nearby do not drown a shot. Also, a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
 
@@ -204,7 +204,7 @@ Each of these times is up to 10 s longer for some, so that a crowd does not go i
 
 The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
 
-**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player who is near gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk, and can be hit. It gets out beside the ride, once that is slow enough. The universe says for each ride from how near and up to which speed one gets in and out, how fast it must go to harm or kill someone, and whether one can fire from it. In both universes so far, nobody does. A shot aimed before one gets in or out is not fired after. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long. When they touch, both are pushed, see [Crashes](#crashes).
+**Players drive rides of their own.** As many as `--rides` says stand beside the lanes nearest the start, out of the way of the traffic. A player who is near gets in, one per ride. How the driving is checked is under [Driving](#driving). The driver does not walk, and can be hit. It gets out beside the ride, once that is slow enough and on the ground. The universe says for each ride from how near and up to which speed one gets in and out, how fast it must go to harm or kill someone, and whether one can fire from it. In both universes so far, nobody does. A shot aimed before one gets in or out is not fired after. Two minutes after its driver left, a ride goes back to its place. The traffic never passes through these rides: it waits, however long. When they touch, both are pushed, see [Crashes](#crashes).
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -644,7 +644,7 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 **A ledge holds a ride until all of it is over.** While a corner of the ride still stands on the top, the zone keeps it up there. Below, a part of it would be inside the ledge, and the physics engine of the client would push it out again and again. What it falls faster does not count as a gain of its engine, as long as gravity can do it.
 
-**`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
+**`placed` says which decision a motion starts from.** It is the tick at which the zone last decided by itself where the ride is: when the driver got in, or at a correction. A ride that falls because its driver is silent keeps its number, and the next motion is judged from where it fell. Every motion repeats it, and the zone ignores a motion with another one. Otherwise the motions that were on their way would undo the correction.
 
 | Precaution | Without it |
 | --- | --- |
@@ -719,7 +719,7 @@ The server decides when something starts, who wins and where everyone ends up. C
 
 | Family | Examples | Duration | What the server sends |
 | --- | --- | --- | --- |
-| Movement | Walk, run, drive, fall | None | Position, speed and stance, continuously. The client picks the animation that fits |
+| Movement | Walk, run, drive, fall | None | Position, speed, stance and how a ride leans, continuously. The client picks the animation that fits |
 | Action | Open a door, reload, pull a driver out | Fixed, one per ID | Action ID, start tick, starting position |
 
 **One ID, one duration.** A version that lasts longer or shorter gets another ID.
@@ -849,7 +849,7 @@ The network will probably be the first limit. With 100 visible entities, 40 byte
 
 The first test is players at a constant speed: they must be seen at that same speed. A shot arrives in the tick when it is fired, so nothing flies: fast players stand in for projectiles, up to 100 m/s.
 
-**What a physics engine makes of it.** In `bench drive`, each client moves its ride with Rapier: a body on four springs, tires that slip, 120 steps per second. The zone has only its limits and its flat boxes. There are seven courses: flat, hills, bumps, jumps, swerves, walls that the drivers scrape along, and one where half of them go the wrong way. Another ride is drawn by the rule for a driver, up to 200 ms ahead of the newest state. The figures below are for 8 drivers on all seven, 160 minutes at the wheel for each connection.
+**What a physics engine makes of it.** In `bench drive`, each client moves its ride with Rapier: a body on four springs, tires that slip, 120 steps per second. The zone has only its limits and its upright boxes. There are seven courses: flat, hills, bumps, jumps, swerves, walls that the drivers scrape along, and one where half of them go the wrong way. Another ride is drawn by the rule for a driver, up to 200 ms ahead of the newest state. The figures below are for 8 drivers on all seven, 160 minutes at the wheel for each connection.
 
 | Connection | The zone is late | Others see a ride away from where it is | On the jumps, they see it too high or low, and lean wrong, 99% below | It shakes on their screens | A crash moves the client’s own ride | Crashes felt that the zone does not decide | Put back, per minute |
 | --- | --- | --- | --- | --- | --- | --- | --- |
