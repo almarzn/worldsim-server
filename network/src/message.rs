@@ -1,7 +1,7 @@
 use worldsim_core::{Board, EntityId, EntityState, Motion, ShotNumber, Shots, Tick, Wish};
 
 /// The version that a [`FromClient::Hello`] carries. A gateway refuses any other.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// One connection of one entity. Each new connection has a higher number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

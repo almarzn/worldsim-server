@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 
 use worldsim_core::{
-    Board, EntityId, Motion, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
+    Board, EntityId, Lean, Motion, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_navigation::Lane;
 
 use crate::{
     Body, Judge, Limits, World,
-    crash::{Placed, knock, slide, stands},
-    judge::clear,
+    crash::{Placed, falls, knock, slide, stands},
+    judge::{Leap, clear, down, flies},
     player::Player,
     random::Random,
     simulation::Pose,
@@ -68,13 +68,14 @@ struct Seat {
     pace: Vec3,
     /// The tick of its last motion, or else of boarding.
     heard: Tick,
+    leap: Leap,
 }
 
 struct Parked {
     at: Placed,
     /// Where others see it. Shots and characters go by it, motions and crashes do not.
     shown: RideState,
-    /// A crash pushed it, and its driver has not moved it since.
+    /// A crash pushed it or it was left in the air, and its driver has not moved it since.
     slides: bool,
     /// Where it was before the motion of this tick, if it made one.
     from: Option<Vec3>,
@@ -95,7 +96,7 @@ impl Parked {
 
 impl Parked {
     /// Shows the ride where it is, or where it gets to while the motions of its driver are late. It goes on along the
-    /// ground, up to the next wall.
+    /// ground or through the air, up to the next wall.
     fn go_on(&mut self, world: &World, tick: Tick) {
         let late = self
             .seat
@@ -117,6 +118,17 @@ impl Parked {
             state: self.shown,
             ..self.at
         };
+        let mut goes_up = shown;
+        goes_up.state.position = Vec3 {
+            z: at.z + shown.state.velocity.z.max(0.0) * TICK,
+            ..next
+        };
+        let in_the_air = |placed: &Placed| flies(world.collisions.as_ref(), placed);
+        if late <= GOES_ON && (in_the_air(&shown) || in_the_air(&goes_up)) {
+            falls(world, &mut shown);
+            self.shown = shown.state;
+            return;
+        }
         self.shown.velocity = velocity;
         if late <= GOES_ON && stands(world, &mut shown, next) {
             self.shown.position = shown.state.position;
@@ -243,6 +255,7 @@ impl Rides {
             position: lane.at(along),
             velocity: Vec3::default(),
             heading,
+            lean: Lean::default(),
         };
         let mut position = Placed {
             ride: *ride,
@@ -342,6 +355,7 @@ impl Rides {
             seat.placed = tick;
             seat.velocity = after.velocity;
             seat.pace = after.velocity;
+            seat.leap = Leap::thrown(&after);
         }
     }
 
@@ -394,6 +408,7 @@ impl Rides {
             let parked = &self.all[number];
             if player.board != Some(Board::In(id(number)))
                 && flat_speed(&parked.at.state) < LEAVES_BELOW
+                && !flies(world.collisions.as_ref(), &parked.at)
             {
                 self.get_out(world, body, number, player, tick);
             }
@@ -436,6 +451,7 @@ impl Rides {
                     velocity: Vec3::default(),
                     pace: Vec3::default(),
                     heard: tick,
+                    leap: Leap::new(&parked.at.state),
                 });
                 parked.at.state.velocity = Vec3::default();
                 self.drivers.insert(player_id, number);
@@ -452,11 +468,13 @@ impl Rides {
             return;
         };
         seat.bank = (seat.bank + 1.0).min(MOST_BANKED);
+        seat.leap.lasts(TICK);
         parked.from = None;
         let Some(mut motion) = motion.filter(|motion| motion.placed == seat.placed) else {
             seat.pace = toward(seat.pace, Vec3::default());
             if tick.0 - seat.heard.0 >= STOPS_AFTER && !parked.slides {
                 parked.at.state.velocity = Vec3::default();
+                parked.slides = flies(world.collisions.as_ref(), &parked.at);
             }
             return;
         };
@@ -467,9 +485,14 @@ impl Rides {
             velocity: seat.velocity,
             ..parked.at.state
         };
-        let cost = self
-            .judge
-            .judge(world, &parked.at.ride, &from, &mut motion, time);
+        let cost = self.judge.judge(
+            world,
+            &parked.at.ride,
+            &from,
+            &mut seat.leap,
+            &mut motion,
+            time,
+        );
         if let Some(cost) = cost {
             seat.bank = (seat.bank - cost / TICK).max(0.0);
             let was = parked.at.state.position;
@@ -485,12 +508,15 @@ impl Rides {
             parked.at.state.velocity =
                 believed(motion.velocity, seat.pace, parked.at.ride.top_speed);
             parked.at.state.heading = motion.heading;
+            parked.at.state.lean = motion.lean;
             seat.velocity = motion.velocity;
         } else {
             seat.velocity = Vec3::default();
             seat.pace = Vec3::default();
             parked.at.state.velocity = Vec3::default();
             seat.placed = tick;
+            seat.leap = Leap::new(&parked.at.state);
+            parked.slides = flies(world.collisions.as_ref(), &parked.at);
         }
     }
 
@@ -499,6 +525,8 @@ impl Rides {
         let parked = &mut self.all[number];
         parked.at.state.velocity = Vec3::default();
         parked.left = tick;
+        // It falls, or comes to rest on its springs.
+        parked.slides = true;
         if let Some(seat) = parked.seat.take() {
             self.drivers.remove(&seat.driver);
         }
@@ -517,11 +545,16 @@ impl Rides {
         let parked = &self.all[number];
         let aside = parked.at.ride.width / 2.0 + body.radius() + BESIDE;
         let past = parked.at.ride.length / 2.0 + body.radius() + BESIDE;
-        let middle = parked.at.state.position;
+        // Who is out in the air does not fall with the ride.
+        let mut on = parked.at;
+        if flies(world.collisions.as_ref(), &on) {
+            on.state.position = down(world.collisions.as_ref(), on.state.position);
+        }
+        let middle = on.state.position;
         let spot = [(0.0, aside), (0.0, -aside), (-past, 0.0), (past, 0.0)]
             .into_iter()
             .find_map(|(ahead, left)| {
-                let spot = parked.at.point(ahead, left);
+                let spot = on.point(ahead, left);
                 let spot = body.fits(world.collisions.as_ref(), spot)?;
                 in_reach(world, body, middle, spot).then_some(spot)
             });

@@ -14,7 +14,9 @@ use std::{
 };
 
 use play_support::{Server, TOP_SPEED};
-use worldsim_core::{Board, EntityId, EntityState, Health, KindId, Motion, StanceId, Tick, Vec3};
+use worldsim_core::{
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, StanceId, Tick, Vec3,
+};
 use worldsim_navigation::{Geometry, Mesh, Solid};
 use worldsim_network::{Faults, MemoryNetwork, MemorySocket};
 use worldsim_simulator::play::{
@@ -206,6 +208,7 @@ fn the_page_is_told_what_each_entity_is_how_it_holds_itself_and_how_healthy_it_i
         position: Vec3::new(1.0, 2.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     });
     let mut player = world.player(2, 1);
@@ -513,6 +516,7 @@ fn at_the_wheel() -> (World, Player) {
         position: Vec3::new(10.0, 20.0, 5.0),
         velocity: Vec3::new(1.0, 0.0, 0.5),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     });
     world.server.wheel = Some((RIDE, Tick(1)));

@@ -3,7 +3,9 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, ShotNumber, StanceId, Tick, Vec3};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Lean, ShotNumber, StanceId, Tick, Vec3,
+};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Client, Connection, Controlled, Datagrams, Faults, FromZone, MemoryNetwork, MemorySocket,
@@ -202,6 +204,7 @@ impl Zone {
                     position: Vec3::new(along, 0.0, 0.0),
                     velocity: Vec3::new(0.0, 0.0, 0.0),
                     heading: 0.0,
+                    lean: Lean::default(),
                     aboard: None,
                 },
                 controlled: None,

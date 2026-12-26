@@ -87,6 +87,7 @@ impl Universe for Urban {
             // One kind, one size: whoever draws it only knows the kind.
             length: 4.3,
             width: 1.8,
+            height: 1.5,
             top_speed: between(30.0, 42.0),
             gains: between(1.5, 2.5),
             brakes: between(2.5, 3.5),

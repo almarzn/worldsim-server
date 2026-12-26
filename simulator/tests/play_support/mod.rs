@@ -8,7 +8,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Tick, Vec3, Wish,
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, Shot, ShotNumber, Tick, Vec3, Wish,
 };
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
@@ -200,6 +200,7 @@ impl<D: Datagrams> Server<D> {
                     0.0,
                 ),
                 heading: player.wish.north().atan2(player.wish.east()),
+                lean: Lean::default(),
                 aboard: self.wheel.map(|(ride, _)| ride),
             })
             .chain(self.passers.iter().copied())

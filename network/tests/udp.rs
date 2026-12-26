@@ -1,6 +1,8 @@
 //! The real sockets, on the loopback.
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, ShotNumber, StanceId, Tick, Vec3};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Lean, ShotNumber, StanceId, Tick, Vec3,
+};
 use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromZone, MAX_DATAGRAM, Sequence, Udp, ZoneEntity,
     send_at_once,
@@ -62,6 +64,7 @@ fn a_burst_of_states_waits_for_a_gateway_that_does_not_read() {
                 position: Vec3::new(f32::from(n), 2000.0, 30.0),
                 velocity: Vec3::new(1.2, -0.7, 0.0),
                 heading: 2.0,
+                lean: Lean::default(),
                 aboard: None,
             },
             controlled: Some(Controlled {

@@ -22,7 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, Shots, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Lean, Shots, StanceId, Tick, Vec3, Wish,
+};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Datagrams, FromClient, FromZone, Sequence, Session, ToClient, Udp, VERSION, ZoneEntity,
@@ -156,6 +158,7 @@ fn world(count: u32, side: f32) -> Vec<ZoneEntity> {
                 position: Vec3::new(along() * side, along() * side, 30.0),
                 velocity: Vec3::new(1.2, -0.7, 0.0),
                 heading: 2.0,
+                lean: Lean::default(),
                 aboard: None,
             },
             controlled: None,

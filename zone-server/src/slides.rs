@@ -176,6 +176,7 @@ fn toward(state: &RideState, goal: &RideState) -> RideState {
         ),
         velocity: Vec3::new(east * per_second, north * per_second, 0.0),
         heading: state.heading + turn * share,
+        lean: goal.lean,
         ..*state
     }
 }

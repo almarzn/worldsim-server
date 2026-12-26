@@ -2,6 +2,7 @@
 
 pub mod ai;
 mod entity;
+mod lean;
 mod motion;
 mod shot;
 mod space;
@@ -9,6 +10,7 @@ mod traffic;
 mod universe;
 
 pub use entity::{EntityId, EntityState, Health, KindId, StanceId, Wish};
+pub use lean::Lean;
 pub use motion::{Board, Motion};
 pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};

@@ -7,7 +7,7 @@ use rapier3d::{
     control::{DynamicRayCastVehicleController, WheelTuning},
     prelude::*,
 };
-use worldsim_core::{EntityId, Vec3};
+use worldsim_core::{EntityId, Lean, Vec3};
 use worldsim_navigation::{Geometry, Solid};
 
 /// In seconds: 120 per second.
@@ -46,10 +46,11 @@ pub(crate) struct Controls {
 /// Where a ride is and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stance {
-    /// The point of the ground under its middle, when it stands.
+    /// The center of mass, brought down by [`STANDS`].
     pub(crate) position: Vec3,
     pub(crate) velocity: Vec3,
     pub(crate) heading: f32,
+    pub(crate) lean: Lean,
 }
 
 pub(crate) struct Vehicle {
@@ -70,8 +71,10 @@ fn point(v: Vector) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
 }
 
-fn turned(heading: f32) -> Rotation {
+fn turned(heading: f32, lean: Lean) -> Rotation {
     Rotation::from_rotation_z(heading)
+        * Rotation::from_rotation_y(-lean.pitch)
+        * Rotation::from_rotation_x(lean.roll)
 }
 
 impl Vehicle {
@@ -148,10 +151,15 @@ impl Vehicle {
     pub(crate) fn stance(&self) -> Stance {
         let body = self.body();
         let ahead = body.rotation() * Vector::X;
+        let left = body.rotation() * Vector::Y;
         Stance {
-            position: point(body.translation() - self.up() * STANDS),
+            position: point(body.translation() - Vector::Z * STANDS),
             velocity: point(body.linvel()),
             heading: ahead.y.atan2(ahead.x),
+            lean: Lean {
+                pitch: ahead.z.clamp(-1.0, 1.0).asin(),
+                roll: left.z.atan2(self.up().z),
+            },
         }
     }
 
@@ -167,20 +175,22 @@ impl Vehicle {
             .all(|wheel| !wheel.raycast_info().is_in_contact)
     }
 
-    /// Puts it on the ground there, as the ground leans. This is all that the zone says of a ride.
+    /// Puts it there. One that leans in no way is laid on the ground, if it is near enough to stand on it.
     pub(crate) fn place(&mut self, stance: &Stance) {
         let at = vector(stance.position);
-        let ray = Ray::new(at + Vector::Z * 2.0, -Vector::Z);
+        let ray = Ray::new(at + Vector::Z, -Vector::Z);
         let filter = QueryFilter::only_fixed();
         let ground = self
             .world
-            .cast_ray_and_get_normal(&ray, 4.0, true, filter)
+            .cast_ray_and_get_normal(&ray, 1.5, true, filter)
             .map(|(_, hit)| hit.normal)
+            .filter(|_| stance.lean == Lean::default())
             .filter(|normal| normal.z > 0.5)
             .unwrap_or(Vector::Z);
-        let rotation = Rotation::from_rotation_arc(Vector::Z, ground) * turned(stance.heading);
+        let rotation =
+            Rotation::from_rotation_arc(Vector::Z, ground) * turned(stance.heading, stance.lean);
         let body = &mut self.world.bodies[self.wheels.chassis];
-        body.set_position(Pose::from_parts(at + ground * STANDS, rotation), true);
+        body.set_position(Pose::from_parts(at + Vector::Z * STANDS, rotation), true);
         body.set_linvel(vector(stance.velocity), true);
         body.set_angvel(Vector::ZERO, true);
         self.steer = 0.0;
@@ -196,7 +206,10 @@ impl Vehicle {
             self.world.insert(free, hull(self.size))
         });
         let body = &mut self.world.bodies[body];
-        body.set_position(Pose::from_parts(at, turned(stance.heading)), true);
+        body.set_position(
+            Pose::from_parts(at, turned(stance.heading, stance.lean)),
+            true,
+        );
         body.set_linvel(vector(stance.velocity), true);
         body.set_angvel(Vector::ZERO, true);
     }

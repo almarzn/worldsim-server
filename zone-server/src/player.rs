@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Ability, Board, EntityId, EntityState, KindId, Motion, Shot, ShotNumber, Shots, StanceId,
+    Ability, Board, EntityId, EntityState, KindId, Lean, Motion, Shot, ShotNumber, Shots, StanceId,
     TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
 };
 
@@ -138,6 +138,7 @@ impl Player {
             position: self.pose.position,
             velocity: self.pose.velocity,
             heading: self.pose.heading,
+            lean: Lean::default(),
             aboard: None,
         }
     }

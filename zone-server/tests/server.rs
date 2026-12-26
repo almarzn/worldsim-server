@@ -10,7 +10,7 @@ mod common;
 use std::{net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
-use worldsim_core::{Board, EntityId, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
+use worldsim_core::{Board, EntityId, Lean, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
 use worldsim_navigation::{Lanes, Way};
 use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
@@ -159,7 +159,7 @@ fn a_wish_to_board_and_a_motion_reach_the_simulation_and_placed_comes_back() {
     assert_eq!(player.state.aboard, Some(ride.id));
     let placed = player.controlled.and_then(|by| by.placed).expect("placed");
     let to = Vec3::new(ride.position.x + 0.2, ride.position.y, 0.0);
-    let motion = Motion::new(placed, to, Vec3::default(), ride.heading);
+    let motion = Motion::new(placed, to, Vec3::default(), ride.heading, Lean::default());
     let (player, ride) = say(&mut server, 3, motion);
     assert!((ride.state.position.x - to.x).abs() < 0.01, "{ride:?}");
     assert_eq!(player.controlled.and_then(|by| by.placed), Some(placed));

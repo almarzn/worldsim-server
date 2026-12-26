@@ -1,4 +1,4 @@
-use crate::Vec3;
+use crate::{Lean, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityId(pub u64);
@@ -49,12 +49,14 @@ pub struct EntityState {
     pub kind: KindId,
     pub stance: StanceId,
     pub health: Health,
-    /// Where it touches the ground.
+    /// Where it touches the ground, or would if it was not in the air.
     pub position: Vec3,
     /// Meters per second.
     pub velocity: Vec3,
     /// Where it looks: radians from the east, counterclockwise.
     pub heading: f32,
+    /// How a ride leans. 0 for the others, who stand upright.
+    pub lean: Lean,
     /// The ride that it is in. It then moves as the ride does.
     pub aboard: Option<EntityId>,
 }

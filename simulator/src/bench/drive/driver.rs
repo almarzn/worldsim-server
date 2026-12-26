@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use worldsim_core::{EntityId, Motion, Tick, Vec3};
+use worldsim_core::{EntityId, Lean, Motion, Tick, Vec3};
 use worldsim_navigation::Geometry;
 use worldsim_network::{Client, Datagrams, FromClient, Sequence};
 
@@ -163,14 +163,14 @@ impl<D: Datagrams> Driver<D> {
         &self.way
     }
 
-    /// How high the newest state has another ride.
-    pub(crate) fn height(&self, other: EntityId) -> Option<f32> {
+    /// How another ride leans in the newest state.
+    pub(crate) fn lean(&self, other: EntityId) -> Option<Lean> {
         let sighting = self
             .client
             .view()
             .others()
             .find(|one| one.state.id == other);
-        sighting.map(|sighting| sighting.state.position.z)
+        sighting.map(|sighting| sighting.state.lean)
     }
 
     /// Hears what came by `now`, and starts again from the last decision of the zone if there is a new one.
@@ -200,6 +200,7 @@ impl<D: Datagrams> Driver<D> {
             position: state.position,
             velocity: state.velocity,
             heading: state.heading,
+            lean: state.lean,
         };
         let placed = driving.placed;
         let owed = self.age.min(MOST_OWED);
@@ -295,7 +296,13 @@ impl<D: Datagrams> Driver<D> {
 }
 
 fn tell(client: &mut Client, placed: Tick, stance: &Stance) {
-    let motion = Motion::new(placed, stance.position, stance.velocity, stance.heading);
+    let motion = Motion::new(
+        placed,
+        stance.position,
+        stance.velocity,
+        stance.heading,
+        stance.lean,
+    );
     if let Some(motion) = motion {
         client.drive(motion);
     }
@@ -308,7 +315,7 @@ fn see(wheel: &mut Wheel, screen: &Screen, client: &Client, own: EntityId, now: 
     };
     let here = wheel.vehicle.stance().position;
     let mut seen = BTreeSet::new();
-    for (id, [x, y]) in screen.picture(now, at) {
+    for (id, [x, y, z]) in screen.picture(now, at) {
         let near = (x - f64::from(here.x)).hypot(y - f64::from(here.y)) < NEAR;
         // Those who are aboard are where their rides are.
         let sighting = client.view().others().find(|other| other.state.id == id);
@@ -317,13 +324,14 @@ fn see(wheel: &mut Wheel, screen: &Screen, client: &Client, own: EntityId, now: 
         };
         if near && id != own && id.0 >= worldsim_zone_server::FIRST_RIDE {
             #[expect(clippy::cast_possible_truncation, reason = "a place in the world")]
-            let position = Vec3::new(x as f32, y as f32, state.position.z);
+            let position = Vec3::new(x as f32, y as f32, z as f32);
             wheel.vehicle.see(
                 id,
                 &Stance {
                     position,
                     velocity: state.velocity,
                     heading: state.heading,
+                    lean: state.lean,
                 },
             );
             seen.insert(id);
