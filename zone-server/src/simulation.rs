@@ -188,7 +188,17 @@ impl Simulation {
         self
     }
 
-    /// How many characters live here.
+    /// Makes characters leave where players are many, and come back once they are few. `most` is how many
+    /// entities may share a square of 150 m, players first. Without this, the characters are always as many.
+    #[must_use]
+    pub fn with_room(mut self, most: usize) -> Self {
+        if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.set_room(most);
+        }
+        self
+    }
+
+    /// How many characters are here.
     pub fn characters(&self) -> usize {
         self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
@@ -368,6 +378,7 @@ impl Simulation {
         self.fire();
         self.walk_all(&seen);
         if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.make_way(&self.world, self.body, &seen);
             inhabitants.replace(&self.world, self.body, tick);
         }
         if let Some(traffic) = &mut self.traffic {

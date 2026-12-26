@@ -1,18 +1,19 @@
 //! What the characters see and hear.
 
-use worldsim_core::{EntityState, Sense, Signs, TICKS_PER_SECOND, Universe, Vec3};
+use worldsim_core::{EntityState, Sense, Signs, StanceId, Universe, Vec3};
 use worldsim_navigation::Collisions;
 
 use crate::Body;
 
-/// Ticks from one look of a character to its next: 5 looks per second.
-pub(crate) const LOOK_EVERY: u64 = TICKS_PER_SECOND / 5;
 /// Where the eyes are, as a share of the height of the body: 1.6 m of 1.8 m.
-const EYES: f32 = 8.0 / 9.0;
+pub(crate) const EYES: f32 = 8.0 / 9.0;
 /// The cosine of the widest angle from the heading that is still seen: 100 degrees.
 const WIDEST: f32 = -0.173_648_18;
 /// The most rays of one look, so that a crowd in which all are worth a look costs no more.
 const RAYS: usize = 4;
+/// The most in one stance that one look only hears, the clearest first. In a battle everybody around
+/// is loud. By stance, so that screams nearby do not drown a shot.
+const VOICES: usize = 8;
 /// The side of a cell, in meters.
 pub(crate) const CELL: f32 = 16.0;
 /// Entities noticed from farther than this are few, and every look goes through them all.
@@ -28,7 +29,8 @@ struct Shown {
 
 /// One entity that may be seen, if a ray says so.
 struct Glimpse<'a> {
-    heard: bool,
+    /// How clearly it is heard, if it is.
+    voice: Option<f32>,
     distance: f32,
     state: &'a EntityState,
 }
@@ -55,6 +57,34 @@ pub(crate) fn along(value: f32) -> i32 {
     )]
     let cell = (value / CELL).floor() as i32;
     cell
+}
+
+/// For each stance, the clearest that are only heard, each with the share of its range that it is
+/// away, the clearest first.
+#[derive(Default)]
+struct Voices<'a>(Vec<(StanceId, Vec<(f32, &'a EntityState)>)>);
+
+impl<'a> Voices<'a> {
+    fn add(&mut self, share: f32, state: &'a EntityState) {
+        let known = self
+            .0
+            .iter()
+            .position(|(stance, _)| *stance == state.stance);
+        let at = known.unwrap_or_else(|| {
+            self.0.push((state.stance, Vec::with_capacity(VOICES + 1)));
+            self.0.len() - 1
+        });
+        let clearest = &mut self.0[at].1;
+        let rank = clearest.partition_point(|(other, voice)| {
+            (other.total_cmp(&share))
+                .then(voice.id.cmp(&state.id))
+                .is_lt()
+        });
+        if rank < VOICES {
+            clearest.insert(rank, (share, state));
+            clearest.truncate(VOICES);
+        }
+    }
 }
 
 impl Noteworthy {
@@ -99,7 +129,8 @@ impl Noteworthy {
 
     /// One look around by the entity `own`. Calls `notice` once for each entity that it notices.
     ///
-    /// The rays go first to those that would not be noticed without one, nearest first.
+    /// The rays go first to those that would not be noticed without one, nearest first. Of those that
+    /// are only heard, it notices the clearest.
     pub(crate) fn look(
         &self,
         collisions: &dyn Collisions,
@@ -110,6 +141,8 @@ impl Noteworthy {
     ) {
         let (sin, cos) = own.heading.sin_cos();
         let mut glimpses: Vec<Glimpse> = Vec::new();
+        // A share of how far each one carries, so that a loud noise far away beats a scream nearby.
+        let mut voices = Voices::default();
         for shown in self.around(own.position) {
             let other = &shown.state;
             if other.id == own.id {
@@ -121,23 +154,24 @@ impl Noteworthy {
                 other.position.z - own.position.z,
             );
             let distance = (east * east + north * north + up * up).sqrt();
-            let heard = distance <= shown.signs.heard;
+            let voice = (distance <= shown.signs.heard).then_some(distance / shown.signs.heard);
             if distance <= shown.signs.seen
                 && (wary || east * cos + north * sin >= WIDEST * east.hypot(north))
             {
                 glimpses.push(Glimpse {
-                    heard,
+                    voice,
                     distance,
                     state: other,
                 });
-            } else if heard {
-                notice(other, Sense::Hearing);
+            } else if let Some(voice) = voice {
+                voices.add(voice, other);
             }
         }
         // Only the ones that get a ray need to come first.
         let first = |a: &Glimpse, b: &Glimpse| {
-            a.heard
-                .cmp(&b.heard)
+            a.voice
+                .is_some()
+                .cmp(&b.voice.is_some())
                 .then(a.distance.total_cmp(&b.distance))
                 .then(a.state.id.cmp(&b.state.id))
         };
@@ -151,9 +185,12 @@ impl Noteworthy {
                     .is_none();
             if seen {
                 notice(glimpse.state, Sense::Sight);
-            } else if glimpse.heard {
-                notice(glimpse.state, Sense::Hearing);
+            } else if let Some(voice) = glimpse.voice {
+                voices.add(voice, glimpse.state);
             }
+        }
+        for (_, other) in voices.0.into_iter().flat_map(|(_, clearest)| clearest) {
+            notice(other, Sense::Hearing);
         }
     }
 }

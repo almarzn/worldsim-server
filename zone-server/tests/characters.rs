@@ -58,7 +58,9 @@ enum Mind {
         near: f32,
     },
     Wanders,
-    /// Changes its mind at every tick, so that it always waits for a way. Every other one wanders.
+    /// Its stance is how many times it has thought.
+    Counts,
+    /// Changes its mind at every turn, so that it always waits for a way. Every other one wanders.
     Restless,
     /// Each character does one of the three above.
     Any,
@@ -99,6 +101,7 @@ impl Universe for Town {
             saw: false,
             heard: false,
             threat: None,
+            count: 0,
         })
     }
 
@@ -119,6 +122,7 @@ struct Person {
     saw: bool,
     heard: bool,
     threat: Option<Vec3>,
+    count: u16,
 }
 
 impl Character for Person {
@@ -152,6 +156,10 @@ impl Character for Person {
                 None => (Go::Stay, 0.0, USUAL),
             },
             Mind::GoesTo { goal, near } => (Go::To { goal, near }, 4.0, USUAL),
+            Mind::Counts => {
+                self.count += 1;
+                (Go::Stay, 0.0, StanceId(self.count))
+            }
             Mind::Wanders => (Go::Wander, 1.5, USUAL),
             Mind::Restless => {
                 self.saw = !self.saw;
@@ -293,6 +301,28 @@ fn a_noisy_player_is_heard_through_walls_and_backs() {
         too_far += u32::from(!near);
     }
     assert!(heard > 20 && through_the_wall > 5 && too_far > 20);
+}
+
+#[test]
+fn characters_far_from_every_player_think_less_often() {
+    let mut simulation = town(square(200.0, &[]), Mind::Counts, 300);
+    let at = Vec3::new(-150.0, -50.0, 0.0);
+    simulation.enter(&input(1, 0, standing(USUAL)), at);
+    for _ in 0..20 {
+        step(&mut simulation, &[]);
+    }
+    let (mut near, mut far) = (0, 0);
+    for character in characters(&simulation) {
+        let distance = flat(character.position, at);
+        if distance <= 100.0 {
+            assert_eq!(character.stance.0, 5, "{distance} m away");
+            near += 1;
+        } else if character.position.x > 0.0 {
+            assert_eq!(character.stance.0, 2, "{distance} m away");
+            far += 1;
+        }
+    }
+    assert!(near > 10 && far > 10, "{near} near, {far} far");
 }
 
 /// A server that runs late gives its ticks numbers that are far apart.
