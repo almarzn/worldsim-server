@@ -171,7 +171,6 @@ fn connect<R: FnMut() -> u64>(
     count: u32,
     now: Duration,
     players: &mut Sink,
-    zone: &mut Sink,
 ) -> Vec<Session> {
     let mut sessions: Vec<Session> = Vec::new();
     for n in 0..count {
@@ -183,7 +182,7 @@ fn connect<R: FnMut() -> u64>(
                 entity: EntityId(u64::from(n) + 1),
                 cookie,
             };
-            gateway.from_player(now, address(n), &hello.encode(), players, zone);
+            gateway.from_player(now, address(n), &hello.encode(), players);
             match ToClient::decode(&players.last).unwrap() {
                 ToClient::Challenge { cookie: given, .. } => cookie = Some(given),
                 ToClient::Welcome { session, .. } => sessions.push(session),
@@ -222,7 +221,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
     let mut zone = Sink::default();
     let mut now = Duration::from_secs(1_700_000_000);
 
-    let sessions = connect(&mut gateway, count, now, &mut players, &mut zone);
+    let sessions = connect(&mut gateway, count, now, &mut players);
 
     let mut entities = world(count, side);
     let (mut rounds, mut states_in, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
@@ -258,7 +257,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
 
         let before = Instant::now();
         for (n, input) in (0..count).zip(&arrive) {
-            gateway.from_player(now, address(n), input, &mut players, &mut zone);
+            gateway.from_player(now, address(n), input, &mut players);
         }
         inputs.push(before.elapsed());
         let before = Instant::now();

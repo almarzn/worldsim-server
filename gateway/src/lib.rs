@@ -18,6 +18,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     mem,
     net::SocketAddr,
+    slice,
     sync::{Mutex, PoisonError},
     thread,
     time::Duration,
@@ -26,6 +27,7 @@ use std::{
 use worldsim_core::{EntityId, TICKS_PER_SECOND};
 use worldsim_network::{
     ConnectionId, Datagrams, FromClient, FromZone, Refusal, Session, ToClient, ToZone, VERSION,
+    ZoneInput,
 };
 
 use cookie::Cookies;
@@ -151,6 +153,8 @@ pub struct Gateway<R> {
     rounds: u64,
     listened_at: Option<Duration>,
     waiting: VecDeque<Waiting>,
+    /// The inputs that leave for each zone server at the next [`Gateway::update`].
+    for_zones: BTreeMap<SocketAddr, Vec<ZoneInput>>,
 }
 
 impl<R: FnMut() -> u64> Gateway<R> {
@@ -170,6 +174,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
             rounds: 0,
             listened_at: None,
             waiting: VecDeque::new(),
+            for_zones: BTreeMap::new(),
         }
     }
 
@@ -185,7 +190,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
 
     /// Reads what came on both sides, then [`update`](Self::update). Call it every few milliseconds.
     pub fn step(&mut self, now: Duration, players: &mut impl Datagrams, zone: &mut impl Datagrams) {
-        self.handle_waiting(now, players, zone);
+        self.handle_waiting(now, players);
         for _ in 0..PER_STEP {
             let Some((from, bytes)) = zone.receive() else {
                 break;
@@ -196,21 +201,16 @@ impl<R: FnMut() -> u64> Gateway<R> {
             let Some((from, bytes)) = players.receive() else {
                 break;
             };
-            self.from_player(now, from, &bytes, players, zone);
+            self.from_player(now, from, &bytes, players);
         }
         self.update(now, players, zone);
     }
 
-    fn handle_waiting(
-        &mut self,
-        now: Duration,
-        players: &mut impl Datagrams,
-        zone: &mut impl Datagrams,
-    ) {
+    fn handle_waiting(&mut self, now: Duration, players: &mut impl Datagrams) {
         while let Some(waiting) = self.waiting.pop_front() {
             match waiting {
                 Waiting::Zone(from, bytes) => self.from_zone(now, from, &bytes),
-                Waiting::Player(from, bytes) => self.from_player(now, from, &bytes, players, zone),
+                Waiting::Player(from, bytes) => self.from_player(now, from, &bytes, players),
             }
         }
     }
@@ -238,14 +238,14 @@ impl<R: FnMut() -> u64> Gateway<R> {
         }
     }
 
-    /// One datagram from whoever says it is a player.
+    /// One datagram from whoever says it is a player. What it has for a zone server leaves at the next
+    /// [`update`](Self::update), with what the other players have.
     pub fn from_player(
         &mut self,
         now: Duration,
         from: SocketAddr,
         bytes: &[u8],
         players: &mut impl Datagrams,
-        zone: &mut impl Datagrams,
     ) {
         let Ok(message) = FromClient::decode(bytes) else {
             return;
@@ -309,7 +309,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     }
                     connection = self.raise(session, of);
                 }
-                let input = ToZone::Input {
+                let input = ZoneInput {
                     entity,
                     connection,
                     sequence,
@@ -321,14 +321,10 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 };
                 // The zone that sent the newest state of the entity has it. Without one, whichever has it takes the input,
                 // and the others ignore it: a new player, one on its way between two zones, or one whose server died.
-                let input = input.encode();
-                match self.heard.zone_of(entity) {
-                    Some(has_it) => zone.send(has_it, &input),
-                    None => self
-                        .config
-                        .zones
-                        .iter()
-                        .for_each(|&to| zone.send(to, &input)),
+                let has_it = self.heard.zone_of(entity);
+                let takers = has_it.as_ref().map_or(&*self.config.zones, slice::from_ref);
+                for &to in takers {
+                    self.for_zones.entry(to).or_default().push(input);
                 }
             }
             FromClient::Bye { session } => {
@@ -472,14 +468,22 @@ impl<R: FnMut() -> u64> Gateway<R> {
         players: &mut impl Datagrams,
         zone: &mut impl Datagrams,
     ) {
-        self.handle_waiting(now, players, zone);
+        self.handle_waiting(now, players);
+        // Before the round, which takes long.
+        for (to, inputs) in mem::take(&mut self.for_zones) {
+            for datagram in ToZone::Inputs(inputs).encode() {
+                zone.send(to, &datagram);
+            }
+        }
         if self
             .listened_at
             .is_none_or(|at| now.saturating_sub(at) >= LISTEN_EVERY)
         {
             self.listened_at = Some(now);
             for &to in &self.config.zones {
-                zone.send(to, &ToZone::Listen.encode());
+                for datagram in ToZone::Listen.encode() {
+                    zone.send(to, &datagram);
+                }
             }
         }
 

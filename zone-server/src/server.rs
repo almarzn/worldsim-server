@@ -54,28 +54,19 @@ impl<K: Kernel> Server<K> {
                     self.gateways.insert(from, now);
                 }
             }
-            Ok(ToZone::Input {
-                entity,
-                connection: ConnectionId(connection),
-                sequence: Sequence(sequence),
-                seen,
-                wish,
-                shots,
-                board,
-                motion,
-            }) => {
-                if self.inputs.len() < MOST_INPUTS {
-                    self.inputs.push(Input {
-                        entity,
-                        connection,
-                        sequence,
-                        seen,
-                        wish,
-                        shots,
-                        board,
-                        motion,
-                    });
-                }
+            Ok(ToZone::Inputs(inputs)) => {
+                let room = MOST_INPUTS.saturating_sub(self.inputs.len());
+                self.inputs
+                    .extend(inputs.into_iter().take(room).map(|input| Input {
+                        entity: input.entity,
+                        connection: input.connection.0,
+                        sequence: input.sequence.0,
+                        seen: input.seen,
+                        wish: input.wish,
+                        shots: input.shots,
+                        board: input.board,
+                        motion: input.motion,
+                    }));
             }
             // Whatever is not a message is lost on the way.
             Err(_) => {}

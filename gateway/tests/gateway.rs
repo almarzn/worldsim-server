@@ -21,10 +21,18 @@ use worldsim_core::{
 use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
 use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromClient, FromZone, Refusal, Sequence, Session,
-    ToClient, ToZone, VERSION, ZoneEntity,
+    ToClient, ToZone, VERSION, ZoneEntity, ZoneInput,
 };
 
 const MS: Duration = Duration::from_millis(1);
+
+/// The inputs in a datagram to a zone server.
+fn inputs_of(datagram: &[u8]) -> Vec<ZoneInput> {
+    match ToZone::decode(datagram).unwrap() {
+        ToZone::Inputs(inputs) => inputs,
+        ToZone::Listen => Vec::new(),
+    }
+}
 
 /// Keeps what is sent, and hands out what was put in.
 #[derive(Default)]
@@ -140,7 +148,9 @@ fn run_between(
 impl<R: FnMut() -> u64> Run<R> {
     fn send(&mut self, from: SocketAddr, bytes: &[u8]) {
         self.gateway
-            .from_player(self.now, from, bytes, &mut self.players, &mut self.zone);
+            .from_player(self.now, from, bytes, &mut self.players);
+        self.gateway
+            .update(self.now, &mut self.players, &mut self.zone);
     }
 
     /// What the gateway sent to players since the last call.
@@ -163,15 +173,8 @@ impl<R: FnMut() -> u64> Run<R> {
         self.zone
             .sent
             .drain(..)
-            .filter_map(|(_, bytes)| match ToZone::decode(&bytes).unwrap() {
-                ToZone::Input {
-                    entity,
-                    connection,
-                    sequence,
-                    ..
-                } => Some((entity, connection, sequence)),
-                ToZone::Listen => None,
-            })
+            .flat_map(|(_, bytes)| inputs_of(&bytes))
+            .map(|input| (input.entity, input.connection, input.sequence))
             .collect()
     }
 
@@ -180,9 +183,7 @@ impl<R: FnMut() -> u64> Run<R> {
         self.zone
             .sent
             .drain(..)
-            .filter_map(|(to, bytes)| {
-                matches!(ToZone::decode(&bytes).unwrap(), ToZone::Input { .. }).then_some(to)
-            })
+            .flat_map(|(to, bytes)| inputs_of(&bytes).into_iter().map(move |_| to))
             .collect()
     }
 
@@ -370,7 +371,7 @@ fn a_cookie_is_for_one_address_and_one_gateway_and_stops_working() {
     };
     let mut wire = Wire::default();
     let bytes = hello.encode();
-    other.from_player(run.now, address(1), &bytes, &mut wire, &mut Wire::default());
+    other.from_player(run.now, address(1), &bytes, &mut wire);
     assert!(challenged(ToClient::decode(&wire.sent[0].1).unwrap()));
 
     run.now += Duration::from_secs(9);
@@ -659,14 +660,11 @@ fn shots_reach_the_zone_untouched_and_their_answer_every_connection() {
         motion: None,
     };
     run.send(address(1), &input.encode());
-    let ToZone::Input {
+    let ZoneInput {
         shots: got,
         connection,
         ..
-    } = ToZone::decode(&run.zone.sent[0].1).unwrap()
-    else {
-        panic!("not an input");
-    };
+    } = inputs_of(&run.zone.sent[0].1)[0];
     assert_eq!(got, shots);
 
     run.join(2, 1);
@@ -1123,6 +1121,38 @@ fn input_goes_to_the_zone_that_has_the_entity_and_to_all_when_none_shows_it() {
     assert_eq!(run.asked(), [zone_address(), next_door()]);
 }
 
+/// Each datagram costs the zone server more than the input in it.
+#[test]
+fn the_inputs_that_come_together_leave_together_and_in_order() {
+    let mut run = run();
+    let sessions: Vec<Session> = (1..=20).map(|n| run.join(n, u64::from(n))).collect();
+    run.zone.sent.clear();
+    for sequence in 2..=3 {
+        for (n, &session) in (1..).zip(&sessions) {
+            let input = FromClient::Input {
+                session,
+                sequence: Sequence(sequence),
+                seen: Tick(1),
+                wish: Wish::STAY,
+                shots: Shots::NONE,
+                board: None,
+                motion: None,
+            };
+            run.players.arriving.push_back((address(n), input.encode()));
+        }
+    }
+    run.gateway.step(run.now, &mut run.players, &mut run.zone);
+    assert_eq!(run.zone.sent.len(), 1);
+    let sent: Vec<(EntityId, Sequence)> = run
+        .inputs()
+        .iter()
+        .map(|&(id, _, sequence)| (id, sequence))
+        .collect();
+    let came =
+        (2..=3).flat_map(|sequence| (1..=20).map(move |n| (EntityId(n), Sequence(sequence))));
+    assert_eq!(sent, came.collect::<Vec<_>>());
+}
+
 #[test]
 fn a_player_sees_both_sides_of_a_border_and_nobody_twice() {
     let mut run = run_between(vec![zone_address(), next_door()], 100, 1);
@@ -1292,15 +1322,12 @@ fn what_a_player_says_of_rides_reaches_the_zone_and_placed_only_the_one_at_the_w
         motion: Some(motion),
     };
     run.send(address(1), &input.encode());
-    let ToZone::Input {
+    let ZoneInput {
         board,
         motion: got,
         connection,
         ..
-    } = ToZone::decode(&run.zone.sent[0].1).unwrap()
-    else {
-        panic!("not an input");
-    };
+    } = inputs_of(&run.zone.sent[0].1)[0];
     assert_eq!((board, got), (Some(Board::In(EntityId(40))), Some(motion)));
 
     let placed = |round: &[(SocketAddr, ToClient)], of: SocketAddr| {

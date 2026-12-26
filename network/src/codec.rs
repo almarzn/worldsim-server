@@ -17,7 +17,7 @@ use worldsim_core::{
 
 use crate::{
     ConnectionId, Controlled, FromClient, FromZone, MAX_DATAGRAM, Refusal, Sequence, Session,
-    ToClient, ToZone, ZoneEntity, proto,
+    ToClient, ToZone, ZoneEntity, ZoneInput, proto,
 };
 
 /// A coordinate is at most this far from the origin, in meters.
@@ -332,39 +332,22 @@ pub fn encode_state<'a>(
 }
 
 impl ToZone {
-    pub fn encode(&self) -> Vec<u8> {
+    /// One datagram, or several for many inputs. Never none.
+    pub fn encode(&self) -> Vec<Vec<u8>> {
         use proto::to_zone::Message as M;
-        let message = match *self {
-            Self::Listen => M::Listen(proto::Listen {}),
-            Self::Input {
-                entity,
-                connection,
-                sequence,
-                seen,
-                wish,
-                shots,
-                board,
-                motion,
-            } => {
-                let (east, north) = encode_wish(wish);
-                M::Input(proto::ZoneInput {
-                    entity: entity.0,
-                    connection: connection.0,
-                    sequence: sequence.0,
-                    seen: seen.0.min(MAX_TICK.0),
-                    east,
-                    north,
-                    stance: wish.stance().0.into(),
-                    shots: encode_shots(&shots),
-                    board: board.map(encode_board),
-                    motion: motion.map(encode_motion),
-                })
+        let wrap = |message| {
+            proto::ToZone {
+                message: Some(message),
             }
+            .encode_to_vec()
         };
-        proto::ToZone {
-            message: Some(message),
+        match self {
+            Self::Listen => vec![wrap(M::Listen(proto::Listen {}))],
+            Self::Inputs(inputs) => split(0, inputs.iter().map(encode_zone_input))
+                .into_iter()
+                .map(|inputs| wrap(M::Inputs(proto::Inputs { inputs })))
+                .collect(),
         }
-        .encode_to_vec()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -374,18 +357,43 @@ impl ToZone {
             .ok_or(DecodeError::Invalid)?;
         Ok(match message {
             M::Listen(proto::Listen {}) => Self::Listen,
-            M::Input(input) => Self::Input {
-                entity: EntityId(input.entity),
-                connection: ConnectionId(input.connection),
-                sequence: Sequence(input.sequence),
-                seen: decode_tick(input.seen)?,
-                wish: decode_wish(input.east, input.north, input.stance)?,
-                shots: decode_shots(&input.shots)?,
-                board: input.board.map(decode_board),
-                motion: input.motion.as_ref().map(decode_motion).transpose()?,
-            },
+            M::Inputs(proto::Inputs { inputs }) => Self::Inputs(
+                inputs
+                    .iter()
+                    .map(decode_zone_input)
+                    .collect::<Result<_, _>>()?,
+            ),
         })
     }
+}
+
+fn encode_zone_input(input: &ZoneInput) -> proto::ZoneInput {
+    let (east, north) = encode_wish(input.wish);
+    proto::ZoneInput {
+        entity: input.entity.0,
+        connection: input.connection.0,
+        sequence: input.sequence.0,
+        seen: input.seen.0.min(MAX_TICK.0),
+        east,
+        north,
+        stance: input.wish.stance().0.into(),
+        shots: encode_shots(&input.shots),
+        board: input.board.map(encode_board),
+        motion: input.motion.map(encode_motion),
+    }
+}
+
+fn decode_zone_input(input: &proto::ZoneInput) -> Result<ZoneInput, DecodeError> {
+    Ok(ZoneInput {
+        entity: EntityId(input.entity),
+        connection: ConnectionId(input.connection),
+        sequence: Sequence(input.sequence),
+        seen: decode_tick(input.seen)?,
+        wish: decode_wish(input.east, input.north, input.stance)?,
+        shots: decode_shots(&input.shots)?,
+        board: input.board.map(decode_board),
+        motion: input.motion.as_ref().map(decode_motion).transpose()?,
+    })
 }
 
 impl FromZone {
@@ -456,15 +464,15 @@ fn read<M: Message + Default>(bytes: &[u8]) -> Result<M, DecodeError> {
     M::decode(bytes).map_err(|_| DecodeError::Malformed)
 }
 
-/// The most that the tag and the length of the message around the states take.
+/// The most that the tag and the length of the message around the states or the inputs take.
 const AROUND_STATE: usize = 3;
 
-/// Shares `entities` out so that each datagram fits. `empty` is the length of the message without entities.
-fn split<E: Message>(empty: usize, entities: impl Iterator<Item = E>) -> Vec<Vec<E>> {
+/// Shares `items` out so that each datagram fits. `empty` is the length of the message without them.
+fn split<E: Message>(empty: usize, items: impl Iterator<Item = E>) -> Vec<Vec<E>> {
     let mut parts = vec![Vec::new()];
     let mut length = empty + AROUND_STATE;
-    for entity in entities {
-        let own = entity.encoded_len();
+    for item in items {
+        let own = item.encoded_len();
         let cost = 1 + prost::length_delimiter_len(own) + own;
         if length + cost > MAX_DATAGRAM {
             parts.push(Vec::new());
@@ -472,7 +480,7 @@ fn split<E: Message>(empty: usize, entities: impl Iterator<Item = E>) -> Vec<Vec
         }
         length += cost;
         if let Some(part) = parts.last_mut() {
-            part.push(entity);
+            part.push(item);
         }
     }
     parts

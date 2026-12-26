@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick};
-use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
+use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone, ZoneInput};
 use worldsim_zone_server::{Figures, Report, Server, Simulation};
 
 use crate::bench::{Recording, recording::Playback};
@@ -50,11 +50,11 @@ pub fn replay_zone(
         now += period;
         tick.0 += 1;
         playback.advance(now);
-        server.receive(now, gateway, &ToZone::Listen.encode());
+        server.receive(now, gateway, &ToZone::Listen.encode()[0]);
         for (&player, &wish) in playback.present() {
             let sequence = sequences.entry(player).or_default();
             *sequence += 1;
-            let input = ToZone::Input {
+            let input = ToZone::Inputs(vec![ZoneInput {
                 entity: EntityId(u64::from(player)),
                 connection: ConnectionId(1),
                 sequence: Sequence(*sequence),
@@ -63,8 +63,8 @@ pub fn replay_zone(
                 shots: Shots::NONE,
                 board: None,
                 motion: None,
-            };
-            server.receive(now, gateway, &input.encode());
+            }]);
+            server.receive(now, gateway, &input.encode()[0]);
         }
         let before = clock();
         server.tick(now, tick, &mut Wire);

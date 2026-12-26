@@ -717,7 +717,7 @@ impl Datagrams for Sent {
 fn gateways_learn_of_the_characters_and_that_nobody_controls_them() {
     let mut server = Server::new(town(square(20.0, &[]), Mind::Watches, 100));
     let gateway = SocketAddr::from(([127, 0, 0, 1], 1));
-    server.receive(Duration::ZERO, gateway, &ToZone::Listen.encode());
+    server.receive(Duration::ZERO, gateway, &ToZone::Listen.encode()[0]);
     let mut sent = Sent::default();
     server.tick(Duration::ZERO, Tick(0), &mut sent);
     let entities: BTreeMap<EntityId, _> = sent

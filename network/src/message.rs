@@ -98,24 +98,26 @@ pub enum Refusal {
 }
 
 /// A gateway to a zone server.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "almost all are inputs, and each one lives for a moment"
-)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ToZone {
     /// Asks for the states. Repeated: the zone server forgets a gateway after a few seconds without it.
     Listen,
-    Input {
-        entity: EntityId,
-        connection: ConnectionId,
-        sequence: Sequence,
-        seen: Tick,
-        wish: Wish,
-        shots: Shots,
-        board: Option<Board>,
-        motion: Option<Motion>,
-    },
+    /// Of many players, in the order given, in as many datagrams as it takes. To send and to receive a datagram costs
+    /// a server more than what it does with one input.
+    Inputs(Vec<ZoneInput>),
+}
+
+/// What a gateway passes on of [`FromClient::Input`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneInput {
+    pub entity: EntityId,
+    pub connection: ConnectionId,
+    pub sequence: Sequence,
+    pub seen: Tick,
+    pub wish: Wish,
+    pub shots: Shots,
+    pub board: Option<Board>,
+    pub motion: Option<Motion>,
 }
 
 /// A zone server to a gateway.

@@ -10,7 +10,7 @@ use worldsim_core::{
 use worldsim_network::{
     ConnectionId, Controlled, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE,
     MAX_COORDINATE, MAX_DATAGRAM, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence,
-    Session, ToClient, ToZone, ZoneEntity, encode_state,
+    Session, ToClient, ToZone, ZoneEntity, ZoneInput, encode_state,
 };
 
 struct Random(u64);
@@ -273,7 +273,7 @@ fn what_a_gateway_says_comes_back() {
 fn what_a_gateway_and_a_zone_say_comes_back() {
     for message in [
         ToZone::Listen,
-        ToZone::Input {
+        ToZone::Inputs(vec![ZoneInput {
             entity: EntityId(1),
             connection: ConnectionId(u64::MAX),
             sequence: Sequence(2),
@@ -282,9 +282,9 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
             shots: most_shots(),
             board: None,
             motion: None,
-        },
+        }]),
     ] {
-        assert_eq!(ToZone::decode(&message.encode()), Ok(message));
+        assert_eq!(ToZone::decode(&message.encode()[0]), Ok(message));
     }
     let still = EntityState {
         id: EntityId(4),
@@ -548,7 +548,7 @@ fn what_a_driver_says_comes_back_on_both_hops() {
         else {
             panic!("round {round}: not an input");
         };
-        let to_zone = ToZone::Input {
+        let to_zone = ToZone::Inputs(vec![ZoneInput {
             entity: EntityId(u64::MAX),
             connection: ConnectionId(u64::MAX),
             sequence: Sequence(u32::MAX),
@@ -557,8 +557,8 @@ fn what_a_driver_says_comes_back_on_both_hops() {
             shots: most_shots(),
             board: got_board,
             motion: got_motion,
-        };
-        let bytes = to_zone.encode();
+        }]);
+        let bytes = to_zone.encode().remove(0);
         assert!(bytes.len() <= MAX_DATAGRAM, "{}", bytes.len());
         // What has been rounded once stays as it is.
         assert_eq!(ToZone::decode(&bytes), Ok(to_zone), "round {round}");
@@ -858,6 +858,38 @@ fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
 }
 
 #[test]
+fn the_inputs_of_many_players_share_datagrams_and_keep_their_order() {
+    let sent: Vec<ZoneInput> = (0..1000)
+        .map(|n| ZoneInput {
+            entity: EntityId(1000 + n),
+            connection: ConnectionId(1_700_000_000_000 + n),
+            sequence: Sequence(5000),
+            seen: Tick(34_000_000_000),
+            wish: Wish::new(0.6, -0.7).unwrap(),
+            // Some are as long as they can be.
+            shots: if n % 100 == 0 {
+                most_shots()
+            } else {
+                Shots::NONE
+            },
+            board: None,
+            motion: None,
+        })
+        .collect();
+    let datagrams = ToZone::Inputs(sent.clone()).encode();
+    assert!(datagrams.len() < 50, "{} datagrams", datagrams.len());
+    let mut got = Vec::new();
+    for datagram in &datagrams {
+        assert!(datagram.len() <= MAX_DATAGRAM, "{}", datagram.len());
+        match ToZone::decode(datagram) {
+            Ok(ToZone::Inputs(inputs)) => got.extend(inputs),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(got, sent);
+}
+
+#[test]
 fn any_bytes_give_a_value_or_an_error() {
     let too_long = vec![0; MAX_DATAGRAM + 1];
     assert_eq!(FromClient::decode(&too_long), Err(DecodeError::TooLong));
@@ -897,7 +929,7 @@ fn any_bytes_give_a_value_or_an_error() {
         .encode(),
     );
     valid.push(
-        ToZone::Input {
+        ToZone::Inputs(vec![ZoneInput {
             entity: EntityId(1),
             connection: ConnectionId(2),
             sequence: Sequence(3),
@@ -906,8 +938,9 @@ fn any_bytes_give_a_value_or_an_error() {
             shots: most_shots(),
             board: None,
             motion: None,
-        }
-        .encode(),
+        }])
+        .encode()
+        .remove(0),
     );
 
     let decode_all = |bytes: &[u8]| {

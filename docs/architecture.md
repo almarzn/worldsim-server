@@ -398,7 +398,7 @@ Planes are the worst case. They use the same zones as everyone else for now, bec
 
 - **The core knows groups, not gangs.** The universe says who joins and who leaves.
 - **A group crosses as one entity would**, in one handover with one epoch, once every member is 75 m past the line.
-- **Until then, some members are outside their zone.** Their server also receives a ghost of everything within 300 m of them.
+- **Until then, some members are outside their zone.** Their server also receives a ghost of everything around them, as far as they see and shoot.
 - **To join, both groups must be on the same server.** The smaller one is handed over first. Until it arrives, shots cross the border as described above. So the first shot at a stranger can cross, and the next ones do not.
 - **A member who goes too far leaves the group.** Otherwise a group could stretch across the map.
 - **A passer-by is not in the group.** Another server may simulate them, but their ghost can be seen and hit. They join only if they shoot or get hit.
@@ -662,6 +662,7 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 - It sends each player only what that player can see.
 - Zones talk to gateways directly, over UDP as between gateways and players. Positions for players never go through the bus: a late one is worth nothing, because the next one replaces it 50 ms later, or up to 200 ms later in a crowd that takes turns.
 - A zone server sends its states to anyone who asks for them, and takes input from anyone. So its port stays on a private network that only the gateways reach.
+- A gateway puts the inputs that came in the same few milliseconds in one datagram for each zone server. One datagram for each input took half of the processor time of a zone server, only to receive them.
 
 **In a crowd, those around a player take turns.** About 200 entities fit in one tick of 1 Mbit/s. When there are more, the gateway sends first those who have waited the longest, and the player's own entity in every tick. It keeps up to 4 ticks' worth of the nearest ones, about 800, so each comes back within 4 ticks. An entity whose datagram was late keeps its place in the queue for 10 ticks. A client draws 100 ms in the past, except the other rides for whoever [drives](#crashes), and goes on for up to 300 ms at the last velocity, so nobody stops on screen in between, even when one state is lost. Those farther away are not sent. When each entity was last sent is only a note: a gateway that has lost it starts again with the nearest.
 
