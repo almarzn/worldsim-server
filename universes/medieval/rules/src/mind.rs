@@ -223,7 +223,7 @@ const STAY: Order = Order {
     wary: false,
 };
 
-/// The order that the active task gives at this tick.
+/// The order that the active task gives this time.
 struct Doing<'a> {
     world: &'a World,
     /// The worst one.
@@ -234,7 +234,7 @@ struct Doing<'a> {
 }
 
 impl Tasks for Doing<'_> {
-    // The order is made again at every tick, so a task leaves nothing behind.
+    // The order is made again each time, so a task leaves nothing behind.
     fn forget_all(&mut self) {}
     fn enter(&mut self, _: TaskId) {}
     fn resume(&mut self, _: TaskId) {}

@@ -1,18 +1,19 @@
 //! The characters of a zone: where they appear, and what they do in a tick.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, Lean, Order, Sense, StanceId, TICKS_PER_SECOND, Tick,
-    Universe, Vec3,
+    Character, EntityId, EntityState, Go, Lean, Order, Places as Points, Sense, StanceId,
+    TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 
 use crate::{
     Body, World,
     harm::Life,
-    notice::{LOOK_EVERY, Noteworthy},
+    notice::Noteworthy,
     places::{Places, Taken},
     random::Random,
+    room::{Asks, Room, Verdict},
     simulation::Pose,
     steer::{Steering, on_surface},
 };
@@ -22,10 +23,25 @@ use crate::{
 pub const FIRST_CHARACTER: u64 = 1 << 52;
 /// The most searches for a way in one tick, at about 0.1 ms each. The others wait their turn.
 pub const SEARCHES_PER_TICK: usize = 32;
+/// Ticks from one turn of a character to its next, to look around and think: 5 turns per second near
+/// a player.
+const NEAR_TURN: u64 = TICKS_PER_SECOND / 5;
+/// The same far from every player: two turns per second. This is half of [`Tree::LINGER`], after
+/// which a condition that holds all along seems to start again. So a late server may skip every
+/// other tick number.
+///
+/// [`Tree::LINGER`]: worldsim_core::ai::Tree::LINGER
+const FAR_TURN: u64 = TICKS_PER_SECOND / 2;
+/// Whoever is this close to a player is near, in meters. Up to about three times that may be too.
+const NEAR: f32 = 100.0;
 /// How far from the start characters appear, in meters.
 const SPAWN_RADIUS: f32 = 150.0;
 /// How often a place is picked for one character before it is left out.
 const PLACE_TRIES: usize = 16;
+/// How fast one makes way, in meters per second, if it was not faster already.
+const LEAVES_AT: f32 = 1.4;
+/// Ticks between two counts of who is where: 1 s. In that time, each character is judged once.
+const COUNT_EVERY: u64 = TICKS_PER_SECOND;
 /// Another character takes the place of one that is out after this long: 20 s.
 const REPLACED_AFTER: u64 = 20 * TICKS_PER_SECOND;
 /// What the random numbers are for.
@@ -34,6 +50,38 @@ const MIND: u64 = 2 << 32;
 const WAY: u64 = 3 << 32;
 const NEW_PLACE: u64 = 4 << 32;
 
+/// The squares of the map, [`NEAR`] wide, that have a player in them or beside them.
+struct NearPlayers(BTreeSet<(i32, i32)>);
+
+impl NearPlayers {
+    fn new(seen: &[EntityState]) -> Self {
+        let players: BTreeSet<_> = seen
+            .iter()
+            .filter(|state| state.id.0 < FIRST_CHARACTER)
+            .map(|state| Self::square(state.position))
+            .collect();
+        let around = |(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)));
+        Self(players.into_iter().flat_map(around).collect())
+    }
+
+    fn square(at: Vec3) -> (i32, i32) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a map is a few kilometers wide"
+        )]
+        let along = |value: f32| (value / NEAR).floor() as i32;
+        (along(at.x), along(at.y))
+    }
+
+    fn turn(&self, at: Vec3) -> u64 {
+        if self.0.contains(&Self::square(at)) {
+            NEAR_TURN
+        } else {
+            FAR_TURN
+        }
+    }
+}
+
 struct Resident {
     id: EntityId,
     life: Life,
@@ -41,6 +89,22 @@ struct Resident {
     order: Order,
     pose: Pose,
     steering: Steering,
+    /// Whether something happened that it must think about before its turn.
+    startled: bool,
+    presence: Presence,
+}
+
+/// Whether the players leave it room.
+enum Presence {
+    Here,
+    /// It makes way for the players at these points.
+    Leaving {
+        players: Points,
+        /// In ticks lived through.
+        since: u64,
+    },
+    /// Its slot waits for another one.
+    Gone,
 }
 
 impl Resident {
@@ -58,6 +122,24 @@ impl Resident {
             },
             pose: Pose::new(position, heading),
             steering: Steering::new(Random::new(WAY, seed), position),
+            startled: false,
+            presence: Presence::Here,
+        }
+    }
+
+    fn is_here(&self) -> bool {
+        !matches!(self.presence, Presence::Gone)
+    }
+
+    /// The order that its body follows: to make way comes before a stroll, and after a fright.
+    fn wants(&self) -> Order {
+        match self.presence {
+            Presence::Leaving { players, .. } if !self.order.wary => Order {
+                go: Go::AwayFrom(players),
+                speed: self.order.speed.max(LEAVES_AT),
+                ..self.order
+            },
+            Presence::Here | Presence::Leaving { .. } | Presence::Gone => self.order,
         }
     }
 
@@ -89,6 +171,10 @@ pub(crate) struct Inhabitants {
     queue: VecDeque<usize>,
     /// Those that are out, the longest first.
     down: VecDeque<usize>,
+    /// The slots of those that are gone, the longest first, and since when, in ticks lived through.
+    gone: VecDeque<(usize, u64)>,
+    /// With none, the characters are as many however many players there are.
+    room: Option<Room>,
     /// Characters appear where they can walk to it. `None` if there is no such place.
     anchor: Option<Vec3>,
     /// Where the next ones appear, and the number of the next one.
@@ -155,6 +241,8 @@ impl Inhabitants {
             slots,
             queue: VecDeque::new(),
             down: VecDeque::new(),
+            gone: VecDeque::new(),
+            room: None,
             anchor,
             spots: Random::new(NEW_PLACE, 0),
             // Past every number that has served, so that no ID nor seed comes twice.
@@ -163,23 +251,31 @@ impl Inhabitants {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.residents.len()
+    pub(crate) fn set_room(&mut self, most: usize) {
+        self.room = Some(Room::new(most));
     }
 
-    /// Each one in its slot, out or not.
+    fn here(&self) -> impl Iterator<Item = &Resident> {
+        self.residents.iter().filter(|resident| resident.is_here())
+    }
+
+    /// Without those that are gone.
+    pub(crate) fn len(&self) -> usize {
+        self.residents.len() - self.gone.len()
+    }
+
+    /// Those that are here, in the order of their slots, out or not.
     pub(crate) fn states(&self) -> impl Iterator<Item = EntityState> + '_ {
-        self.residents.iter().map(Resident::state)
+        self.here().map(Resident::state)
     }
 
     pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.residents.iter().map(|resident| resident.pose.position)
+        self.here().map(|resident| resident.pose.position)
     }
 
     /// Where those that are up stand.
     pub(crate) fn bodies(&self) -> impl Iterator<Item = (EntityId, Vec3)> + '_ {
-        self.residents
-            .iter()
+        self.here()
             .filter(|resident| resident.life.is_up())
             .map(|resident| (resident.id, resident.pose.position))
     }
@@ -227,39 +323,118 @@ impl Inhabitants {
             {
                 let own = resident.state();
                 resident.mind.notice(now, &own, other, Sense::Pain);
+                resident.startled = true;
             }
         }
     }
 
-    /// Gives the slot of the one that has been out the longest to a new character, if its time has come. One at
-    /// most, since to find a place takes time.
-    pub(crate) fn replace(&mut self, world: &World, body: Body, now: Tick) {
-        let (Some(&slot), Some(anchor)) = (self.down.front(), self.anchor) else {
+    /// Makes characters leave where players are many. `seen` is as in `act`.
+    pub(crate) fn make_way(&mut self, world: &World, body: Body, seen: &[EntityState]) {
+        let Some(room) = &mut self.room else {
             return;
         };
-        let due = matches!(self.residents[slot].life,
-            Life::Out { since } if now.0 - since.0 >= REPLACED_AFTER);
-        if !due {
-            return;
+        room.see(seen.iter().filter(|state| state.id.0 < FIRST_CHARACTER));
+        if self.lived % COUNT_EVERY == 1 {
+            let staying = self
+                .residents
+                .iter()
+                .filter(|resident| matches!(resident.presence, Presence::Here))
+                .map(|resident| resident.pose.position);
+            room.count(staying);
         }
-        // With no place found, a later tick tries others.
-        let spots = &mut self.spots;
-        let Some(position) = (0..PLACE_TRIES).find_map(|_| place(world, body, anchor, spots))
-        else {
+        for (slot, resident) in self.residents.iter_mut().enumerate() {
+            let turn = (self.lived + slot as u64).is_multiple_of(COUNT_EVERY);
+            // Whoever is out lies there until its time has come.
+            if !turn || !resident.is_here() || !resident.life.is_up() {
+                continue;
+            }
+            let since = match resident.presence {
+                Presence::Leaving { since, .. } => Some(since),
+                Presence::Here | Presence::Gone => None,
+            };
+            let asks = Asks {
+                at: resident.pose.position,
+                leaving: since.map(|since| self.lived - since),
+                lingers: slot as u64 / COUNT_EVERY % 10,
+                busy: resident.order.wary,
+            };
+            match room.judge(world.collisions.as_ref(), body, &asks) {
+                Verdict::Stays => resident.presence = Presence::Here,
+                Verdict::Leaves(players) => {
+                    let since = since.unwrap_or(self.lived);
+                    resident.presence = Presence::Leaving { players, since };
+                }
+                Verdict::Disappears => {
+                    resident.presence = Presence::Gone;
+                    self.slots.remove(&resident.id);
+                    self.gone.push_back((slot, self.lived));
+                }
+            }
+        }
+    }
+
+    /// Gives a slot to a new character: of the one that has been out the longest, if its time has come, or else of the
+    /// one that has been gone the longest, if there is room. One at most, since to find a place takes time.
+    pub(crate) fn replace(&mut self, world: &World, body: Body, now: Tick) {
+        let Some(anchor) = self.anchor else {
             return;
         };
-        let heading = spots.between(-std::f32::consts::PI, std::f32::consts::PI);
+        if let Some(&slot) = self.down.front()
+            && let Life::Out { since } = self.residents[slot].life
+            && now.0 - since.0 >= REPLACED_AFTER
+        {
+            if let Some(position) = self.spot(world, body, anchor, PLACE_TRIES, 0) {
+                self.down.pop_front();
+                self.settle(slot, position);
+            } else if self.room.is_some() {
+                // The body goes all the same, and another one comes once there is room.
+                self.down.pop_front();
+                self.slots.remove(&self.residents[slot].id);
+                self.residents[slot].presence = Presence::Gone;
+                self.gone.push_back((slot, self.lived));
+            }
+        } else if let Some(&(slot, since)) = self.gone.front()
+            && let Some(position) = self.spot(world, body, anchor, 1, self.lived - since)
+        {
+            self.gone.pop_front();
+            self.settle(slot, position);
+        }
+    }
+
+    /// Where a new character can appear. With none found, a later tick tries others.
+    fn spot(
+        &mut self,
+        world: &World,
+        body: Body,
+        anchor: Vec3,
+        tries: usize,
+        waited: u64,
+    ) -> Option<Vec3> {
+        let room = self.room.as_ref();
+        (0..tries).find_map(|_| {
+            place(world, body, anchor, &mut self.spots).filter(|&spot| {
+                room.is_none_or(|room| room.welcomes(world.collisions.as_ref(), body, spot, waited))
+            })
+        })
+    }
+
+    fn settle(&mut self, slot: usize, position: Vec3) {
+        if let Some(room) = &mut self.room {
+            room.add(position);
+        }
+        let heading = self
+            .spots
+            .between(-std::f32::consts::PI, std::f32::consts::PI);
         let number = self.next;
         self.next += 1;
         let newcomer = Resident::new(self.universe.as_ref(), number, number, position, heading);
-        self.down.pop_front();
         self.queue.retain(|&waiting| waiting != slot);
         self.slots.remove(&self.residents[slot].id);
         self.slots.insert(newcomer.id, slot);
         self.residents[slot] = newcomer;
     }
 
-    /// Notices, thinks and steers. `seen` is every entity as it was at the end of the last tick.
+    /// Notices and thinks, for those whose turn it is, then steers. `seen` is every entity as it was at the end of the last tick.
     ///
     /// Returns where each one wants to go in this tick, to be walked with everyone else.
     pub(crate) fn act(
@@ -270,14 +445,16 @@ impl Inhabitants {
         seen: &[EntityState],
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
         let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
+        let near = NearPlayers::new(seen);
         self.lived += 1;
         for (number, resident) in self.residents.iter_mut().enumerate() {
-            if !resident.life.is_up() {
+            if !resident.is_here() || !resident.life.is_up() {
                 continue;
             }
             let own = resident.state();
-            // By their IDs, so that as many look at each tick.
-            if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
+            // By their IDs, so that as many take their turn at each tick.
+            let turn = (self.lived + own.id.0).is_multiple_of(near.turn(own.position));
+            if turn {
                 let wary = resident.order.wary;
                 noteworthy.look(
                     world.collisions.as_ref(),
@@ -289,10 +466,14 @@ impl Inhabitants {
                     },
                 );
             }
-            resident.order = resident.mind.think(now, &own);
+            // Whoever is hit reacts at once.
+            if std::mem::take(&mut resident.startled) || turn {
+                resident.order = resident.mind.think(now, &own);
+            }
+            let order = resident.wants();
             let due = resident
                 .steering
-                .heed(self.lived, own.position, &resident.order, body);
+                .heed(self.lived, &resident.pose, &order, body);
             if due && !resident.steering.waits {
                 resident.steering.waits = true;
                 self.queue.push_back(number);
@@ -301,11 +482,10 @@ impl Inhabitants {
         self.search(world);
         self.residents
             .iter_mut()
-            .filter(|resident| resident.life.is_up())
+            .filter(|resident| resident.is_here() && resident.life.is_up())
             .map(move |resident| {
-                let stride = resident
-                    .steering
-                    .stride(&mut resident.pose, &resident.order, body);
+                let order = resident.wants();
+                let stride = resident.steering.stride(&mut resident.pose, &order, body);
                 (&mut resident.pose, stride)
             })
     }
@@ -318,7 +498,7 @@ impl Inhabitants {
             };
             let resident = &mut self.residents[number];
             resident.steering.waits = false;
-            if !resident.life.is_up() {
+            if !resident.is_here() || !resident.life.is_up() {
                 continue;
             }
             if let Some(again) = resident.steering.search(world, &resident.pose) {

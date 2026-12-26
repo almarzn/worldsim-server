@@ -2,7 +2,8 @@
 //!
 //! `cargo run --release -p worldsim-zone-server --example walkers [-- [--ticks N] [--threads N] [--characters] [FILE] [WALKERS..]]`
 //!
-//! With `--characters` the numbers are of characters, which live around the start: first calm, then all getting away.
+//! With `--characters` the numbers are of characters, which live around the start: first calm,
+//! then with armed players in every street.
 //!
 //! Two runs with the same options print the same digest of the states, unless walking has changed.
 
@@ -17,22 +18,17 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     net::{SocketAddr, UdpSocket},
     num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, KindId, Order, Sense, Shots, Signs, StanceId,
-    Tick, Universe, Vec3, Wish,
-};
+use worldsim_core::{EntityId, Shots, StanceId, Tick, Vec3, Wish};
 use worldsim_navigation::{
     Agent, Ball, Collisions, Contact, Geometry, Hit, Lanes, Mesh, Navmesh, NoPath, Paths,
     RapierCollisions, Solid,
 };
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
+use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World, load_world};
 
 /// Half the side of the city, in meters.
@@ -306,7 +302,7 @@ fn measure(
                     sequence: Sequence(input.sequence),
                     seen: input.seen,
                     wish: input.wish,
-                    shots: Shots::NONE,
+                    shots: input.shots,
                     board: None,
                     motion: None,
                 }
@@ -373,61 +369,25 @@ fn measure(
     }
 }
 
-/// Characters that wander, until the alarm: then all run from the start, and scream.
-#[derive(Clone, Default)]
-struct Alarm(Arc<AtomicBool>);
-
-const FLEEING: StanceId = StanceId(1);
-
-impl Universe for Alarm {
-    fn player(&self) -> KindId {
-        KindId(1)
-    }
-
-    fn player_stance(&self, wished: StanceId) -> StanceId {
-        wished
-    }
-
-    fn ability(&self, _: &EntityState) -> Option<Ability> {
-        None
-    }
-
-    fn character(&self, _: u64) -> Box<dyn Character> {
-        Box::new(self.clone())
-    }
-
-    fn signs(&self, state: &EntityState) -> Signs {
-        if state.stance == FLEEING {
-            Signs {
-                seen: 40.0,
-                heard: 20.0,
-            }
-        } else {
-            Signs::default()
-        }
-    }
-}
-
-impl Character for Alarm {
-    fn kind(&self) -> KindId {
-        KindId(2)
-    }
-
-    fn notice(&mut self, _: Tick, _: &EntityState, _: &EntityState, _: Sense) {}
-
-    fn think(&mut self, _: Tick, _: &EntityState) -> Order {
-        let (go, speed, stance) = if self.0.load(Ordering::Relaxed) {
-            (Go::AwayFrom(Vec3::default().into()), 4.0, FLEEING)
-        } else {
-            (Go::Wander, 1.4, StanceId::default())
+/// Players who stand in the streets with a weapon, one every 24 m around the start.
+fn armed(sequence: u32) -> impl Iterator<Item = (Input, Vec3)> {
+    let armed = STANCES.iter().position(|&name| name == "armed");
+    let armed = StanceId(u16::try_from(armed.expect("a stance")).expect("small"));
+    let line = || (-6_i8..=6).map(|street| f32::from(street) * PITCH);
+    let places = line().flat_map(move |x| line().map(move |y| Vec3::new(x, y, 0.0)));
+    (1..).zip(places).map(move |(entity, place)| {
+        let input = Input {
+            entity: EntityId(entity),
+            connection: 1,
+            sequence,
+            seen: Tick(0),
+            wish: Wish::STAY.with_stance(armed),
+            shots: Shots::default(),
+            board: None,
+            motion: None,
         };
-        Order {
-            go,
-            speed,
-            stance,
-            wary: false,
-        }
-    }
+        (input, place)
+    })
 }
 
 fn measure_characters(
@@ -437,30 +397,43 @@ fn measure_characters(
     ticks: u32,
     threads: NonZeroUsize,
 ) {
-    let alarm = Alarm::default();
+    let urban = Urban::new().expect("a universe");
     let began = Instant::now();
     let mut simulation = Simulation::new(world.world(), body, Tick(0))
         .on_threads(threads)
         .expect("threads")
-        .inhabited(Box::new(alarm.clone()), characters);
+        .inhabited(Box::new(urban), characters);
     println!(
         "{characters} characters asked, {} in the world, placed in {:.1?}",
         simulation.characters(),
         began.elapsed()
     );
-    for (phase, fleeing) in [("calm", false), ("all fleeing", true)] {
+    let mut now = 0;
+    let mut next = || {
+        now += 1;
+        Tick(now)
+    };
+    for (phase, panic) in [("calm", false), ("panic", true)] {
         // The calm crowd is measured once all have a way. The flight, from its first tick.
-        if !fleeing {
+        if panic {
+            for (input, place) in armed(0) {
+                simulation.enter(&input, place);
+            }
+        } else {
             for _ in 0..ticks {
-                simulation.step(Tick(0), &[]);
+                simulation.step(next(), &[]);
             }
         }
-        alarm.0.store(fleeing, Ordering::Relaxed);
         let mut figures = Figures::default();
         let ran_before = running();
-        for _ in 0..ticks {
+        for sequence in 1..=ticks {
+            let inputs: Vec<Input> = if panic {
+                armed(sequence).map(|(input, _)| input).collect()
+            } else {
+                Vec::new()
+            };
             let began = Instant::now();
-            simulation.step(Tick(0), &[]);
+            simulation.step(next(), &inputs);
             figures.add(began.elapsed());
         }
         let ran = running().saturating_sub(ran_before);

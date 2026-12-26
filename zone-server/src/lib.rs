@@ -14,6 +14,7 @@ mod places;
 mod player;
 mod random;
 mod rides;
+mod room;
 mod server;
 mod shots;
 mod simulation;
