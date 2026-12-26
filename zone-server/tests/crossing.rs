@@ -15,11 +15,13 @@ use std::{
 };
 
 use common::{geometry, world};
-use worldsim_bus::{Faults, MemoryNetwork, MemoryZoneBus, Place};
+use worldsim_bus::{
+    Edge, Faults, MemoryNetwork, MemoryZoneBus, MustArrive, Place, ZoneBus, ZoneNews,
+};
 use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish, ZoneId};
-use worldsim_snapshots::{Lease, MemorySnapshots, MemoryStore, Store};
+use worldsim_snapshots::{Lease, MemorySnapshots, MemoryStore, Question, Record, Store};
 use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::{Body, Border, Input, Kernel, OpenGround, Simulation};
+use worldsim_zone_server::{Body, Border, Input, Kernel, OpenGround, Simulation, Traveller};
 use worldsim_zones::ZoneLayout;
 
 /// Three zones side by side, narrower than any real one so that players cross often.
@@ -230,8 +232,7 @@ impl<K: Kernel> Town<K> {
                 && let Some(store) = program.store.take()
             {
                 let bus = self.bus.zone(Place::Zone(zone));
-                let border =
-                    Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
+                let border = Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
                 program.zone = Some((border, (self.new_kernel)(tick)));
             }
         }
@@ -249,7 +250,9 @@ impl<K: Kernel> Town<K> {
             let Some((border, kernel)) = &mut program.zone else {
                 continue;
             };
-            let zone = program.lease.zone(TICK * u32::try_from(self.now).expect("a short run"));
+            let zone = program
+                .lease
+                .zone(TICK * u32::try_from(self.now).expect("a short run"));
             let zone = zone.expect("a server without a zone runs");
             let tick = kernel.tick();
             for walker in kernel.walkers() {
@@ -352,7 +355,11 @@ fn a_player_walks_through_every_zone_without_a_jump() {
             town.tick();
         }
         assert!(town.crossings > 100, "only {} crossings", town.crossings);
-        assert!(town.screens.values().all(|screen| screen.places.len() > 100));
+        assert!(
+            town.screens
+                .values()
+                .all(|screen| screen.places.len() > 100)
+        );
     }
     walks(open_ground);
     walks(simulation);
@@ -368,4 +375,126 @@ fn nobody_is_lost_or_doubled_when_servers_fail() {
 #[test]
 fn the_same_seed_gives_the_same_run() {
     assert_eq!(with_failures(7, open_ground), with_failures(7, open_ground));
+}
+
+/// Two zones without leases, for what takes too long to happen by itself.
+struct Pair {
+    now: u64,
+    bus: MemoryNetwork,
+    snapshots: MemorySnapshots,
+}
+
+type Zone = (Border<MemoryZoneBus, MemoryStore>, OpenGround);
+
+const WALKER: EntityId = EntityId(7);
+
+impl Pair {
+    fn new() -> Self {
+        Self {
+            now: 1000,
+            bus: MemoryNetwork::new(1, Faults::NONE, Timestamp(0)),
+            snapshots: MemorySnapshots::default(),
+        }
+    }
+
+    fn zone(&self, zone: ZoneId) -> Zone {
+        let bus = self.bus.zone(Place::Zone(zone));
+        let store = self.snapshots.store();
+        let border = Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
+        (border, open_ground(Tick(self.now)))
+    }
+
+    /// The player walks east all along.
+    fn run(&mut self, zones: &mut [&mut Zone], ticks: u64) {
+        for _ in 0..ticks {
+            self.now += 1;
+            self.snapshots
+                .advance(TICK * u32::try_from(self.now).expect("a short run"));
+            self.bus.advance(Timestamp(0));
+            for (border, kernel) in &mut *zones {
+                let mut inputs = vec![Input {
+                    entity: WALKER,
+                    connection: 1,
+                    sequence: u32::try_from(self.now).expect("a short run"),
+                    seen: Tick(self.now - 1),
+                    wish: Wish::new(1.0, 0.0).expect("a wish"),
+                    shots: Shots::NONE,
+                    board: None,
+                    motion: None,
+                }];
+                border.before(kernel, Tick(self.now), &mut inputs);
+                kernel.step(Tick(self.now), &inputs);
+                border.after(kernel);
+            }
+        }
+    }
+
+    /// Runs the zone in the middle until it has handed the player over, and gives what it sent east.
+    fn hand_over(&mut self, middle: &mut Zone) -> Vec<u8> {
+        let mut east = self.bus.zone(Place::Zone(ZONES[2]));
+        for _ in 0..200 {
+            self.run(&mut [middle], 1);
+            if let Some(ZoneNews::MustArrive { message, .. }) = east.receive() {
+                let (MustArrive::Handover(edge) | MustArrive::Hit(edge)) = message;
+                assert!(!middle.1.has_player(WALKER));
+                return edge.payload;
+            }
+        }
+        panic!("nobody was handed over");
+    }
+}
+
+/// `broken-same-epoch` of `proofs/handover`.
+#[test]
+fn a_handover_of_a_dead_server_that_comes_late_changes_nothing() {
+    let mut pair = Pair::new();
+    let mut middle = pair.zone(ZONES[1]);
+    let payload = pair.hand_over(&mut middle);
+    drop(middle);
+    pair.run(&mut [], 10);
+
+    let (mut new, mut east) = (pair.zone(ZONES[1]), pair.zone(ZONES[2]));
+    pair.run(&mut [&mut new], 5);
+    assert!(new.1.has_player(WALKER), "the new server has the player");
+    let late = MustArrive::Handover(Edge {
+        from: ZONES[1],
+        to: ZONES[2],
+        payload,
+    });
+    let mut dead = pair.bus.zone(Place::Zone(ZoneId(9)));
+    dead.send_until_acknowledged(late).expect("a small message");
+    pair.run(&mut [&mut east], 10);
+    assert!(!east.1.has_player(WALKER), "a second copy");
+    assert!(dead.receive().is_some(), "the answer says to stop sending");
+}
+
+/// `LoseSaveReply` of `proofs/handover`.
+#[test]
+fn a_player_whose_arrival_is_saved_without_an_answer_is_loaded() {
+    let mut pair = Pair::new();
+    let mut middle = pair.zone(ZONES[1]);
+    pair.hand_over(&mut middle);
+    // It has read the store before that write, and the bus is late.
+    let mut east = pair.zone(ZONES[2]);
+    for _ in 0..3 {
+        pair.now += 1;
+        pair.snapshots.advance(TICK);
+        east.0.before(&mut east.1, Tick(pair.now), &mut Vec::new());
+    }
+    assert!(east.0.is_ready());
+    let record = pair.snapshots.record(WALKER).expect("a record");
+    let mut traveller = Traveller::decode(&record.state).expect("a player");
+    traveller.position.x = 160.0;
+    let mut lost = pair.snapshots.store();
+    lost.ask(Question::Take {
+        entity: WALKER,
+        record: Record {
+            zone: ZONES[2],
+            epoch: record.epoch.next(),
+            state: traveller.encode(),
+        },
+    });
+    pair.run(&mut [&mut middle, &mut east], 30);
+    assert!(east.1.has_player(WALKER));
+    assert!(!middle.1.has_player(WALKER));
 }
