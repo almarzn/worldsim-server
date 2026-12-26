@@ -569,7 +569,7 @@ If a module dies, the world goes on. Nobody decides on revenge until it is back.
 The first slow module that runs. Four parts, each of which knows only its own:
 
 1. **Witnesses.** A passer-by who sees a drawn weapon flees. Four in ten then call the police, once they have seen no weapon and heard no scream for 2 s. A call takes 3 s, and a weapon that comes back into sight, or a shot, cuts it. One who only heard the shot, or was hit from behind, flees whoever fired, but cannot describe them, so does not call.
-2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees a weapon, or the suspect it was sent for, goes after them, and says where every 3 s. So does one who is hit, seen or not: an officer turns to whoever fired and can describe them.
+2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees a weapon, or the suspect it was sent for, goes after them, and says where every 3 s. So does one who is hit, seen or not: an officer turns to whoever fired and can describe them. A driver who runs into an officer is treated the same, and a case opens. One who runs into a passer-by is not: whoever is hit flees, and nobody calls.
 3. **The module.** It groups the sightings of one look into a case. It sends officers to search a circle around the newest one, and the circle grows with time.
 4. **The bus** between them. The module reads no position but those that events carry (rule 10).
 
@@ -591,7 +591,7 @@ This replaces the first two precautions of the table above for a module that own
 
 - One instance runs at a time. When it dies, someone has to start it again, and officers on an errand finish it alone meanwhile.
 - A module cannot call an errand off. Officers go on until they find nothing, or until it expires.
-- Someone in a car is seen, described and caught as if on foot. No officer drives yet, so a car leaves them behind.
+- Someone in a car is seen, described and caught as if on foot. No officer drives yet, so a car leaves them behind. A case expects someone on foot: a driver faster than about 18 m/s is a new suspect at each sighting, so one chase can open several cases, each with its own officers.
 - Officers do not fire, and do not go where they hear a shot. One that is killed is replaced on its errand 30 s after it last spoke.
 - After a restart, an officer without an errand is unknown until it speaks, for 10 s at most.
 - When the police is down for more than 5 minutes, a long case can come back less bad than it was.
