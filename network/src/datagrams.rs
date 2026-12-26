@@ -144,9 +144,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_system_that_gives_less_is_found_out() {
+    fn a_system_that_gives_enough_is_left_alone() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         assert_eq!(ask_for(4096, &socket).unwrap(), None);
+    }
+
+    // Windows says that it gives whatever a program asks for.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_system_that_gives_less_is_found_out() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let given = ask_for(1 << 30, &socket).unwrap();
         let said = given.expect("no system gives 1 GiB").to_string();
         assert!(said.contains("net.core.rmem_max=4194304"), "{said}");
