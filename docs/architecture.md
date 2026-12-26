@@ -183,7 +183,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
-**Characters make way for players.** A place has room for 150 entities, counted in its square of 50 m and the eight around it, and the players come first. When there are too many, characters leave:
+**Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first. Rides do not count yet. When there are too many, characters leave:
 
 | Players around | What the surplus does |
 | --- | --- |
@@ -251,7 +251,7 @@ The second check follows the transitions, not the values of the facts, so it can
 
 A group chooses the best score, or the first state that is open. The second kind only chooses when it is entered, when the active state inside it finishes or closes, or when a sequence that went through it is over. When nothing at all is open, the character waits.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it each time the character thinks, and stops it when the AI leaves the state. Each time, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. So whatever a task noted when it started, such as where the screams came from, belongs in the record of the character. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it each time the character thinks, and stops it when the AI leaves the state. Each time, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
 
 **Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
