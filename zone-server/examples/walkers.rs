@@ -27,7 +27,7 @@ use worldsim_navigation::{
     Agent, Ball, Collisions, Contact, Geometry, Hit, Lanes, Mesh, Navmesh, NoPath, Paths,
     RapierCollisions, Solid,
 };
-use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
+use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone, ZoneInput};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{Body, Figures, Input, Server, Simulation, World, load_world};
 
@@ -300,7 +300,7 @@ fn measure(
         let packets: Vec<Vec<u8>> = (0..walkers)
             .map(|entity| {
                 let input = scene.input(entity, number);
-                ToZone::Input {
+                ToZone::Inputs(vec![ZoneInput {
                     entity: input.entity,
                     connection: ConnectionId(input.connection),
                     sequence: Sequence(input.sequence),
@@ -309,11 +309,12 @@ fn measure(
                     shots: input.shots,
                     board: None,
                     motion: None,
-                }
+                }])
                 .encode()
+                .remove(0)
             })
             .collect();
-        server.receive(now, gateway, &ToZone::Listen.encode());
+        server.receive(now, gateway, &ToZone::Listen.encode()[0]);
 
         let ran_before = running();
         let began = Instant::now();

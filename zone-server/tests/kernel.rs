@@ -11,7 +11,9 @@ use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
 use worldsim_core::{EntityId, Shot, ShotNumber, Shots, Tick, Vec3, Wish};
-use worldsim_network::{ConnectionId, Datagrams, FromZone, Sequence, ToZone, ZoneEntity};
+use worldsim_network::{
+    ConnectionId, Datagrams, FromZone, Sequence, ToZone, ZoneEntity, ZoneInput,
+};
 use worldsim_zone_server::{Kernel, OpenGround, Server, Simulation};
 
 const LOADED: Tick = Tick(100);
@@ -69,7 +71,7 @@ impl Packet {
             at: Vec3::new(5.0, 0.0, 1.0),
         };
         let shots = (self.shot != 0).then_some(shot);
-        ToZone::Input {
+        ToZone::Inputs(vec![ZoneInput {
             entity: EntityId(self.entity),
             connection: ConnectionId(self.connection),
             sequence: Sequence(self.sequence),
@@ -78,8 +80,9 @@ impl Packet {
             shots: Shots::new(shots).expect("few shots"),
             board: None,
             motion: None,
-        }
+        }])
         .encode()
+        .remove(0)
     }
 }
 
@@ -89,7 +92,7 @@ fn tick(server: &mut Server<impl Kernel>, packets: &[Packet]) -> Vec<ZoneEntity>
 }
 
 fn tick_at(server: &mut Server<impl Kernel>, now: Tick, packets: &[Packet]) -> Vec<ZoneEntity> {
-    server.receive(Duration::ZERO, GATEWAY, &ToZone::Listen.encode());
+    server.receive(Duration::ZERO, GATEWAY, &ToZone::Listen.encode()[0]);
     for packet in packets {
         server.receive(Duration::ZERO, GATEWAY, &packet.encode());
     }

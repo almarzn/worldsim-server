@@ -8,11 +8,18 @@ import "worldsim/network/v1/client.proto";
 message ToZone {
   oneof message {
     Listen listen = 1;
-    ZoneInput input = 2;
+    Inputs inputs = 3;
   }
+  // One input in each datagram.
+  reserved 2;
 }
 
 message Listen {}
+
+// Of many players, at most one datagram of them.
+message Inputs {
+  repeated ZoneInput inputs = 1;
+}
 
 message ZoneInput {
   uint64 entity = 1;

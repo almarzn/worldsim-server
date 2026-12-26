@@ -156,16 +156,12 @@ impl Zone {
                         self.gateways.push(from);
                     }
                 }
-                ToZone::Input {
-                    entity,
-                    connection,
-                    sequence,
-                    seen,
-                    ..
-                } => {
-                    if !self.deaf && seen >= self.load {
-                        self.heard.insert(entity, now);
-                        self.apply(entity, connection, sequence);
+                ToZone::Inputs(inputs) => {
+                    for input in inputs {
+                        if !self.deaf && input.seen >= self.load {
+                            self.heard.insert(input.entity, now);
+                            self.apply(input.entity, input.connection, input.sequence);
+                        }
                     }
                 }
             }

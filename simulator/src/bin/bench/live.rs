@@ -59,15 +59,11 @@ pub(crate) fn record(mut options: Options) -> Outcome {
         let mut quiet = true;
         while let Some((gateway, payload)) = gateways.receive() {
             quiet = false;
-            if let Ok(ToZone::Input {
-                entity,
-                connection,
-                sequence,
-                wish,
-                ..
-            }) = ToZone::decode(&payload)
-            {
-                recorder.hear(wall.now(), entity, (connection.0, sequence.0), wish);
+            if let Ok(ToZone::Inputs(inputs)) = ToZone::decode(&payload) {
+                for input in inputs {
+                    let from = (input.connection.0, input.sequence.0);
+                    recorder.hear(wall.now(), input.entity, from, input.wish);
+                }
             }
             let socket = match toward_zone.entry(gateway) {
                 Entry::Occupied(entry) => entry.into_mut(),

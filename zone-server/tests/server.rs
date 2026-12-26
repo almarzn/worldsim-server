@@ -13,7 +13,7 @@ use common::{geometry, walker, world};
 use worldsim_core::{Board, EntityId, Lean, Motion, ShotNumber, Shots, Tick, Vec3, Wish};
 use worldsim_navigation::{Lanes, Way};
 use worldsim_network::{
-    ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
+    ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity, ZoneInput,
 };
 use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{Figures, Server, Simulation};
@@ -65,7 +65,7 @@ fn every_gateway_that_listens_gets_the_states_until_it_stops_asking() {
         server.receive(
             Duration::from_secs(1),
             address(port),
-            &ToZone::Listen.encode(),
+            &ToZone::Listen.encode()[0],
         );
     }
     // With nobody in the world, the tick is still news.
@@ -74,7 +74,11 @@ fn every_gateway_that_listens_gets_the_states_until_it_stops_asking() {
         sent,
         [(1, Tick(102), Vec::new()), (2, Tick(102), Vec::new())]
     );
-    server.receive(Duration::from_secs(3), address(2), &ToZone::Listen.encode());
+    server.receive(
+        Duration::from_secs(3),
+        address(2),
+        &ToZone::Listen.encode()[0],
+    );
     let ports: Vec<u16> = tick(&mut server, 4).iter().map(|sent| sent.0).collect();
     assert_eq!(ports, [2]);
 }
@@ -83,9 +87,9 @@ fn every_gateway_that_listens_gets_the_states_until_it_stops_asking() {
 fn an_input_comes_back_in_the_states_and_noise_does_not() {
     let mut server = server();
     let now = Duration::ZERO;
-    server.receive(now, address(1), &ToZone::Listen.encode());
+    server.receive(now, address(1), &ToZone::Listen.encode()[0]);
     server.receive(now, address(1), b"noise that is not a message");
-    let input = ToZone::Input {
+    let input = ToZone::Inputs(vec![ZoneInput {
         entity: EntityId(7),
         connection: ConnectionId(3),
         sequence: Sequence(9),
@@ -94,8 +98,8 @@ fn an_input_comes_back_in_the_states_and_noise_does_not() {
         shots: Shots::NONE,
         board: None,
         motion: None,
-    };
-    server.receive(now, address(1), &input.encode());
+    }]);
+    server.receive(now, address(1), &input.encode()[0]);
     let sent = tick(&mut server, 0);
     let [(1, _, states)] = sent.as_slice() else {
         panic!("{sent:?}");
@@ -132,9 +136,9 @@ fn a_wish_to_board_and_a_motion_reach_the_simulation_and_placed_comes_back() {
     let ride = simulation.walkers().next().expect("a ride").state;
     let mut server = Server::new(simulation);
     let now = Duration::ZERO;
-    server.receive(now, address(1), &ToZone::Listen.encode());
+    server.receive(now, address(1), &ToZone::Listen.encode()[0]);
     let say = |server: &mut Server, sequence, motion| {
-        let input = ToZone::Input {
+        let input = ToZone::Inputs(vec![ZoneInput {
             entity: EntityId(7),
             connection: ConnectionId(1),
             sequence: Sequence(sequence),
@@ -143,8 +147,8 @@ fn a_wish_to_board_and_a_motion_reach_the_simulation_and_placed_comes_back() {
             shots: Shots::NONE,
             board: Some(Board::In(ride.id)),
             motion,
-        };
-        server.receive(now, address(1), &input.encode());
+        }]);
+        server.receive(now, address(1), &input.encode()[0]);
         let sent = tick(server, 0);
         let states = &sent.first().expect("states").2;
         let of = |id| states.iter().find(|one| one.state.id == id).copied();
