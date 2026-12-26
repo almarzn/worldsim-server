@@ -55,7 +55,6 @@ flowchart TB
   coordinator <-- load, zone map --> bus
   neighbor <-- ghosts, handovers --> bus
   zone <-- snapshots --> store
-  store -- which zone has this player --> gateways
   universe_slow <-- money, items, grudges --> database
   zone -- entity states --> gateways
   gateways -- moves, shots --> zone
@@ -289,7 +288,7 @@ pub trait ZoneLayout {
 
 Work started with a single zone that owns everything, and `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in a fixed grid, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
 
-**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes with maps that change, and then gives the zones. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
+**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes with maps that change, and then gives the zones. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. So for now, another layout means an empty store, without the players of the first one. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
 
 **The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 
@@ -425,7 +424,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 Each zone server saves what matters to the players every 2.5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
-2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
+2. A spare server takes the zone, or gets it from the coordinator once there is one. This is written in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
@@ -646,13 +645,13 @@ A player connects to a gateway, never to a zone. When the player crosses a borde
 
 **To find the zone of a player**, a gateway is given the addresses of every zone server, spares included, and listens to all of them. It sends the input of a player to the server that sent the newest state of its entity. When a zone goes silent while others go on, its players get nothing newer for 15 s, so their world stands still instead of emptying. When the gateway has no state of an entity, for a new player or after a crash, it sends the input to all: the zone that has the entity takes it, and the others ignore it. So a gateway needs no store, and does not know how the world is split. With tens of zones, each gateway would get far more than it needs. Then it reads in the store the record of the entity, then the server of that zone, and listens near its players only.
 
-**To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. A gateway that cannot reach the store for 3 s closes its connections, so that its players go elsewhere. These delays are starting values.
+**To notice a dead gateway**, a client needs to tell it from a dead zone. So a gateway sends each client something at least every 200 ms, even when it has no state to show. A client that hears nothing at all for 1 s connects through another gateway. When only the zone is gone, the client stays where it is and waits. Once gateways read the store, one that cannot reach it for 3 s will close its connections, so that its players go elsewhere. These delays are starting values.
 
 **Input is of two kinds.** A wish, such as “walk north”, is replaced by the next one, so losing it does no harm. A shot happens once, so the client sends it again until a state answers it. Each packet holds the newest wish and every shot without an answer. Two more things work like a wish, because the newest one replaces the others: which ride the player wants to be in, and where its driver has taken it, see [Driving](#driving). When another device takes the entity, the client drops the shots that wait: the player who takes control back does not fire what was meant for before.
 
 **Each connection has a number**, one more than the last. It comes from a key of the player in the key-value store, which only changes if nobody else changed it first. Packets are numbered within a connection.
 
-Until the store exists, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
+Until a gateway reads the store, the number is the time on the clock of the gateway, in milliseconds. When the zone says that a higher number has the entity, the gateway tells the player only if the zone had named this connection before. Otherwise the other one was there first and a clock is wrong, so this one takes a number above, once the player has seen the other in control. It can also be that two devices came in the same tick: then either one may keep the entity. The model is `proofs/connection`.
 
 A zone server saves the number of a connection as soon as it changes, so the next one knows it after a crash. Without a `--layout`, nothing is saved: a device that was replaced can move the entity until the next packet of the later one, if its gateway did not hear that it was replaced.
 
