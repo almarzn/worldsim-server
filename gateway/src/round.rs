@@ -229,8 +229,9 @@ impl<'a> Parcel<'a> {
     }
 }
 
-/// The bytes of a datagram that are not entities, at most: 3 around the state, 9 of tick, 6 of input and 6 of shot.
-const AROUND_ENTITIES: usize = 24;
+/// The bytes of a datagram that are not entities, at most: 3 around the state, 9 of tick, 6 of input, 6 of shot and
+/// 9 of `placed`.
+const AROUND_ENTITIES: usize = 33;
 
 impl Round {
     /// Hands to `send` the datagrams for the player of `entity`: its own entity first, then the nearest ones, as long
@@ -249,13 +250,13 @@ impl Round {
     ) {
         // A player with no entity still has to learn the tick: the zone ignores input from before it last loaded.
         let Some(own) = heard.own(entity) else {
-            encode_state(self.newest, None, ShotNumber(0), [], send);
+            encode_state(self.newest, None, ShotNumber(0), None, [], send);
             return;
         };
         let controlled = own.entity.controlled;
-        let applied = controlled
-            .filter(|by| by.connection == connection)
-            .map(|by| by.sequence);
+        let own_connection = controlled.filter(|by| by.connection == connection);
+        let applied = own_connection.map(|by| by.sequence);
+        let placed = own_connection.and_then(|by| by.placed);
         // Shots keep their numbers from one connection to the next.
         let shot = controlled.map_or(ShotNumber(0), |by| by.shot);
         let position = own.entity.state.position;
@@ -281,7 +282,8 @@ impl Round {
         for (n, (tick, _, entities)) in parcel.groups.into_iter().enumerate() {
             let applied = applied.filter(|_| n == 0);
             let shot = if n == 0 { shot } else { ShotNumber(0) };
-            encode_state(tick, applied, shot, entities, &mut send);
+            let placed = placed.filter(|_| n == 0);
+            encode_state(tick, applied, shot, placed, entities, &mut send);
         }
     }
 }

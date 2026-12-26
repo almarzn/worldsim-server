@@ -17,7 +17,7 @@ use worldsim_world_messages::{Filter, Name, Timestamp};
 use worldsim_zone_server::{Body, Figures, Link, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
-                     [--characters N] [--patrol PERCENT] [--traffic N] [--room N] [--nats ADDRESS] [--modules NAME,..]";
+                     [--characters N] [--patrol PERCENT] [--traffic N] [--rides N] [--room N] [--nats ADDRESS] [--modules NAME,..]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -43,8 +43,10 @@ struct Options {
     nats: Option<String>,
     /// The modules that may ask something of a character, highest rank first.
     modules: Vec<Name>,
-    /// Rides that nobody drives. With neither them nor characters, there is no universe either.
+    /// Rides that drive themselves.
     traffic: usize,
+    /// Rides that stand for players to drive. With neither rides nor characters, there is no universe either.
+    rides: usize,
     /// The most entities in a square of 150 m before characters make way for players.
     room: usize,
 }
@@ -60,6 +62,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         nats: None,
         modules: vec![Name::new("police").ok()?],
         traffic: 0,
+        rides: 0,
         room: 150,
     };
     while let Some(flag) = args.next() {
@@ -80,6 +83,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
                     .collect::<Option<_>>()?;
             }
             "--traffic" => options.traffic = value.parse().ok()?,
+            "--rides" => options.rides = value.parse().ok()?,
             "--room" => options.room = value.parse().ok()?,
             _ => return None,
         }
@@ -154,7 +158,7 @@ fn link(
 fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let body = Body::new(0.4, 1.8, 4.0).ok_or("the body of a player makes no sense")?;
     let loading = Instant::now();
-    let mut world = load_world(&options.world, body)?;
+    let world = load_world(&options.world, body)?;
     for line in world.notice.lines().filter(|line| !line.is_empty()) {
         report(line);
     }
@@ -165,17 +169,19 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let (mut socket, arrivals) = Socket::bind(options.listen)?;
 
-    let lanes = std::mem::take(&mut world.lanes);
+    // The traffic takes its own: the world keeps them, to park rides beside them.
+    let lanes = world.lanes.clone();
     let start = Instant::now();
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let mut pace = Pace::new(since_epoch);
     let mut simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
-    if options.characters > 0 || options.traffic > 0 {
+    if options.characters > 0 || options.traffic > 0 || options.rides > 0 {
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
         let town = Box::new(town.patrolled(options.patrol));
         simulation = simulation
             .inhabited(town, options.characters)
             .with_traffic(lanes, options.traffic)
+            .with_rides(options.rides)
             .with_room(options.room);
     }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
@@ -224,10 +230,11 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             let entities = server.simulation().walkers().len();
             let characters = server.simulation().characters();
             let rides = server.simulation().rides();
+            let parked = server.simulation().parked();
             let turned_away = server.simulation().turned_away();
             report(&format!(
-                "{times}, {entities} entities, {characters} of them characters and {rides} rides, \
-                 {turned_away} turned away"
+                "{times}, {entities} entities, {characters} of them characters, {rides} rides \
+                 in the traffic and {parked} for players, {turned_away} turned away"
             ));
         }
     }

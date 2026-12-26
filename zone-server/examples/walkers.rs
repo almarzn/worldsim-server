@@ -168,7 +168,9 @@ impl Scene {
             sequence: tick,
             seen: Tick(tick.into()),
             wish: self.wish(entity, tick),
-            shots: Shots::default(),
+            shots: Shots::NONE,
+            board: None,
+            motion: None,
         }
     }
 }
@@ -301,6 +303,8 @@ fn measure(
                     seen: input.seen,
                     wish: input.wish,
                     shots: input.shots,
+                    board: None,
+                    motion: None,
                 }
                 .encode()
             })
@@ -379,6 +383,8 @@ fn armed(sequence: u32) -> impl Iterator<Item = (Input, Vec3)> {
             seen: Tick(0),
             wish: Wish::STAY.with_stance(armed),
             shots: Shots::default(),
+            board: None,
+            motion: None,
         };
         (input, place)
     })

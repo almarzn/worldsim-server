@@ -166,6 +166,8 @@ fn one_look(
             seen: Tick(0),
             wish: Wish::STAY.with_stance(StanceId(placed.stance)),
             shots: Shots::default(),
+            board: None,
+            motion: None,
         })
         .collect();
     for (input, placed) in inputs.iter().zip(placed) {

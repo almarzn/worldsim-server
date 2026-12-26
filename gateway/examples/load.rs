@@ -156,6 +156,7 @@ fn world(count: u32, side: f32) -> Vec<ZoneEntity> {
                 position: Vec3::new(along() * side, along() * side, 30.0),
                 velocity: Vec3::new(1.2, -0.7, 0.0),
                 heading: 2.0,
+                aboard: None,
             },
             controlled: None,
         })
@@ -245,6 +246,8 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
                     seen: Tick(tick),
                     wish: Wish::STAY,
                     shots: Shots::NONE,
+                    board: None,
+                    motion: None,
                 }
                 .encode()
             })
@@ -310,6 +313,8 @@ fn burst() {
         seen: Tick(1_000_000_000),
         wish: Wish::STAY,
         shots: Shots::NONE,
+        board: None,
+        motion: None,
     }
     .encode();
     for (what, payloads) in [("states", datagrams), ("inputs", vec![input; 2000])] {

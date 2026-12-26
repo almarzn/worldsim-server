@@ -192,6 +192,8 @@ fn input(entity: u64, sequence: u32, wish: Wish) -> Input {
         seen: LOADED,
         wish,
         shots: Shots::NONE,
+        board: None,
+        motion: None,
     }
 }
 

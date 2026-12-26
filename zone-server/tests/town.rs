@@ -34,6 +34,8 @@ fn armed(entity: u64, sequence: u32, east: f32, north: f32) -> Input {
         seen: LOADED,
         wish: wish.with_stance(stance("armed")),
         shots: Shots::NONE,
+        board: None,
+        motion: None,
     }
 }
 

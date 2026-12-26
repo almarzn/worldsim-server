@@ -202,6 +202,7 @@ impl Zone {
                     position: Vec3::new(along, 0.0, 0.0),
                     velocity: Vec3::new(0.0, 0.0, 0.0),
                     heading: 0.0,
+                    aboard: None,
                 },
                 controlled: None,
             });
@@ -216,6 +217,7 @@ impl Zone {
                 connection,
                 sequence,
                 shot: ShotNumber(0),
+                placed: None,
             });
         }
     }

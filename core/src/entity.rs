@@ -55,6 +55,8 @@ pub struct EntityState {
     pub velocity: Vec3,
     /// Where it looks: radians from the east, counterclockwise.
     pub heading: f32,
+    /// The ride that it is in. It then moves as the ride does.
+    pub aboard: Option<EntityId>,
 }
 
 /// Where a player wants to go, and how. The next one replaces it, so losing one does no harm.

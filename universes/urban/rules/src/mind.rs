@@ -127,11 +127,13 @@ impl Universe for Urban {
         let mut between = |low: f32, high: f32| low + (high - low) * dice.roll();
         Some(Ride {
             kind: CAR,
-            length: between(3.8, 4.8),
+            // One kind, one size: whoever draws it only knows the kind.
+            length: 4.3,
             width: 1.8,
             top_speed: between(30.0, 42.0),
             gains: between(1.5, 2.5),
             brakes: between(2.5, 3.5),
+            most_gains: 7.0,
         })
     }
 

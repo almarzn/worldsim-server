@@ -17,7 +17,7 @@ mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.network.v1.rs"));
 }
 
-pub use client::{Client, Connection, Sighting, View};
+pub use client::{Client, Connection, Driving, Sighting, View};
 pub use codec::{
     DecodeError, EncodedEntity, HELLO_SIZE, MAX_COORDINATE, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK,
     encode_state,

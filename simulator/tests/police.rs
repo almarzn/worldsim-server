@@ -65,6 +65,8 @@ impl Town {
             seen: simulation.tick(),
             wish: Wish::STAY,
             shots: Shots::default(),
+            board: None,
+            motion: None,
         };
         simulation.enter(&input, Vec3::default());
         let mut town = Self {
@@ -100,6 +102,8 @@ impl Town {
             seen: self.simulation.tick(),
             wish,
             shots: Shots::default(),
+            board: None,
+            motion: None,
         };
         self.link.before(&mut self.simulation, self.clock);
         self.simulation.step(Tick(self.clock.0 / 50), &[input]);

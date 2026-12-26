@@ -2589,6 +2589,7 @@ version = "0.1.0"
 dependencies = [
  "geo",
  "osmpbf",
+ "rapier3d",
  "serde",
  "serde_json",
  "tungstenite",

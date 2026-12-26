@@ -12,8 +12,9 @@ use worldsim_bus::{Faults, MemoryNetwork, Place};
 use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish, ZoneId};
 use worldsim_network::{Datagrams, Faults as NoFaults, MemoryNetwork as Network};
 use worldsim_simulator::bench::{
-    Act, Event, Heard, Judge, Limits, Link, Pace, Pattern, Quality, ReadError, Recorder, Recording,
-    Report, Scene, Spread, Traffic, Truth, Watch, ZoneTraffic, open_ground, probes, replay_zone,
+    Act, Course, Drive, Driven, Event, Heard, Judge, Limits, Link, Pace, Pattern, Quality,
+    ReadError, Recorder, Recording, Report, Scene, Spread, Traffic, Truth, Watch, ZoneTraffic,
+    open_ground, probes, replay_zone,
 };
 use worldsim_world_messages::Timestamp;
 use worldsim_zone_server::{Body, Simulation};
@@ -242,6 +243,7 @@ fn watch(drawn: impl Fn(u64, f64) -> Option<f64>) -> Report {
                     position: Vec3::new(x as f32, 0.0, 0.0),
                     velocity: Vec3::new(speed as f32, 0.0, 0.0),
                     heading: 0.0,
+                    aboard: None,
                 };
                 truth.note(Tick(time / 50), &state);
             }
@@ -399,6 +401,7 @@ fn nobody_is_blamed_for_what_the_server_does() {
                 position: Vec3::new(x_at(time / 50), 0.0, 0.0),
                 velocity: Vec3::default(),
                 heading: 0.0,
+                aboard: None,
             };
             truth.note(Tick(time / 50), &state);
         }
@@ -494,6 +497,8 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
         ("EXTRAPOLATE_MS", 300),
         ("FADE_MS", 100),
         ("SNAP_M", 4),
+        ("MOST_LEAD_MS", 200),
+        ("LEAD_SETTLES_MS", 1000),
     ] {
         assert!(page.contains(&format!("const {name} = {value};")), "{name}");
         assert!(
@@ -501,6 +506,8 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
             "{name}"
         );
     }
+    assert!(page.contains("const LEAD_CHANGES = 0.3;"));
+    assert!(screen.contains("const LEAD_CHANGES: f64 = 0.3;"));
     // The clock, then the place between two states.
     for rule in [
         "if (clock === null || offset > clock || clock - offset > 1000) clock = offset;",
@@ -508,7 +515,11 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
         "if (samples.length > 8) samples.shift();",
         "const seconds = Math.min(at - newest.at, EXTRAPOLATE_MS) / 1000;",
         "const share = (at - a.at) / (b.at - a.at);",
-        "const at = time + clock - BEHIND_MS;",
+        // Only one who drives sees the cars elsewhere.
+        "place(other, time, time + clock + drawnAt(other));",
+        "return names.kinds[other.kind] === \"car\" ? leads : -BEHIND_MS;",
+        "let leads = -BEHIND_MS;",
+        "const goal = wheel ? Math.min(MOST_LEAD_MS, state?.age ?? 0) : -BEHIND_MS;",
         // The gap that fades.
         "const left = Math.exp(-(now - other.since) / FADE_MS);",
         "const covers = (Math.max(...speeds) * EXTRAPOLATE_MS) / 1000;",
@@ -517,6 +528,53 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
     ] {
         assert!(page.contains(rule), "the page no longer has: {rule}");
     }
+}
+
+// ---- At the wheel, with a physics engine in each client ----
+
+fn drive(course: Course, link: &str, drivers: u16) -> Driven {
+    let drive = Drive {
+        course,
+        quality: Quality::named(link).unwrap(),
+        drivers,
+        traffic: 0,
+        seconds: 20,
+        seed: 1,
+    };
+    drive.run(|| Duration::ZERO).unwrap().0
+}
+
+#[test]
+fn whoever_drives_alone_is_never_put_back_even_on_a_poor_connection() {
+    for (name, course) in Course::NAMED {
+        let driven = drive(course, "poor", 1);
+        assert!(
+            driven.driven > 15.0 && driven.speed.most() > 20.0,
+            "{name}: {driven}"
+        );
+        assert_eq!(driven.refusals_per_minute(), 0.0, "{name}: {driven}");
+        assert_eq!(driven.crashes, 0, "{name}: {driven}");
+        // The zone goes on at the last velocity while a motion is late.
+        // It also keeps every ride on the ground, and the engine does not.
+        let most = if course == Course::Jumps { 1.6 } else { 1.0 };
+        assert!(driven.gap.most() < most, "{name}: {driven}");
+    }
+}
+
+#[test]
+fn the_zone_decides_the_crashes_that_a_physics_engine_feels() {
+    for link in ["perfect", "mobile"] {
+        let driven = drive(Course::Crashes, link, 8);
+        assert!(driven.felt >= 20, "{link}: {driven}");
+        assert!(driven.unanswered * 10 <= driven.felt, "{link}: {driven}");
+        assert!(driven.refusals_per_minute() < 3.0, "{link}: {driven}");
+    }
+}
+
+#[test]
+fn the_same_drive_gives_the_same_report() {
+    let once = || drive(Course::Crashes, "mobile", 4);
+    assert_eq!(once(), once());
 }
 
 // ---- One zone alone ----

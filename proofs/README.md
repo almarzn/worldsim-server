@@ -20,6 +20,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
+| `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
+| `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of the deciding server breaks this in two ways that the design accepts | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
 | `case-level/` | How bad a case is outlives the module that decided it, even when the cause is too old to be read again | A new instance reads 4 steps back, notes every 2 steps, an outage of 2 steps, 3 restarts, 14 steps |
@@ -136,6 +138,10 @@ Each variant removes one precaution:
 | `broken-raise-for-late` | It only does so for an input sent after the player saw the other in control | A late packet puts the player out |
 | `broken-note-at-input` | A gateway notes who has the entity as soon as the zone says so, not at the next input | The earlier device takes the entity back |
 | `broken-keep-number` | A zone forgets the number of an entity that left | The player who comes back is ignored |
+| `broken-no-placed` | The zone ignores a motion that starts from another decision | A late motion undoes a correction |
+| `broken-count-decisions` | A decision is named by its tick | After a crash, a motion from before counts |
+| `broken-start-at-once` | The client waits for a state of the ride as new as the decision | It drives on from the place that was refused |
+| `broken-hear-the-past` | The client only takes a later state | The client and the zone have the ride at two places |
 | `broken-send-first` | A module records an intention before it sends it | A restart forgets the intention |
 | `broken-second-counts` | Only the first outcome counts | The module acts twice |
 | `broken-two-transactions` | A module acts on an outcome and records it in one transaction | A restart acts twice |
@@ -162,6 +168,12 @@ Each variant removes one precaution:
 | `broken-no-note` | A module without a database notes in the stream how bad a case is | A new instance takes it for a lesser one |
 | `broken-noted-once` | It notes it again from time to time | The same, later |
 | `broken-noted-too-late` | The time between two notes, plus an outage, is less than what a new instance reads again | The same |
+| `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
+| `broken-old-state` | After the answer, only states of the other ride as new as the answer count | An older state shows a crash that is over, and it counts again |
+| `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
+| `broken-forgets-push` | The tick of the last push goes with the ride to its next zone | The next zone takes the same push again |
+| `broken-forgets-pending` | So does the push that waits for an answer | The next zone decides the same crash again |
+| `broken-send-once` in `crash` | A push is sent again until it is answered | One of the two rides is pushed alone |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
@@ -197,6 +209,7 @@ Until the store exists, the clock of the gateway gives the numbers. The `connect
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
 - After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
+- When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.

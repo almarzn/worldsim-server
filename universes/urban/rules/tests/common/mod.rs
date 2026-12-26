@@ -36,6 +36,7 @@ pub fn body(id: u64, kind_name: &str, stance_name: &str, x: f32) -> EntityState 
         position: Vec3::new(x, 0.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.5,
+        aboard: None,
     }
 }
 
