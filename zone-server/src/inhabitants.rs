@@ -342,7 +342,7 @@ impl Inhabitants {
             }
             let due = resident
                 .steering
-                .heed(self.lived, own.position, &resident.order, body);
+                .heed(self.lived, &resident.pose, &resident.order, body);
             if due && !resident.steering.waits {
                 resident.steering.waits = true;
                 self.queue.push_back(number);
