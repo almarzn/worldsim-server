@@ -112,7 +112,7 @@ worldsim-server/
   zone-server/        program: core + fast rules of one universe
   gateway/            program
   coordinator/        program
-  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), mapping
+  universes/urban/    rules/, modules/ (economy, gangs, police, nemesis), programs/ (police), mapping
   universes/medieval/ rules/, tiny, tests the boundary
   simulator/          bots, scenarios, measurements, and a web page to play with its relay
   harness/            checks the crate graph against the rules
@@ -134,6 +134,9 @@ pub trait Universe {
     fn character(&self, seed: u64) -> Box<dyn Character>;
     fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride and how it moves, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
+    fn look(&self, state: &EntityState) -> LookId;          // what tells it from others of its kind
+    fn topics(&self) -> &[&'static str];                    // the events that characters cause
+    fn errands(&self) -> &[&'static str];                   // the intentions that characters carry out
     fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire
     // Later, with carjacking, and characters that choose between several abilities.
     fn interactions(&self) -> &[Interaction];
@@ -144,6 +147,9 @@ pub trait Character {
     fn kind(&self) -> KindId;
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
+    fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
+    fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
+    fn seeks(&self) -> Option<Description>;                      // the kind and the look that it is searching for
 }
 
 /// What drives the rides of one zone. The zone server gives them their IDs.
@@ -183,11 +189,13 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean, with one exception: at 0 health, the zone server lays the entity down, whatever the universe. Its state also says which ride it is in, if any: a client then draws the ride alone. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
 
-**Characters notice little, on purpose.** Each one looks around and thinks 5 times per second within 100 m of a player, and twice per second far from all of them, by turns. In between, it carries out its last order. So where the rules of a state tree say one tick, count one turn: 4 ticks near a player, 10 far from all of them. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not, and thinks at once. One look casts 4 rays at most, and of those that it only hears, it reports the 8 clearest in each stance: in a battle everybody is loud, and screams nearby do not drown a shot. Also, a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+**Characters notice little, on purpose.** Each one looks around and thinks 5 times per second within 100 m of a player, and twice per second far from all of them, by turns. One who searches for someone takes the short turn wherever it is. In between, it carries out its last order. So where the rules of a state tree say one tick, count one turn: 4 ticks near a player or for one who searches, 10 for the others. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. Whoever is hit always knows who did it, seen or not, and thinks at once. One look casts 4 rays at most, and of those that it only hears, it reports the 8 clearest in each stance: in a battle everybody is loud, and screams nearby do not drown a shot. Also, a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+
+**A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
 **Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
-**Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first. Rides do not count yet. When there are too many, characters leave:
+**Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
 | Players around | What the surplus does |
 | --- | --- |
@@ -195,7 +203,7 @@ The universe is compiled into the zone server, so these are plain function calls
 | Some | It walks away, and disappears once no player within 100 m can see it. After 20 s, it also does so in sight, from 50 m on, and after 40 s from 20 m on |
 | 150 or more, so that they fill the room | It disappears from 50 m on, even in sight. Closer, it walks away, and disappears from 20 m on after 5 s, and anywhere after 20 s |
 
-Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
+Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
 
 **Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
 
@@ -495,6 +503,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
+- A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
 - A sale is one transaction: the money and the item change hands together.
 - NATS runs as three servers, PostgreSQL with a second one ready to take over.
 
@@ -527,7 +536,7 @@ An intention is always short. It says what a module wants now, such as “ambush
 - **The type sets the lifetime.** A module declares its types of intentions when it starts, each with a lifetime. The core refuses a type without one.
 - **Long memory stays in the module.** A nemesis keeps its grudge for weeks in the database, and sends a short intention when the moment comes. The core never hears about the grudge. What a character itself remembers lasts 10 minutes at most.
 - **Every intention gets an outcome.** It has an ID, and the zone publishes how it ended: done, failed or expired. The nemesis then calms down or tries again.
-- **Silence means expired.** If the zone died, no outcome comes. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and ends nothing more. It remembers how it ended for 15 s more, until the deadline has passed on every clock. An end that it saved before the deadline can still go out during that time: it is true, only late. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
+- **Silence means expired.** If the zone died, or if the character was already down or gone when the intention came, no outcome comes. A character that goes down with an intention ends it as expired, 15 s before the deadline. Another one that waited behind it then ends as failed. The zones stop carrying it out 15 s before the deadline, which leaves time for the outcome to arrive. At the deadline, a zone drops the intention and ends nothing more. It remembers how it ended for 15 s more, until the deadline has passed on every clock. An end that it saved before the deadline can still go out during that time: it is true, only late. At the deadline, the module reads everything the bus still holds for it, then counts the intention as expired. If two outcomes come, the first one counts. So a lifetime is always more than 15 s, and 10 minutes at most. Both are starting values.
 
 - **An intention arrives at least once, and carrying it out twice changes nothing.** It names one character and a goal, such as “be on guard at the gate”, never a step, such as “walk 10 m further”. The zone compares the world with the goal and only does what is missing. So a module that hears nothing can safely ask again. The replay bench checks it: each intention carried out twice in a row must leave the same world as once.
 - **Times are in milliseconds, not in ticks.** A slow module runs outside the zone servers and has no ticks. The clocks of all programs, NATS servers included, must agree to within 5 s, well under the 15 s. An intention that says it left more than 5 s after the bus stored it is refused.
@@ -552,6 +561,41 @@ The check of the clock is not in the model. The tests of the bus cover it: witho
 **One case is accepted: expired, but done.** A server crashes after it saved how an intention ended, and before it published it. If the next server is back after the deadline, the module has already counted the intention as expired. If it asks again, the goal is already reached, and nothing happens twice.
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
+
+**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. As characters are not saved yet, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
+
+### Police
+
+The first slow module that runs. Four parts, each of which knows only its own:
+
+1. **Witnesses.** A passer-by who sees a drawn weapon flees. Four in ten then call the police, once they have seen no weapon and heard no scream for 2 s. A call takes 3 s, and a weapon that comes back into sight, or a shot, cuts it. One who only heard the shot, or was hit from behind, flees whoever fired, but cannot describe them, so does not call.
+2. **Officers.** They are characters too, as many percent of the crowd as `--patrol` says. They say where they are every 10 s. One who sees a weapon, or the suspect it was sent for, goes after them, and says where every 3 s. So does one who is hit, seen or not: an officer turns to whoever fired and can describe them. A driver who runs into an officer is treated the same, and a case opens. One who runs into a passer-by is not: whoever is hit flees, and nobody calls.
+3. **The module.** It groups the sightings of one look into a case. It sends officers to search a circle around the newest one, and the circle grows with time.
+4. **The bus** between them. The module reads no position but those that events carry (rule 10).
+
+| A case is | When | Officers | Closes without news after |
+| --- | --- | --- | --- |
+| Reported | A witness called | 2 | 45 s |
+| Confirmed | An officer saw the suspect | 4 | 60 s |
+| A manhunt | Officers still see the suspect after 60 s, or find them again twice | 8 | 120 s |
+
+An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again is a new case, at once. Nothing happens to the player yet. All of these are starting values.
+
+**The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed.
+
+**What made a case bad can be older than that.** So the module notes the level of an open case in the stream, as an event of its own such as `world.case_hunted.*`: when it goes up, then every 5 minutes. A new instance reads the note, and the case is as bad as before. It holds for an outage of up to 5 minutes, see `proofs/case-level`. A suspect counts as slippery when officers lose and find them again twice within 5 minutes, counted from the sighting before the first loss, which the stream still holds too.
+
+This replaces the first two precautions of the table above for a module that owns nothing that lasts. A module with money, items or grudges needs its database.
+
+**Limits, for now.**
+
+- One instance runs at a time. When it dies, someone has to start it again, and officers on an errand finish it alone meanwhile.
+- A module cannot call an errand off. Officers go on until they find nothing, or until it expires.
+- Someone in a car is seen, described and caught as if on foot. No officer drives yet, so a car leaves them behind. A case expects someone on foot: a driver faster than about 18 m/s is a new suspect at each sighting, so one chase can open several cases, each with its own officers.
+- Officers do not fire, and do not go where they hear a shot. One that is killed is replaced on its errand 30 s after it last spoke.
+- After a restart, an officer without an errand is unknown until it speaks, for 10 s at most.
+- When the police is down for more than 5 minutes, a long case can come back less bad than it was.
+- Between two zones, characters with the same number would be taken for one. See [To decide](#to-decide).
 
 ### Modules by different authors
 
@@ -883,7 +927,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Thirteen designs are already checked:
+Fifteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -893,6 +937,8 @@ Thirteen designs are already checked:
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
+| Memory in the stream | A module without a database that restarts knows every intention that the bus held, sends nothing before that, and takes silence for an answer only when it is real | 2 intentions, 2 restarts |
+| Level of a case | A module without a database that restarts knows how bad an open case is, however long ago it became so | Reads 4 steps back, notes every 2, down for 2, 3 restarts, 14 steps |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
 | Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. When the server that decides dies, two limits are accepted, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |

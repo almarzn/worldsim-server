@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, Lean, Order, Places as Points, Sense, StanceId,
-    TICKS_PER_SECOND, Tick, Universe, Vec3,
+    Character, Description, EntityId, EntityState, Errand, Go, Lean, Order, Places as Points,
+    Sense, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::{
@@ -49,6 +49,15 @@ const PLACE: u64 = 1 << 32;
 const MIND: u64 = 2 << 32;
 const WAY: u64 = 3 << 32;
 const NEW_PLACE: u64 = 4 << 32;
+
+/// One thing that a character said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Said {
+    pub character: EntityId,
+    /// Where it was when it said it.
+    pub position: Vec3,
+    pub word: Word,
+}
 
 /// The squares of the map, [`NEAR`] wide, that have a player in them or beside them.
 struct NearPlayers(BTreeSet<(i32, i32)>);
@@ -131,6 +140,17 @@ impl Resident {
         !matches!(self.presence, Presence::Gone)
     }
 
+    /// Whether it looks around and thinks in this tick. By their IDs, so that as many take their turn at each tick. One
+    /// who searches for someone takes the short turn everywhere.
+    fn is_turn(&self, lived: u64, near: &NearPlayers) -> bool {
+        let every = if self.mind.seeks().is_some() {
+            NEAR_TURN
+        } else {
+            near.turn(self.pose.position)
+        };
+        (lived + self.id.0).is_multiple_of(every)
+    }
+
     /// The order that its body follows: to make way comes before a stroll, and after a fright.
     fn wants(&self) -> Order {
         match self.presence {
@@ -183,6 +203,8 @@ pub(crate) struct Inhabitants {
     /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
     /// cannot say whose turn it is to look, nor who has been stuck for a while.
     lived: u64,
+    /// In the last tick, one character after another, and in the order in which each one said it.
+    said: Vec<Said>,
 }
 
 /// A place picked at random where the body fits, and from which `anchor` can be walked to.
@@ -248,11 +270,28 @@ impl Inhabitants {
             // Past every number that has served, so that no ID nor seed comes twice.
             next: count as u64,
             lived: 0,
+            said: Vec::new(),
         }
     }
 
     pub(crate) fn set_room(&mut self, most: usize) {
         self.room = Some(Room::new(most));
+    }
+
+    /// Whether it is here, and up.
+    pub(crate) fn lives_here(&self, character: EntityId) -> bool {
+        self.slots
+            .get(&character)
+            .is_some_and(|&slot| self.residents[slot].life.is_up())
+    }
+
+    pub(crate) fn ask(&mut self, now: Tick, character: EntityId, errand: &Errand) -> bool {
+        self.resident(character)
+            .is_some_and(|resident| resident.life.is_up() && resident.mind.ask(now, errand))
+    }
+
+    pub(crate) fn take_words(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.said)
     }
 
     fn here(&self) -> impl Iterator<Item = &Resident> {
@@ -346,6 +385,11 @@ impl Inhabitants {
             let turn = (self.lived + slot as u64).is_multiple_of(COUNT_EVERY);
             // Whoever is out lies there until its time has come.
             if !turn || !resident.is_here() || !resident.life.is_up() {
+                continue;
+            }
+            // A new one would only have to come again.
+            if resident.mind.seeks().is_some() {
+                resident.presence = Presence::Here;
                 continue;
             }
             let since = match resident.presence {
@@ -444,16 +488,17 @@ impl Inhabitants {
         now: Tick,
         seen: &[EntityState],
     ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
-        let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
         let near = NearPlayers::new(seen);
         self.lived += 1;
+        let noteworthy = Noteworthy::new(self.universe.as_ref(), seen, &self.sought(&near));
+        // What nobody took does not pile up.
+        self.said.clear();
         for (number, resident) in self.residents.iter_mut().enumerate() {
             if !resident.is_here() || !resident.life.is_up() {
                 continue;
             }
             let own = resident.state();
-            // By their IDs, so that as many take their turn at each tick.
-            let turn = (self.lived + own.id.0).is_multiple_of(near.turn(own.position));
+            let turn = resident.is_turn(self.lived, &near);
             if turn {
                 let wary = resident.order.wary;
                 noteworthy.look(
@@ -461,6 +506,7 @@ impl Inhabitants {
                     body,
                     &own,
                     wary,
+                    resident.mind.seeks(),
                     |other, sense| {
                         resident.mind.notice(now, &own, other, sense);
                     },
@@ -469,6 +515,12 @@ impl Inhabitants {
             // Whoever is hit reacts at once.
             if std::mem::take(&mut resident.startled) || turn {
                 resident.order = resident.mind.think(now, &own);
+                let words = std::iter::from_fn(|| resident.mind.tell());
+                self.said.extend(words.map(|word| Said {
+                    character: own.id,
+                    position: own.position,
+                    word,
+                }));
             }
             let order = resident.wants();
             let due = resident
@@ -488,6 +540,21 @@ impl Inhabitants {
                 let stride = resident.steering.stride(&mut resident.pose, &order, body);
                 (&mut resident.pose, stride)
             })
+    }
+
+    /// Whom those who look around in this tick seek, in order.
+    fn sought(&self, near: &NearPlayers) -> Vec<Description> {
+        let mut sought: Vec<Description> = self
+            .residents
+            .iter()
+            .filter(|resident| resident.is_here() && resident.life.is_up())
+            .filter_map(|resident| Some((resident, resident.mind.seeks()?)))
+            .filter(|(resident, _)| resident.is_turn(self.lived, near))
+            .map(|(_, whom)| whom)
+            .collect();
+        sought.sort_unstable();
+        sought.dedup();
+        sought
     }
 
     fn search(&mut self, world: &World) {

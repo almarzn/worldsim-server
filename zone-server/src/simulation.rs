@@ -8,7 +8,7 @@ use std::{
 };
 
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
+    Board, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
     TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
@@ -18,7 +18,7 @@ use crate::{
     crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
-    inhabitants::{FIRST_CHARACTER, Inhabitants},
+    inhabitants::{FIRST_CHARACTER, Inhabitants, Said},
     notice::eyes,
     places::{Places, Taken},
     player::Player,
@@ -253,6 +253,34 @@ impl Simulation {
         self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
 
+    pub(crate) fn universe(&self) -> Option<&dyn Universe> {
+        self.inhabitants
+            .as_ref()
+            .map(|inhabitants| inhabitants.universe.as_ref())
+    }
+
+    pub(crate) fn has_character(&self, character: EntityId) -> bool {
+        self.inhabitants
+            .as_ref()
+            .is_some_and(|inhabitants| inhabitants.lives_here(character))
+    }
+
+    /// Sends a character on an errand. False if there is no such character, or if it refuses.
+    pub fn ask(&mut self, character: EntityId, errand: &Errand) -> bool {
+        let now = self.tick;
+        self.inhabitants
+            .as_mut()
+            .is_some_and(|inhabitants| inhabitants.ask(now, character, errand))
+    }
+
+    /// What the characters said since the last call, one character after another, and in the order in
+    /// which each one said it. Only the last tick is kept: the next one drops what nobody took.
+    pub fn take_words(&mut self) -> Vec<Said> {
+        self.inhabitants
+            .as_mut()
+            .map_or_else(Vec::new, Inhabitants::take_words)
+    }
+
     /// Puts up to `rides` rides of the universe on `lanes`, driven by nobody, with [`Following`]. One for which no
     /// place is found is left out. Call it after [`Self::inhabited`], with 0 characters if nobody walks: without a
     /// universe there is nothing to ride, and the call does nothing.
@@ -331,10 +359,7 @@ impl Simulation {
     /// each in the order of theirs. A character that takes the place of another has a new ID, so theirs are in no
     /// order.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
-        let universe = self
-            .inhabitants
-            .as_ref()
-            .map(|inhabitants| inhabitants.universe.as_ref());
+        let universe = self.universe();
         let players = self.players.iter().map(move |(&id, player)| {
             let mut state = player.state(id, universe);
             state.stance = player.firing(self.tick).unwrap_or(state.stance);

@@ -26,6 +26,82 @@ pub trait Universe: Send {
 
     /// How others notice an entity that looks like this. Asked for every entity, at every tick.
     fn signs(&self, state: &EntityState) -> Signs;
+
+    /// What tells this entity from the others of its kind.
+    fn look(&self, _state: &EntityState) -> LookId {
+        LookId::default()
+    }
+
+    /// The name of each [`TopicId`], in order: the types of the events that the characters cause.
+    fn topics(&self) -> &[&'static str] {
+        &[]
+    }
+
+    /// The name of each [`ErrandKind`], in order: the types of the intentions that the characters carry out.
+    fn errands(&self) -> &[&'static str] {
+        &[]
+    }
+}
+
+/// What tells an entity from the others of its kind, such as its clothes. The universe gives each number its meaning.
+/// Two entities can have the same one, so whoever goes by it can take one for the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LookId(pub u16);
+
+/// All that one can go by to find someone without knowing who they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Description {
+    pub kind: KindId,
+    pub look: LookId,
+}
+
+/// A type of event that a character causes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TopicId(pub u16);
+
+/// A type of errand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ErrandKind(pub u16);
+
+/// One errand, and never another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ErrandId(pub u128);
+
+/// How an entity was when it was last seen. It does not say which entity: whoever tells it only knows what it saw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight {
+    pub kind: KindId,
+    pub stance: StanceId,
+    pub look: LookId,
+    pub place: Vec3,
+    /// Radians from the east, counterclockwise.
+    pub heading: f32,
+    pub at: Tick,
+}
+
+/// What a slow module wants a character to do for a while. It names a goal, never a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Errand {
+    pub id: ErrandId,
+    pub kind: ErrandKind,
+    /// Who it is about.
+    pub sight: Sight,
+    /// How far around the place of the sight, in meters.
+    pub radius: f32,
+    /// The character does nothing for it from this tick on.
+    pub until: Tick,
+}
+
+/// What a character lets the rest of the world know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Word {
+    /// Something happened, and slow modules may care.
+    News {
+        topic: TopicId,
+        sight: Option<Sight>,
+    },
+    /// It is through with an errand, before its last tick. `done` is false when it could not.
+    Ended { errand: ErrandId, done: bool },
 }
 
 /// What goes along the lanes: a box, and how it moves.
@@ -80,6 +156,23 @@ pub trait Character: Send {
     /// A few times per second near a player, and less often elsewhere, after everything that it
     /// noticed. Time is what `now` says, not the number of calls.
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;
+
+    /// Sends it on an errand, in place of the one before. The same one twice changes nothing. False if it never does
+    /// this kind of thing.
+    fn ask(&mut self, _now: Tick, _errand: &Errand) -> bool {
+        false
+    }
+
+    /// What it has to say since the last call, one thing at a time. Asked after it has thought.
+    fn tell(&mut self) -> Option<Word> {
+        None
+    }
+
+    /// Who it is searching for. It then also notices whoever fits, even without any [`Signs`],
+    /// thinks as often as near a player, and does not make way for players.
+    fn seeks(&self) -> Option<Description> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,7 +10,10 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Block, geometry, walker, world};
-use worldsim_core::{Board, EntityId, EntityState, Shots, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    Board, EntityId, EntityState, Errand, ErrandId, ErrandKind, KindId, LookId, Shots, Sight,
+    StanceId, Tick, Vec3, Wish,
+};
 use worldsim_navigation::{Lanes, Way};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{Blow, FIRST_PARKED, Input, Simulation};
@@ -276,6 +279,47 @@ fn characters_come_back_among_players_who_are_everywhere() {
     let up = characters.values().filter(|c| c.health.percent() > 0);
     let back = up.count();
     assert!(back > 120, "{back}");
+}
+
+#[test]
+fn officers_on_an_errand_stay_when_players_fill_the_room() {
+    let blocks = blocks();
+    let world = world(
+        &geometry(&[[-170.0, -170.0, 170.0, 170.0]], &blocks),
+        walker(),
+    );
+    let urban = Urban::new().expect("a universe").patrolled(100);
+    let mut simulation = Simulation::new(world, walker(), LOADED)
+        .inhabited(Box::new(urban), CHARACTERS)
+        .with_room(ROOM);
+    arrive(&mut simulation, 160, 16, (-12.0, -7.0));
+    let officers: Vec<EntityId> = characters(&simulation).into_keys().collect();
+    let (sent, free): (Vec<_>, Vec<_>) = officers.iter().partition(|id| id.0 % 20 == 0);
+    let nobody = Sight {
+        kind: KindId(1),
+        stance: StanceId(1),
+        look: LookId(0),
+        place: Vec3::default(),
+        heading: 0.0,
+        at: LOADED,
+    };
+    for &officer in &sent {
+        let errand = Errand {
+            id: ErrandId(1),
+            kind: ErrandKind(0),
+            sight: nobody,
+            radius: 100.0,
+            until: Tick(LOADED.0 + 100_000),
+        };
+        assert!(simulation.ask(officer, &errand));
+    }
+    // Less than it takes to be through with the search.
+    live(&mut simulation, 380, 160, "usual", |_, _, _| {});
+    let left = characters(&simulation);
+    assert!(sent.len() > 20);
+    assert!(sent.iter().all(|id| left.contains_key(id)));
+    let gone = free.iter().filter(|id| !left.contains_key(id)).count();
+    assert!(gone * 3 > free.len(), "{gone} of {}", free.len());
 }
 
 #[test]

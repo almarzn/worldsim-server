@@ -50,3 +50,30 @@ message Outcome {
   bytes intention = 1;
   Ending ending = 2;
 }
+
+// How an entity was when it was last seen. It never says which entity: a witness only knows what it saw.
+message Sighting {
+  // The numbers of the universe.
+  uint32 kind = 1;
+  uint32 stance = 2;
+  uint32 look = 3;
+  Position position = 4;
+  // Radians from the east, counterclockwise.
+  float heading = 5;
+  // Milliseconds since the Unix epoch.
+  uint64 seen_at_ms = 6;
+}
+
+// The body of an event that a character causes. The position of the event is where the character is.
+message Report {
+  uint64 character = 1;
+  // Who it is about, if anyone.
+  Sighting sighting = 2;
+}
+
+// The body of an intention that sends a character on an errand.
+message Errand {
+  Sighting sighting = 1;
+  // How far around the sighting, in meters.
+  float radius = 2;
+}

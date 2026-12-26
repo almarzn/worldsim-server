@@ -10,16 +10,25 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use worldsim_bus::{Nats, NatsOptions, NatsWorldBus, Reader};
 use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
 use worldsim_urban_rules::Urban;
-use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
+use worldsim_world_messages::{Filter, Name, Timestamp};
+use worldsim_zone_server::{Body, Figures, Link, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
-                     [--characters N] [--traffic N] [--rides N] [--room N]";
+                     [--characters N] [--patrol PERCENT] [--traffic N] [--rides N] [--room N] [--nats ADDRESS] [--modules NAME,..]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
 const WAITING: usize = 100_000;
+/// Those of production, except for the copies: there is one NATS server.
+const BUS: NatsOptions = NatsOptions {
+    copies: 1,
+    keep_for: Duration::from_mins(15),
+    retry_after: Duration::from_millis(500),
+    answer_within: Duration::from_secs(5),
+};
 
 struct Options {
     listen: SocketAddr,
@@ -28,6 +37,12 @@ struct Options {
     threads: NonZeroUsize,
     /// That live in the town.
     characters: usize,
+    /// How many of them, out of 100, patrol the town.
+    patrol: u8,
+    /// Without it, the characters and the slow modules never hear of each other.
+    nats: Option<String>,
+    /// The modules that may ask something of a character, highest rank first.
+    modules: Vec<Name>,
     /// Rides that drive themselves.
     traffic: usize,
     /// Rides that stand for players to drive. With neither rides nor characters, there is no universe either.
@@ -43,6 +58,9 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         world: "test".to_owned(),
         threads: thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
         characters: 0,
+        patrol: 0,
+        nats: None,
+        modules: vec![Name::new("police").ok()?],
         traffic: 0,
         rides: 0,
         room: 150,
@@ -54,6 +72,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--world" => options.world = value,
             "--threads" => options.threads = value.parse().ok()?,
             "--characters" => options.characters = value.parse().ok()?,
+            "--patrol" => {
+                options.patrol = value.parse().ok().filter(|&percent| percent <= 100)?;
+            }
+            "--nats" => options.nats = Some(value),
+            "--modules" => {
+                options.modules = value
+                    .split(',')
+                    .map(|module| Name::new(module).ok())
+                    .collect::<Option<_>>()?;
+            }
             "--traffic" => options.traffic = value.parse().ok()?,
             "--rides" => options.rides = value.parse().ok()?,
             "--room" => options.room = value.parse().ok()?,
@@ -106,6 +134,23 @@ impl Datagrams for Socket {
     }
 }
 
+fn clock(since_epoch: Duration) -> Timestamp {
+    Timestamp(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Waits for the NATS server: at start-up only.
+fn link(
+    address: &str,
+    modules: Vec<Name>,
+    started: Timestamp,
+    simulation: &Simulation,
+) -> Result<Link<NatsWorldBus>, Box<dyn std::error::Error>> {
+    // What was asked before was asked of other people: characters are not saved yet.
+    let bus =
+        Nats::connect(&[address], BUS)?.world(Reader::Since(started), &[Filter::intentions()]);
+    Ok(Link::new(bus, modules, simulation)?)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the program is where the real clock is read"
@@ -127,17 +172,28 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     // The traffic takes its own: the world keeps them, to park rides beside them.
     let lanes = world.lanes.clone();
     let start = Instant::now();
-    let mut pace = Pace::new(SystemTime::now().duration_since(UNIX_EPOCH)?);
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let mut pace = Pace::new(since_epoch);
     let mut simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
     if options.characters > 0 || options.traffic > 0 || options.rides > 0 {
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
+        let town = Box::new(town.patrolled(options.patrol));
         simulation = simulation
-            .inhabited(Box::new(town), options.characters)
+            .inhabited(town, options.characters)
             .with_traffic(lanes, options.traffic)
             .with_rides(options.rides)
             .with_room(options.room);
     }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
+    let mut link = match &options.nats {
+        Some(address) => Some(link(
+            address,
+            options.modules.clone(),
+            clock(since_epoch),
+            server.simulation(),
+        )?),
+        None => None,
+    };
     let mut figures = Figures::default();
     report(&format!("listening on {}", options.listen));
     loop {
@@ -158,7 +214,15 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             server.receive(start.elapsed(), from, &payload);
         }
         let began = start.elapsed();
+        if let Some(link) = &mut link {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            link.before(server.simulation_mut(), clock(now));
+        }
         server.tick(began, pace.tick(began), &mut socket);
+        if let Some(link) = &mut link {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            link.after(server.simulation_mut(), clock(now));
+        }
         figures.add(start.elapsed().saturating_sub(began));
         if figures.count() >= REPORT_EVERY
             && let Some(times) = figures.take()

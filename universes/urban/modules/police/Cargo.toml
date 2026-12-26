@@ -4,5 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+worldsim-world-messages = { path = "../../../../world-messages" }
+
 [lints]
 workspace = true
