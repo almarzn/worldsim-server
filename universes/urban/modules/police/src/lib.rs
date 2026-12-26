@@ -23,12 +23,13 @@ use worldsim_world_messages::{
 };
 
 /// The types of events that the police listens to. A new kind of offence is one row.
-const TOPICS: [(&str, Says); 7] = [
+const TOPICS: [(&str, Says); 8] = [
     ("on_patrol", Says::OnPatrol),
     ("weapon_reported", Says::Offence { to_officer: false }),
     ("weapon_seen", Says::Offence { to_officer: true }),
     ("suspect_seen", Says::Suspect),
     ("suspect_caught", Says::Caught),
+    ("officer_hurt", Says::Offence { to_officer: true }),
     ("case_confirmed", Says::Note(Level::Confirmed)),
     ("case_hunted", Says::Note(Level::Manhunt)),
 ];

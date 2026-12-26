@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, KindId, Order, Places, Ride, Sense, Signs,
-    StanceId, Tick, Universe, Vec3,
+    Ability, Character, Driving, EntityId, EntityState, Go, KindId, Order, Places, Ride, Sense,
+    Signs, StanceId, Tick, Universe, Vec3,
 };
 
 use crate::{
@@ -79,7 +79,7 @@ impl Universe for Medieval {
     }
 
     fn ability(&self, own: &EntityState) -> Option<Ability> {
-        (own.stance == BLADE_DRAWN).then_some(Ability {
+        (own.stance == BLADE_DRAWN && own.aboard.is_none()).then_some(Ability {
             range: SWORD_REACH,
             harm: SWORD_HARM,
             cooldown: SWORD_COOLDOWN,
@@ -120,6 +120,13 @@ impl Universe for Medieval {
             gains: 0.6,
             brakes: 1.2,
             most_gains: 1.5,
+            driving: Driving {
+                boards_from: 3.0,
+                boards_below: 1.0,
+                leaves_below: 3.0,
+                harms_from: 3.0,
+                kills_from: 15.0,
+            },
         })
     }
 

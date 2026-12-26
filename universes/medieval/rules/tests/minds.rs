@@ -177,6 +177,11 @@ fn only_a_drawn_blade_can_strike() {
             stance: stance("striking"),
         });
         assert_eq!(ability, expected, "{name}");
+        let driver = EntityState {
+            aboard: Some(EntityId(9)),
+            ..body(1, 0.0, stance(name))
+        };
+        assert_eq!(world.ability(&driver), None, "{name} in a ride");
     }
 }
 

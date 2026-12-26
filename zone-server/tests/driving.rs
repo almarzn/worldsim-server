@@ -17,8 +17,8 @@ mod jumps;
 use common::{Block, geometry, walker, world};
 use grid::{Roads, TOP_SPEED, WIDTH, flat, length_of};
 use worldsim_core::{
-    Board, EntityId, EntityState, Lean, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId,
-    Tick, Traffic, Universe, Vec3, Wish,
+    Ability, Board, Character, Driving, EntityId, EntityState, KindId, Lean, Motion, Ride,
+    RideState, Shot, ShotNumber, Shots, Signs, StanceId, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::{Geometry, Lanes, Mesh, Solid, Way};
 use worldsim_urban_rules::{STANCES, Urban};
@@ -687,6 +687,90 @@ fn a_driver_fires_nothing_and_its_shots_are_answered() {
     assert_eq!(game.player(OTHER).health.percent(), 100);
 }
 
+/// A universe of tanks: one gets in from afar and out at speed, fires from inside, and they kill at a walk.
+struct Tanks;
+
+impl Universe for Tanks {
+    fn player(&self) -> KindId {
+        Roads.player()
+    }
+
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        Roads.player_stance(wished)
+    }
+
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        own.aboard.map(|_| Ability {
+            range: 30.0,
+            harm: 10,
+            cooldown: 5,
+            stance: StanceId(0),
+        })
+    }
+
+    fn character(&self, seed: u64) -> Box<dyn Character> {
+        Roads.character(seed)
+    }
+
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        Some(Ride {
+            driving: Driving {
+                boards_from: 6.0,
+                boards_below: 1.0,
+                leaves_below: 8.0,
+                harms_from: 0.5,
+                kills_from: 1.0,
+            },
+            ..grid::ride(seed)
+        })
+    }
+
+    fn signs(&self, own: &EntityState) -> Signs {
+        Roads.signs(own)
+    }
+}
+
+#[test]
+fn the_universe_says_from_where_one_gets_in_and_at_which_speed_one_gets_out() {
+    for (universe, tanks) in [
+        (Box::new(Roads) as Box<dyn Universe>, false),
+        (Box::new(Tanks), true),
+    ] {
+        let mut game = Game::of(universe, 1);
+        game.beside(DRIVER, RIDE, 5.0);
+        game.idle(Some(RIDE));
+        assert_eq!(game.player(DRIVER).aboard.is_some(), tanks);
+        if !tanks {
+            game.board(DRIVER, RIDE);
+        }
+        game.speed_up(RIDE, 6.0, 2.0);
+        game.idle(None);
+        assert_eq!(game.player(DRIVER).aboard.is_none(), tanks);
+    }
+}
+
+#[test]
+fn the_universe_says_who_fires_from_a_ride() {
+    let mut game = Game::of(Box::new(Tanks), 1);
+    game.board(DRIVER, RIDE);
+    game.beside(OTHER, RIDE, 5.0);
+    game.idle(Some(RIDE));
+    let heading = game.player(DRIVER).heading;
+    let at = game.player(OTHER).position;
+    let mut input = game.input(DRIVER, Some(RIDE), None);
+    input.shots = Shots::new([Shot {
+        number: ShotNumber(1),
+        seen: game.simulation.tick(),
+        at: Vec3::new(at.x, at.y, at.z + 1.0),
+    }])
+    .expect("one shot");
+    game.step(&[input]);
+    assert_eq!(game.player(OTHER).health.percent(), 90);
+    let driver = game.player(DRIVER);
+    assert_eq!(driver.aboard, Some(RIDE));
+    assert!((driver.heading - heading).abs() < 1e-6, "it turned");
+}
+
 type Build = fn(&dyn Universe, Lanes, usize, Vec3) -> Box<dyn Traffic>;
 
 /// Whether a ride of the traffic touches the box of one that lies across the road at `x`.
@@ -1165,4 +1249,137 @@ fn a_late_ride_is_not_shown_on_top_of_a_low_wall() {
             "{shown:?}"
         );
     }
+}
+
+fn shoots(game: &mut Game, number: u32, board: Option<EntityId>, at: Vec3) -> Input {
+    let mut input = game.input(DRIVER, board, None);
+    let armed = STANCES
+        .iter()
+        .position(|&s| s == "armed")
+        .expect("a stance");
+    input.wish = Wish::STAY.with_stance(StanceId(u16::try_from(armed).expect("small")));
+    input.shots = Shots::new([Shot {
+        number: ShotNumber(number),
+        seen: game.simulation.tick(),
+        at,
+    }])
+    .expect("one");
+    input
+}
+
+#[test]
+fn a_shot_aimed_at_the_wheel_is_not_fired_after_getting_out() {
+    let mut game = Game::of(Box::new(Urban::new().expect("the town")), 1);
+    game.beside(DRIVER, RIDE, 2.0);
+    game.beside(OTHER, RIDE, 6.0);
+    game.idle(None);
+    let at = game.player(OTHER).position;
+    let at = Vec3::new(at.x, at.y, 1.0);
+    let input = shoots(&mut game, 1, Some(RIDE), at);
+    game.step(&[input]);
+    let input = shoots(&mut game, 2, Some(RIDE), at);
+    game.step(&[input]);
+    let before = game.player(OTHER).health.percent();
+    for _ in 0..10 {
+        let mut input = shoots(&mut game, 2, None, at);
+        input.shots = Shots::NONE;
+        game.step(&[input]);
+    }
+    assert_eq!(
+        game.player(OTHER).health.percent(),
+        before,
+        "a shot aimed at the wheel was fired"
+    );
+}
+
+#[test]
+fn a_shot_aimed_on_foot_is_not_fired_from_a_ride() {
+    let mut game = Game::of(Box::new(Tanks), 1);
+    game.beside(DRIVER, RIDE, 5.0);
+    game.beside(OTHER, RIDE, -5.0);
+    game.idle(None);
+    let at = game.player(OTHER).position;
+    let mut late = shoots(&mut game, 1, Some(RIDE), Vec3::new(at.x, at.y, 1.0));
+    game.idle(Some(RIDE));
+    game.sequence += 1;
+    late.sequence = game.sequence;
+    game.step(&[late]);
+    assert_eq!(
+        game.player(OTHER).health.percent(),
+        100,
+        "aimed on foot, fired from the ride"
+    );
+}
+
+#[test]
+fn a_ride_that_stands_harms_nobody_whatever_its_driver_claims() {
+    let mut game = Game::of(Box::new(Tanks), 1);
+    game.board(DRIVER, RIDE);
+    game.wait(Some(RIDE), 10);
+    game.beside(OTHER, RIDE, 0.9);
+    let start = game.state(RIDE).position;
+    game.say(RIDE, start, Vec3::new(1.0, 0.0, 0.0), 0.0);
+    assert_eq!(game.player(OTHER).health.percent(), 100);
+}
+
+/// Tanks low and narrow enough to go under a roof that is lower than a walker's eyes.
+struct Low;
+impl Universe for Low {
+    fn player(&self) -> KindId {
+        Roads.player()
+    }
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        Roads.player_stance(wished)
+    }
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        Tanks.ability(own)
+    }
+    fn character(&self, seed: u64) -> Box<dyn Character> {
+        Roads.character(seed)
+    }
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        Tanks.ride(seed).map(|ride| Ride {
+            width: 1.2,
+            height: 1.2,
+            ..ride
+        })
+    }
+    fn signs(&self, own: &EntityState) -> Signs {
+        Roads.signs(own)
+    }
+}
+
+#[test]
+fn a_driver_does_not_fire_through_the_roof_above_its_ride() {
+    let mut geometry = geometry(&[[-420.0, -30.0, 420.0, 30.0]], &[]);
+    let block = Block::new((0.0, -15.0), (10.0, 5.0), 0.0);
+    let vertices = [1.4, 1.5]
+        .into_iter()
+        .flat_map(|z| block.0.map(|(x, y)| Vec3::new(x, y, z)))
+        .collect();
+    let triangles = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ]
+    .iter()
+    .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+    .collect();
+    let roof = Solid::new(Mesh::new(vertices, triangles).expect("a mesh")).expect("closed");
+    geometry.obstacles.push(roof);
+    let mut world = world(&geometry, walker());
+    world.lanes = road();
+    let mut game = Game::within(world, Box::new(Low), 1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(0.0, -15.0, 0.0), 0.0);
+    let input = game.input(OTHER, None, None);
+    game.simulation.enter(&input, Vec3::new(5.0, -15.0, 1.5));
+    game.wait(Some(RIDE), 2);
+    let at = game.player(OTHER).position;
+    let input = shoots(&mut game, 1, Some(RIDE), Vec3::new(at.x, at.y, at.z + 0.5));
+    game.step(&[input]);
+    assert_eq!(game.player(OTHER).health.percent(), 100, "through the roof");
 }

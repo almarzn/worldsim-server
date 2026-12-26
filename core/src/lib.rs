@@ -16,8 +16,8 @@ pub use shot::{Shot, ShotNumber, Shots};
 pub use space::{Vec3, ZoneId};
 pub use traffic::{Obstacle, RideState, Traffic};
 pub use universe::{
-    Ability, Character, Description, Errand, ErrandId, ErrandKind, Go, LookId, Order, Places, Ride,
-    Sense, Sight, Signs, TopicId, Universe, Word,
+    Ability, Character, Description, Driving, Errand, ErrandId, ErrandKind, Go, LookId, Order,
+    Places, Ride, Sense, Sight, Signs, TopicId, Universe, Word,
 };
 
 pub const TICKS_PER_SECOND: u64 = 20;

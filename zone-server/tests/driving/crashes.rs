@@ -171,8 +171,18 @@ fn a_ride_of_the_traffic_is_pushed_off_its_lane_then_goes_back_and_drives_on() {
 
 #[test]
 fn a_driver_harms_whoever_it_runs_into_once_and_not_at_a_walk() {
-    for (goes, least, most) in [(9.0, 40, 60), (20.0, 0, 0), (2.0, 100, 100)] {
-        let mut game = Game::new(1);
+    // Its universe says how fast a tank harms and kills.
+    for (goes, tank, least, most) in [
+        (9.0, false, 40, 60),
+        (20.0, false, 0, 0),
+        (2.0, false, 100, 100),
+        (2.0, true, 0, 0),
+    ] {
+        let mut game = if tank {
+            Game::of(Box::new(Tanks), 1)
+        } else {
+            Game::new(1)
+        };
         game.board(DRIVER, RIDE);
         let spot = Vec3::new(0.0, -8.0, 0.0);
         run_up(&mut game, spot, goes);
@@ -194,7 +204,7 @@ fn a_driver_harms_whoever_it_runs_into_once_and_not_at_a_walk() {
             (least..=most).contains(&least_health.percent()),
             "{goes}: {least_health:?}"
         );
-        assert_eq!(harms, usize::from(goes > 3.0), "{goes}");
+        assert_eq!(harms, usize::from(tank || goes > 3.0), "{goes}");
         assert!(
             game.simulation
                 .harms()

@@ -183,7 +183,7 @@ fn armed() -> Wish {
 fn the_universe_and_the_module_use_the_same_names() {
     let topics = TOPICS.map(|name| format!("world.{name}.*"));
     let heard: Vec<String> = Police::filters().iter().map(Filter::subject).collect();
-    assert_eq!(heard[..5], topics);
+    assert_eq!(heard[..TOPICS.len()], topics);
     assert_eq!(ERRANDS, ["search"]);
     assert_eq!(Urban::new().unwrap().errands(), ERRANDS);
 }
@@ -280,6 +280,22 @@ fn a_weapon_drawn_again_after_a_catch_brings_the_police_back() {
     let sent = town.sent.len();
     let back = |town: &Town| town.level().is_some() && town.sent.len() > sent;
     assert!(town.until(5, armed(), back));
+}
+
+#[test]
+fn a_caught_suspect_who_hurts_an_officer_without_a_weapon_brings_the_police_back() {
+    let mut town = caught_after_four_seconds(20);
+    town.until(1, Wish::STAY, |_| false);
+    let sent = town.sent.len();
+    let target = town.officers().next().unwrap().id;
+    // As a driver who runs into them.
+    town.simulation.strike(&[Blow {
+        by: SUSPECT,
+        target,
+        harm: 34,
+    }]);
+    let back = |town: &Town| town.level().is_some() && town.sent.len() > sent;
+    assert!(town.until(10, Wish::STAY, back));
 }
 
 #[test]

@@ -16,7 +16,7 @@ use worldsim_world_messages::{
     MARGIN, Name, Outcome, Position, Report, Sighting, Timestamp, WorldMessage, WorldNews,
 };
 
-use crate::{Said, Simulation};
+use crate::{Kernel, Said};
 
 const TICK_MILLIS: u64 = 1000 / TICKS_PER_SECOND;
 
@@ -56,7 +56,7 @@ struct Job {
 impl<B: WorldBus> Link<B> {
     /// `bus` listens to the intentions. `modules` are those that may ask something of a character, highest rank first.
     /// The names are those of the universe of `simulation`, and a wrong one is refused here, at start-up.
-    pub fn new(bus: B, modules: Vec<Name>, simulation: &Simulation) -> Result<Self, InvalidName> {
+    pub fn new(bus: B, modules: Vec<Name>, simulation: &impl Kernel) -> Result<Self, InvalidName> {
         let universe = simulation.universe();
         let topics = universe.map_or(&[][..], |universe| universe.topics());
         let errands = universe.map_or(&[][..], |universe| universe.errands());
@@ -79,7 +79,7 @@ impl<B: WorldBus> Link<B> {
     }
 
     /// Call it before the tick: takes what came, and sends characters on errands.
-    pub fn before(&mut self, simulation: &mut Simulation, clock: Timestamp) {
+    pub fn before(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
         self.taken.retain(|_, forgotten_at| clock < *forgotten_at);
         self.run_out(clock);
         while let Some(news) = self.bus.receive() {
@@ -95,7 +95,7 @@ impl<B: WorldBus> Link<B> {
     }
 
     /// Call it after the tick: publishes what the characters said, and how errands ended.
-    pub fn after(&mut self, simulation: &mut Simulation, clock: Timestamp) {
+    pub fn after(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
         let tick = simulation.tick();
         let mut last = None;
         let mut rank: u16 = 0;
@@ -135,7 +135,7 @@ impl<B: WorldBus> Link<B> {
         });
     }
 
-    fn take(&mut self, simulation: &Simulation, intention: Intention, clock: Timestamp) {
+    fn take(&mut self, simulation: &impl Kernel, intention: Intention, clock: Timestamp) {
         let character = EntityId(intention.character.0);
         // Another zone has it, or nobody does.
         if !simulation.has_character(character) || self.taken.contains_key(&intention.id) {
@@ -188,7 +188,7 @@ impl<B: WorldBus> Link<B> {
     }
 
     /// Gives each character the job of the highest rank that it accepts, unless it has it already.
-    fn hand_out(&mut self, simulation: &mut Simulation, clock: Timestamp) {
+    fn hand_out(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
         let mut busy = None;
         for (&(character, _), asked) in &mut self.asked {
             let Some(job) = &mut asked.job else {

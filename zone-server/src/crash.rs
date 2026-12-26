@@ -382,7 +382,7 @@ pub(crate) fn stands(world: &World, placed: &mut Placed, position: Vec3) -> bool
 
 #[cfg(test)]
 mod tests {
-    use worldsim_core::KindId;
+    use worldsim_core::{Driving, KindId};
 
     use super::*;
 
@@ -396,6 +396,13 @@ mod tests {
                 top_speed: 30.0,
                 gains: 2.0,
                 most_gains: 5.0,
+                driving: Driving {
+                    boards_from: 3.0,
+                    boards_below: 1.0,
+                    leaves_below: 3.0,
+                    harms_from: 3.0,
+                    kills_from: 15.0,
+                },
                 brakes: 3.0,
             },
             state: RideState {

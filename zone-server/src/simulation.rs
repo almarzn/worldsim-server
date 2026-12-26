@@ -8,13 +8,13 @@ use std::{
 };
 
 use worldsim_core::{
-    Board, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
-    TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    Board, Driving, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots,
+    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, World,
+    Blow, Body, Harm, Judge, Kernel, World,
     crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
@@ -29,20 +29,16 @@ use crate::{
 };
 
 /// Without input for this long, an entity stops: 500 ms.
-const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
+pub(crate) const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without input for this long, it leaves: 10 s.
-const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
+pub(crate) const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 /// How long the zone remembers that an entity left: 60 s. No packet is that late.
-const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
+pub(crate) const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 /// A player that is out gets up after this long: 5 s.
 const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
-
-/// A ride harms whoever it runs into from this speed on, and takes a whole health from that one on, in meters per second.
-const HARMS_FROM: f32 = 3.0;
-const KILLS_FROM: f32 = 15.0;
 
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
@@ -201,6 +197,36 @@ pub struct Simulation {
     pains: Vec<(EntityId, EntityId)>,
     /// Where the bodies stood in the last ticks, for the shots that were aimed then.
     past: Past,
+}
+
+impl Kernel for Simulation {
+    fn step(&mut self, now: Tick, inputs: &[Input]) {
+        Self::step(self, now, inputs);
+    }
+
+    fn tick(&self) -> Tick {
+        Self::tick(self)
+    }
+
+    fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
+        Self::walkers(self)
+    }
+
+    fn universe(&self) -> Option<&dyn Universe> {
+        Self::universe(self)
+    }
+
+    fn has_character(&self, character: EntityId) -> bool {
+        Self::has_character(self, character)
+    }
+
+    fn ask(&mut self, character: EntityId, errand: &Errand) -> bool {
+        Self::ask(self, character, errand)
+    }
+
+    fn take_words(&mut self) -> Vec<Said> {
+        Self::take_words(self)
+    }
 }
 
 impl Simulation {
@@ -622,9 +648,12 @@ impl Simulation {
         let radius = self.body.radius();
         let mut touching = BTreeSet::new();
         let mut blows = Vec::new();
-        for (driver, placed, was) in self.parked.driven() {
-            let velocity = placed.state.velocity;
-            let speed = velocity.x.hypot(velocity.y);
+        for (driver, placed, was, speed) in self.parked.driven() {
+            let Driving {
+                harms_from,
+                kills_from,
+                ..
+            } = placed.ride.driving;
             let steps = steps(placed.gone(was));
             for (target, at) in on_foot(&self.players, &self.parked, self.inhabitants.as_ref()) {
                 let hits = (1..=steps).any(|step| {
@@ -636,11 +665,11 @@ impl Simulation {
                 }
                 // Until it leaves them, whatever its speed becomes.
                 let again = self.run_over.contains(&(driver, target));
-                if again || speed >= HARMS_FROM {
+                if again || speed >= harms_from {
                     touching.insert((driver, target));
                 }
-                if !again && speed >= HARMS_FROM {
-                    let share = (speed - HARMS_FROM) / (KILLS_FROM - HARMS_FROM);
+                if !again && speed >= harms_from {
+                    let share = (speed - harms_from) / (kills_from - harms_from);
                     #[expect(
                         clippy::cast_possible_truncation,
                         clippy::cast_sign_loss,
@@ -667,24 +696,31 @@ impl Simulation {
         let universe = inhabitants.universe.as_ref();
         let mut blows = Vec::new();
         for (&id, player) in &mut self.players {
-            // At the wheel, the shots are answered and dropped.
-            if self.parked.aboard(id).is_some() {
-                player.drop_shots();
-                continue;
-            }
             let Some(shot) = player.next_shot(self.tick) else {
                 continue;
             };
-            let Some(ability) = universe.ability(&player.state(id, Some(universe))) else {
+            let aboard = self.parked.aboard(id);
+            let own = EntityState {
+                aboard: aboard.as_ref().map(|aboard| aboard.ride),
+                ..player.state(id, Some(universe))
+            };
+            let Some(ability) = universe.ability(&own) else {
                 player.drop_shots();
                 continue;
             };
             player.fire(&ability, self.tick);
-            let from = eyes(self.body, player.pose.position);
+            let mut from = eyes(self.body, player.pose.position);
+            // The eyes of a driver are not above the roof.
+            if let Some(aboard) = &aboard {
+                from.z = from.z.min(player.pose.position.z + aboard.height);
+            }
             let Some(ray) = Ray::new(from, shot.at, ability.range) else {
                 continue;
             };
-            player.pose.face(ray.way.x, ray.way.y);
+            // Whoever is aboard looks where the ride does.
+            if aboard.is_none() {
+                player.pose.face(ray.way.x, ray.way.y);
+            }
             let ray = match self.world.collisions.first_hit(from, ray.end()) {
                 Some(wall) => ray.up_to(wall.point),
                 None => ray,

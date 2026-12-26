@@ -15,8 +15,8 @@ use worldsim_core::{
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
 use crate::{
-    OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
-    WEAPON_SEEN, holds_weapon, ticks,
+    OFFICER, OFFICER_HURT, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN,
+    USUAL, WEAPON_SEEN, holds_weapon, ticks,
 };
 
 /// Meters per second.
@@ -215,6 +215,8 @@ pub(crate) struct Officer {
     held_since: Option<Tick>,
     /// The last one it caught, and until when it lets them be.
     caught: Option<(Description, Tick)>,
+    /// Who hurt it without a weapon, as they were at that moment, until it has told.
+    hurt_by: Option<Sight>,
     search: Option<Search>,
     /// The last errand it took, over or not.
     asked: Option<ErrandId>,
@@ -235,6 +237,7 @@ impl Officer {
             chasing: None,
             held_since: None,
             caught: None,
+            hurt_by: None,
             search: None,
             asked: None,
             thought: None,
@@ -334,7 +337,14 @@ impl Officer {
         let rested = self
             .suspect_news
             .is_none_or(|told| now.0.saturating_sub(told.0) >= SUSPECT_NEWS);
-        if let Some(sight) = fresh
+        // An offence is told at once, as of when it happened: a case that ends in between must not open again.
+        if let Some(sight) = self.hurt_by.take() {
+            self.words.say(Word::News {
+                topic: OFFICER_HURT,
+                sight: Some(sight),
+            });
+            self.suspect_news = Some(now);
+        } else if let Some(sight) = fresh
             && rested
         {
             self.words.say(Word::News {
@@ -366,6 +376,9 @@ impl Character for Officer {
         let armed = sense == Sense::Pain || holds_weapon(other.stance);
         if !(armed || self.wanted() == Some(seen)) {
             return;
+        }
+        if sense == Sense::Pain && !holds_weapon(other.stance) {
+            self.hurt_by = Some(sight_of(other, now));
         }
         if armed && self.caught.is_some_and(|(who, _)| who == seen) {
             self.caught = None;

@@ -128,7 +128,8 @@ fn the_names_are_those_that_the_others_go_by() {
             "weapon_reported",
             "weapon_seen",
             "suspect_seen",
-            "suspect_caught"
+            "suspect_caught",
+            "officer_hurt"
         ]
     );
     assert_eq!(world.errands(), ERRANDS);
@@ -526,6 +527,40 @@ fn an_officer_goes_after_who_fires_or_hits_it() {
         assert_eq!(order.stance == stance("pursuing"), chased, "{sense:?}");
         assert_eq!(words.iter().any(|word| is(word, "weapon_seen")), chased);
     }
+}
+
+#[test]
+fn who_hurts_an_officer_without_a_weapon_is_told_of_at_once_and_once() {
+    let world = world();
+    let mut officer = world.character(0);
+    let mut told = Vec::new();
+    for tick in 0..=10 * SECOND {
+        let armed = tick < SECOND;
+        let stance = if armed { "armed" } else { "usual" };
+        let suspect = body(1, "player", stance, 20.0);
+        show(&mut *officer, tick, &suspect);
+        if tick == 2 * SECOND {
+            officer.notice(Tick(tick), &me(0.0), &suspect, Sense::Pain);
+        }
+        let (_, words) = think(&mut *officer, tick, 0.0);
+        told.extend(words.iter().filter_map(|word| match word {
+            Word::News {
+                topic,
+                sight: Some(sight),
+            } => Some((world.topics()[usize::from(topic.0)], tick, sight.at.0)),
+            Word::News { .. } | Word::Ended { .. } => None,
+        }));
+    }
+    let now = |name, tick| (name, tick, tick);
+    assert_eq!(
+        told,
+        [
+            now("weapon_seen", 0),
+            now("officer_hurt", 2 * SECOND),
+            now("suspect_seen", 5 * SECOND),
+            now("suspect_seen", 8 * SECOND),
+        ]
+    );
 }
 
 #[test]

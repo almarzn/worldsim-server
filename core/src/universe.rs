@@ -12,7 +12,8 @@ pub trait Universe: Send {
     /// The stance that a player gets when it asks for `wished`. The usual one if a player cannot have it.
     fn player_stance(&self, wished: StanceId) -> StanceId;
 
-    /// What an entity that looks like this can fire. `None` if it has nothing to fire.
+    /// What an entity that looks like this can fire. `None` if it has nothing to fire, or not from the ride that it is
+    /// in.
     fn ability(&self, own: &EntityState) -> Option<Ability>;
 
     /// A new character. The same `seed` gives the same one (rule 23).
@@ -122,6 +123,21 @@ pub struct Ride {
     pub most_gains: f32,
     /// How fast it usually loses speed, in meters per second, per second.
     pub brakes: f32,
+    pub driving: Driving,
+}
+
+/// What a player can do with a ride, and what the ride does to those on foot. Every number is above 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Driving {
+    /// How close to its box one gets in from, in meters.
+    pub boards_from: f32,
+    /// Below this speed one gets in, and below that one gets out, in meters per second.
+    pub boards_below: f32,
+    pub leaves_below: f32,
+    /// It harms whoever it runs into from this speed on, in meters per second.
+    pub harms_from: f32,
+    /// From this one on, which is higher, it takes a whole health.
+    pub kills_from: f32,
 }
 
 /// What an entity fires: a straight line that harms the first body on its way.

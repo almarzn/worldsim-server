@@ -7,7 +7,7 @@ use worldsim_network::{
     ConnectionId, Controlled, Datagrams, FromZone, Sequence, ToZone, ZoneEntity,
 };
 
-use crate::{Input, Simulation};
+use crate::{Input, Kernel, Simulation};
 
 /// A gateway that has not asked for this long gets no more states.
 const FORGOTTEN_AFTER: Duration = Duration::from_secs(3);
@@ -16,15 +16,15 @@ const MOST_GATEWAYS: usize = 64;
 /// The most inputs kept for one tick: a flood cannot take all the memory.
 const MOST_INPUTS: usize = 100_000;
 
-pub struct Server {
-    simulation: Simulation,
+pub struct Server<K = Simulation> {
+    simulation: K,
     /// When each one last asked.
     gateways: BTreeMap<SocketAddr, Duration>,
     inputs: Vec<Input>,
 }
 
-impl Server {
-    pub fn new(simulation: Simulation) -> Self {
+impl<K: Kernel> Server<K> {
+    pub fn new(simulation: K) -> Self {
         Self {
             simulation,
             gateways: BTreeMap::new(),
@@ -32,12 +32,12 @@ impl Server {
         }
     }
 
-    pub fn simulation(&self) -> &Simulation {
+    pub fn simulation(&self) -> &K {
         &self.simulation
     }
 
     /// For what acts on the characters between two ticks.
-    pub fn simulation_mut(&mut self) -> &mut Simulation {
+    pub fn simulation_mut(&mut self) -> &mut K {
         &mut self.simulation
     }
 
