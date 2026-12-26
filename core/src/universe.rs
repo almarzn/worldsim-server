@@ -164,7 +164,8 @@ pub trait Character: Send {
         None
     }
 
-    /// Who it is searching for. It then also notices whoever fits, even without any [`Signs`].
+    /// Who it is searching for. It then also notices whoever fits, even without any [`Signs`],
+    /// thinks as often as near a player, and does not make way for players.
     fn seeks(&self) -> Option<Description> {
         None
     }
