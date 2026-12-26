@@ -1,11 +1,11 @@
 //! How many characters fit around the players, and which ones make way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_core::{EntityState, Places, TICKS_PER_SECOND, Vec3};
 use worldsim_navigation::Collisions;
 
-use crate::{Body, notice::EYES};
+use crate::{Body, notice::EYES, random::Random};
 
 /// The side of a square, in meters. What counts together is a square and the eight around it.
 const SQUARE: f32 = 50.0;
@@ -18,6 +18,9 @@ const FAR: f32 = 100.0;
 const WITNESSES: usize = 32;
 /// In meters. Out of sight, nobody disappears closer than this.
 const HIDDEN: f32 = 20.0;
+/// How many squares away from every player a character is out of reach: more than 300 m, which is as far as a player is
+/// shown anyone.
+const REACH: i32 = 6;
 /// How long one has made way, in seconds, and how far from every player it may then disappear in
 /// plain sight, in meters. The longer it takes, the less it matters who sees.
 const PATIENCE: [(u64, f32); 2] = [(20, 50.0), (40, 20.0)];
@@ -66,6 +69,8 @@ pub(crate) struct Room {
     most: usize,
     players: BTreeMap<Square, Vec<Vec3>>,
     characters: BTreeMap<Square, usize>,
+    /// The squares within [`REACH`] of a player, at the last count.
+    reached: BTreeSet<Square>,
 }
 
 impl Room {
@@ -74,6 +79,7 @@ impl Room {
             most,
             players: BTreeMap::new(),
             characters: BTreeMap::new(),
+            reached: BTreeSet::new(),
         }
     }
 
@@ -90,6 +96,30 @@ impl Room {
     pub(crate) fn count(&mut self, characters: impl Iterator<Item = Vec3>) {
         self.characters.clear();
         characters.for_each(|at| self.add(at));
+        self.reached = self
+            .players
+            .values()
+            .filter_map(|there| there.first())
+            .flat_map(|&at| around(at, REACH))
+            .collect();
+    }
+
+    /// Whether it is of use elsewhere: there are players, and none within [`REACH`].
+    pub(crate) fn is_out_of_reach(&self, at: Vec3) -> bool {
+        // The last count may miss a player who has just come.
+        !self.reached.is_empty()
+            && !self.reached.contains(&square(at))
+            && self.watchers(at).next().is_none()
+    }
+
+    /// A player around whom to appear. Each square with players has the same chance, so that a crowd does not take
+    /// every character from the few who are elsewhere.
+    pub(crate) fn someone(&self, random: &mut Random) -> Option<Vec3> {
+        let there = self
+            .players
+            .values()
+            .nth(random.below(self.players.len())?)?;
+        there.get(random.below(there.len())?).copied()
     }
 
     pub(crate) fn add(&mut self, at: Vec3) {

@@ -210,7 +210,7 @@ After a crash, expired does not always mean that nothing happened. The design ac
 
 The gateway model leaves out what a zone does with the last wish of a player who went silent. Two devices are in the `connection` model, up to one change of hands: not two players who keep taking control back.
 
-Until the store exists, the clock of the gateway gives the numbers. The `connection` model covers that time. A larger run with two devices on two gateways, where the entity also leaves once, passes too: 20 million states in 15 minutes on two cores. It is not part of the check. Change `MaxLeaves` in `design-two-clients.cfg` to repeat it.
+Until a gateway reads the store, its clock gives the numbers. The `connection` model covers that time. A larger run with two devices on two gateways, where the entity also leaves once, passes too: 20 million states in 15 minutes on two cores. It is not part of the check. Change `MaxLeaves` in `design-two-clients.cfg` to repeat it.
 
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 

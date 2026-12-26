@@ -34,10 +34,12 @@ const NEAR_TURN: u64 = TICKS_PER_SECOND / 5;
 const FAR_TURN: u64 = TICKS_PER_SECOND / 2;
 /// Whoever is this close to a player is near, in meters. Up to about three times that may be too.
 const NEAR: f32 = 100.0;
-/// How far from the start characters appear, in meters.
+/// How far characters appear, in meters: from a player, or from the start with no player.
 const SPAWN_RADIUS: f32 = 150.0;
 /// How often a place is picked for one character before it is left out.
 const PLACE_TRIES: usize = 16;
+/// The same in one tick for one that is gone. A later tick tries again.
+const RETURN_TRIES: usize = 4;
 /// How fast one makes way, in meters per second, if it was not faster already.
 const LEAVES_AT: f32 = 1.4;
 /// Ticks between two counts of who is where: 1 s. In that time, each character is judged once.
@@ -209,18 +211,25 @@ pub(crate) struct Inhabitants {
     said: Vec<Said>,
 }
 
-/// A place picked at random where the body fits, and from which `anchor` can be walked to.
-fn place(world: &World, body: Body, anchor: Vec3, random: &mut Random) -> Option<Vec3> {
+/// A place picked at random around `middle`, that `suits`, where the body fits and which can be walked to from `anchor`.
+fn place(
+    world: &World,
+    body: Body,
+    anchor: Vec3,
+    middle: Vec3,
+    suits: impl FnOnce(Vec3) -> bool,
+    random: &mut Random,
+) -> Option<Vec3> {
     // The root spreads them evenly over the disk.
     let far = SPAWN_RADIUS * random.share().sqrt();
     let (sin, cos) = random.between(0.0, std::f32::consts::TAU).sin_cos();
-    let spot = Vec3::new(
-        world.start.x + far * cos,
-        world.start.y + far * sin,
-        world.start.z,
-    );
+    let spot = Vec3::new(middle.x + far * cos, middle.y + far * sin, middle.z);
     let spot = on_surface(world, spot, 50.0)?;
     let spot = body.fits(world.collisions.as_ref(), spot)?;
+    // The way there takes the longest to find, so it comes last.
+    if !suits(spot) {
+        return None;
+    }
     let end = *world.paths.path(anchor, spot).ok()?.last()?;
     ((end.x - spot.x).hypot(end.y - spot.y) <= 2.0 * body.radius()).then_some(spot)
 }
@@ -239,8 +248,8 @@ impl Inhabitants {
         if let Some(anchor) = anchor {
             for index in 0..count as u64 {
                 let mut random = Random::new(PLACE, index);
-                let Some(position) =
-                    (0..PLACE_TRIES).find_map(|_| place(world, body, anchor, &mut random))
+                let Some(position) = (0..PLACE_TRIES)
+                    .find_map(|_| place(world, body, anchor, world.start, |_| true, &mut random))
                 else {
                     continue;
                 };
@@ -371,7 +380,7 @@ impl Inhabitants {
         }
     }
 
-    /// Makes characters leave where players are many. `seen` is as in `act`.
+    /// Makes characters leave where players are many, and where there are none while others are elsewhere. `seen` is as in `act`.
     pub(crate) fn make_way(&mut self, world: &World, body: Body, seen: &[EntityState]) {
         let Some(room) = &mut self.room else {
             return;
@@ -394,6 +403,12 @@ impl Inhabitants {
             // A new one would only have to come again.
             if resident.mind.seeks().is_some() {
                 resident.presence = Presence::Here;
+                continue;
+            }
+            if room.is_out_of_reach(resident.pose.position) {
+                resident.presence = Presence::Gone;
+                self.slots.remove(&resident.id);
+                self.gone.push_back((slot, self.lived));
                 continue;
             }
             let since = match resident.presence {
@@ -442,7 +457,7 @@ impl Inhabitants {
                 self.gone.push_back((slot, self.lived));
             }
         } else if let Some(&(slot, since)) = self.gone.front()
-            && let Some(position) = self.spot(world, body, anchor, 1, self.lived - since)
+            && let Some(position) = self.spot(world, body, anchor, RETURN_TRIES, self.lived - since)
         {
             self.gone.pop_front();
             self.settle(slot, position);
@@ -460,9 +475,13 @@ impl Inhabitants {
     ) -> Option<Vec3> {
         let room = self.room.as_ref();
         (0..tries).find_map(|_| {
-            place(world, body, anchor, &mut self.spots).filter(|&spot| {
+            let middle = room
+                .and_then(|room| room.someone(&mut self.spots))
+                .unwrap_or(world.start);
+            let suits = |spot| {
                 room.is_none_or(|room| room.welcomes(world.collisions.as_ref(), body, spot, waited))
-            })
+            };
+            place(world, body, anchor, middle, suits, &mut self.spots)
         })
     }
 

@@ -23,6 +23,11 @@ impl Random {
         f32::from(u16::from_be_bytes([a, b])) / 65_536.0
     }
 
+    /// A whole number under `count`, or `None` if there is none.
+    pub(crate) fn below(&mut self, count: usize) -> Option<usize> {
+        usize::try_from(self.next().checked_rem(count as u64)?).ok()
+    }
+
     pub(crate) fn between(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.share()
     }
