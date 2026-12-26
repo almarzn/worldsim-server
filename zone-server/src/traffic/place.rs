@@ -42,6 +42,7 @@ pub(crate) fn makes_sense(ride: &Ride) -> bool {
     let numbers = [
         ride.length,
         ride.width,
+        ride.height,
         ride.top_speed,
         ride.gains,
         ride.most_gains,

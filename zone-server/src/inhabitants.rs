@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use worldsim_core::{
-    Character, Description, EntityId, EntityState, Errand, Go, Order, Places as Points, Sense,
-    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
+    Character, Description, EntityId, EntityState, Errand, Go, Lean, Order, Places as Points,
+    Sense, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::{
@@ -176,6 +176,7 @@ impl Resident {
             position: self.pose.position,
             velocity: self.pose.velocity,
             heading: self.pose.heading,
+            lean: Lean::default(),
             aboard: None,
         }
     }

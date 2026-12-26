@@ -14,7 +14,9 @@ use std::{
 };
 
 use play_support::{Server, TOP_SPEED};
-use worldsim_core::{Board, EntityId, EntityState, Health, KindId, Motion, StanceId, Tick, Vec3};
+use worldsim_core::{
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, StanceId, Tick, Vec3,
+};
 use worldsim_navigation::{Geometry, Mesh, Solid};
 use worldsim_network::{Faults, MemoryNetwork, MemorySocket};
 use worldsim_simulator::play::{
@@ -206,6 +208,7 @@ fn the_page_is_told_what_each_entity_is_how_it_holds_itself_and_how_healthy_it_i
         position: Vec3::new(1.0, 2.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     });
     let mut player = world.player(2, 1);
@@ -513,6 +516,7 @@ fn at_the_wheel() -> (World, Player) {
         position: Vec3::new(10.0, 20.0, 5.0),
         velocity: Vec3::new(1.0, 0.0, 0.5),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     });
     world.server.wheel = Some((RIDE, Tick(1)));
@@ -587,12 +591,12 @@ fn the_page_boards_and_gets_out_and_no_other_message_does_either() {
 }
 
 #[test]
-fn a_drive_of_the_page_leaves_with_the_height_of_the_ride() {
+fn a_drive_of_the_page_leaves_a_little_under_the_ride() {
     let (mut world, mut player) = at_the_wheel();
     drive(&mut world, &mut player, 200);
     let got = motion(&world);
     assert_eq!(got.placed, Tick(1));
-    assert_eq!(got.position, Vec3::new(11.0, 21.0, 5.0));
+    assert_eq!(got.position, Vec3::new(11.0, 21.0, 4.7));
     assert_eq!(got.velocity, Vec3::new(3.0, 4.0, 0.5));
     assert!((got.heading - 0.5).abs() < 0.001);
 }

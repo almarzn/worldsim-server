@@ -112,6 +112,8 @@ pub struct Ride {
     pub length: f32,
     /// Meters.
     pub width: f32,
+    /// Meters.
+    pub height: f32,
     /// Meters per second. A lane may allow less.
     pub top_speed: f32,
     /// How fast it gains speed at most, in meters per second, per second.

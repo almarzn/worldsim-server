@@ -1,6 +1,6 @@
 //! What drives the rides of a zone. A universe may bring its own.
 
-use crate::{KindId, Ride, Vec3};
+use crate::{KindId, Lean, Ride, Vec3};
 
 /// The rides of one zone. The zone server gives them their IDs. The same calls give the same states (rule 23).
 pub trait Traffic: Send {
@@ -31,10 +31,13 @@ pub struct Obstacle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RideState {
     pub kind: KindId,
-    /// Its middle.
+    /// Its middle, where it touches the ground when it stands on its wheels.
     pub position: Vec3,
     /// Meters per second.
     pub velocity: Vec3,
     /// Where its front points, in radians from east, counterclockwise.
     pub heading: f32,
+    /// Its driver says it, and nobody checks it: nothing of the game goes by it. 0 for a ride that nobody drove: a client
+    /// lays it on the ground.
+    pub lean: Lean,
 }

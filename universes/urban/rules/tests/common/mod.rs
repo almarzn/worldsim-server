@@ -5,7 +5,7 @@
 #![allow(dead_code, reason = "each test uses a part of it")]
 
 use worldsim_core::{
-    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, TopicId, Vec3, Word,
+    EntityId, EntityState, Health, KindId, Lean, StanceId, TICKS_PER_SECOND, TopicId, Vec3, Word,
 };
 use worldsim_urban_rules::{KINDS, STANCES, TOPICS};
 
@@ -36,6 +36,7 @@ pub fn body(id: u64, kind_name: &str, stance_name: &str, x: f32) -> EntityState 
         position: Vec3::new(x, 0.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.5,
+        lean: Lean::default(),
         aboard: None,
     }
 }

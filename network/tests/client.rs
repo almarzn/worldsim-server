@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_core::{
-    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, StanceId, Tick, Vec3,
-    Wish,
+    Board, EntityId, EntityState, Health, KindId, Lean, Motion, Shot, ShotNumber, StanceId, Tick,
+    Vec3, Wish,
 };
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromClient, MemoryNetwork, MemorySocket, Refusal,
@@ -43,6 +43,7 @@ fn entity(id: u64, tick: Tick) -> EntityState {
         position: Vec3::new(tick.0 as f32 / 100.0, id as f32, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     }
 }
@@ -818,7 +819,13 @@ fn the_ride(tick: u64) -> EntityState {
 }
 
 fn motion(placed: u64) -> Motion {
-    let motion = Motion::new(Tick(placed), Vec3::default(), Vec3::default(), 0.0);
+    let motion = Motion::new(
+        Tick(placed),
+        Vec3::default(),
+        Vec3::default(),
+        0.0,
+        Lean::default(),
+    );
     motion.unwrap_or_else(|| unreachable!("finite"))
 }
 

@@ -24,13 +24,17 @@ message Entity {
   uint32 lost_health = 11;
   // The ride that it is in. 0 is none.
   uint64 aboard = 12;
+  // How a ride leans, once turned by its heading, in 1/16384 of a turn: its front up, then its left side up. A client lays
+  // a ride that says nothing of it, and touches the ground, on that ground.
+  sint32 pitch = 13;
+  sint32 roll = 14;
 }
 
 // Where the driver of a ride has taken it.
 message Motion {
   // The `placed` that this motion starts from.
   uint64 placed = 1;
-  // Centimeters.
+  // Centimeters. The middle of the ride, on the ground when it stands on its wheels.
   sint32 x_cm = 2;
   sint32 y_cm = 3;
   sint32 z_cm = 4;
@@ -40,6 +44,9 @@ message Motion {
   sint32 up_cm_s = 7;
   // From the east, counterclockwise, in 1/16384 of a turn.
   uint32 heading = 8;
+  // As in `Entity`.
+  sint32 pitch = 9;
+  sint32 roll = 10;
 }
 
 message FromClient {

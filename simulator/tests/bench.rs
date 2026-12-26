@@ -6,10 +6,12 @@
     reason = "test helpers, with small and exact numbers"
 )]
 
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, thread, time::Duration};
 
 use worldsim_bus::{Faults, MemoryNetwork, Place};
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish, ZoneId};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Lean, StanceId, Tick, Vec3, Wish, ZoneId,
+};
 use worldsim_network::{Datagrams, Faults as NoFaults, MemoryNetwork as Network};
 use worldsim_simulator::bench::{
     Act, Course, Drive, Driven, Event, Heard, Judge, Limits, Link, Pace, Pattern, Quality,
@@ -243,6 +245,7 @@ fn watch(drawn: impl Fn(u64, f64) -> Option<f64>) -> Report {
                     position: Vec3::new(x as f32, 0.0, 0.0),
                     velocity: Vec3::new(speed as f32, 0.0, 0.0),
                     heading: 0.0,
+                    lean: Lean::default(),
                     aboard: None,
                 };
                 truth.note(Tick(time / 50), &state);
@@ -401,6 +404,7 @@ fn nobody_is_blamed_for_what_the_server_does() {
                 position: Vec3::new(x_at(time / 50), 0.0, 0.0),
                 velocity: Vec3::default(),
                 heading: 0.0,
+                lean: Lean::default(),
                 aboard: None,
             };
             truth.note(Tick(time / 50), &state);
@@ -533,13 +537,17 @@ fn the_page_and_the_harness_draw_by_the_same_rule() {
 // ---- At the wheel, with a physics engine in each client ----
 
 fn drive(course: Course, link: &str, drivers: u16) -> Driven {
+    drive_from(1, course, link, drivers)
+}
+
+fn drive_from(seed: u64, course: Course, link: &str, drivers: u16) -> Driven {
     let drive = Drive {
         course,
         quality: Quality::named(link).unwrap(),
         drivers,
         traffic: 0,
         seconds: 20,
-        seed: 1,
+        seed,
     };
     drive.run(|| Duration::ZERO).unwrap().0
 }
@@ -564,10 +572,23 @@ fn whoever_drives_alone_is_never_put_back_even_on_a_poor_connection() {
 #[test]
 fn the_zone_decides_the_crashes_that_a_physics_engine_feels() {
     for link in ["perfect", "mobile"] {
-        let driven = drive(Course::Crashes, link, 8);
-        assert!(driven.felt >= 20, "{link}: {driven}");
-        assert!(driven.unanswered * 10 <= driven.felt, "{link}: {driven}");
-        assert!(driven.refusals_per_minute() < 3.0, "{link}: {driven}");
+        // One run has about 35 crashes, too few to tell 4% from 10%, and the sines differ from one machine to another.
+        let runs: Vec<Driven> = thread::scope(|scope| {
+            let runs: Vec<_> = (1..=4)
+                .map(|seed| scope.spawn(move || drive_from(seed, Course::Crashes, link, 8)))
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for driven in &runs {
+            assert!(driven.refusals_per_minute() < 3.0, "{link}: {driven}");
+        }
+        let felt: usize = runs.iter().map(|driven| driven.felt).sum();
+        let unanswered: usize = runs.iter().map(|driven| driven.unanswered).sum();
+        assert!(felt >= 80, "{link}: {felt} felt");
+        assert!(
+            unanswered * 10 <= felt,
+            "{link}: {unanswered} of {felt} not decided"
+        );
     }
 }
 

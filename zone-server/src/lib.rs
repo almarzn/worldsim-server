@@ -29,7 +29,7 @@ pub use crash::{Boxes, Crashes, Ghosts, Placed};
 pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK, Said};
-pub use judge::{Judge, Limits, Speeds};
+pub use judge::{Judge, Leap, Limits, Speeds};
 pub use link::Link;
 pub use pace::Pace;
 pub use rides::FIRST_PARKED;

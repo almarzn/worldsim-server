@@ -6,7 +6,7 @@
 )]
 
 use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, Health, KindId, Sense, Signs, StanceId,
+    Ability, Character, EntityId, EntityState, Go, Health, KindId, Lean, Sense, Signs, StanceId,
     TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_medieval_rules::{KINDS, Medieval, STANCES};
@@ -34,6 +34,7 @@ fn body(id: u64, x: f32, stance: StanceId) -> EntityState {
         position: Vec3::new(x, 0.0, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
+        lean: Lean::default(),
         aboard: None,
     }
 }

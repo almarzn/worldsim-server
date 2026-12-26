@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use worldsim_core::{Ride, RideState, Vec3};
+use worldsim_core::{Lean, Ride, RideState, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{TICK, driving::Decision, grants::Junctions};
@@ -161,6 +161,7 @@ impl Rider {
             position,
             velocity: Vec3::default(),
             heading,
+            lean: Lean::default(),
         }
     }
 
