@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.4.4"
 siphasher = "1.0.6"
 worldsim-core = { path = "../core" }
 worldsim-network = { path = "../network" }

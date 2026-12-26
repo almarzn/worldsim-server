@@ -5,8 +5,6 @@
 use std::{
     env,
     error::Error,
-    fs::File,
-    io::Read,
     net::SocketAddr,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -47,7 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             most_players,
             threads: thread::available_parallelism()?.get(),
         },
-        system_random()?,
+        system_random,
     );
     if let Some(small) = players.small_buffers().or(zone_side.small_buffers()) {
         eprintln!("gateway: warning: {small}");
@@ -77,18 +75,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Numbers that nobody can guess, from the operating system.
+/// A number that nobody can guess, from the operating system.
 #[expect(
     clippy::panic,
     reason = "sessions that can be guessed are worse than a stopped gateway"
 )]
-fn system_random() -> std::io::Result<impl FnMut() -> u64> {
-    let mut source = std::io::BufReader::new(File::open("/dev/urandom")?);
-    Ok(move || {
-        let mut bytes = [0; 8];
-        if let Err(error) = source.read_exact(&mut bytes) {
-            panic!("no random numbers from the system: {error}");
-        }
-        u64::from_le_bytes(bytes)
-    })
+fn system_random() -> u64 {
+    getrandom::u64().unwrap_or_else(|error| panic!("no random numbers from the system: {error}"))
 }
