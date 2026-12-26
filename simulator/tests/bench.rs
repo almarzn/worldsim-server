@@ -9,7 +9,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use worldsim_bus::{Faults, MemoryNetwork, Place};
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish, ZoneId};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish, ZoneId};
 use worldsim_network::{Datagrams, Faults as NoFaults, MemoryNetwork as Network};
 use worldsim_simulator::bench::{
     Act, Event, Heard, Judge, Limits, Link, Pace, Pattern, Quality, ReadError, Recorder, Recording,
@@ -236,6 +236,9 @@ fn watch(drawn: impl Fn(u64, f64) -> Option<f64>) -> Report {
                 #[expect(clippy::cast_possible_truncation, reason = "a few meters")]
                 let state = EntityState {
                     id,
+                    kind: KindId::default(),
+                    stance: StanceId::default(),
+                    health: Health::FULL,
                     position: Vec3::new(x as f32, 0.0, 0.0),
                     velocity: Vec3::new(speed as f32, 0.0, 0.0),
                     heading: 0.0,
@@ -390,6 +393,9 @@ fn nobody_is_blamed_for_what_the_server_does() {
         if time.is_multiple_of(50) && time != 1950 {
             let state = EntityState {
                 id: RUNNER,
+                kind: KindId::default(),
+                stance: StanceId::default(),
+                health: Health::FULL,
                 position: Vec3::new(x_at(time / 50), 0.0, 0.0),
                 velocity: Vec3::default(),
                 heading: 0.0,

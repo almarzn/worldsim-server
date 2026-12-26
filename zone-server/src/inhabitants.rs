@@ -1,0 +1,200 @@
+//! The characters of a zone: where they appear, and what they do in a tick.
+
+use std::collections::VecDeque;
+
+use worldsim_core::{
+    Character, EntityId, EntityState, Go, Health, Order, StanceId, Tick, Universe, Vec3,
+};
+
+use crate::{
+    Body, World,
+    notice::{LOOK_EVERY, Noteworthy},
+    places::{Places, Taken},
+    random::Random,
+    simulation::Pose,
+    steer::{Steering, on_surface},
+};
+
+/// The first ID of a character, and the others follow. No player can have these, so that none can
+/// take a character. JavaScript holds them exactly, as it does whole numbers up to `1 << 53`.
+pub const FIRST_CHARACTER: u64 = 1 << 52;
+/// The most searches for a way in one tick, at about 0.1 ms each. The others wait their turn.
+pub const SEARCHES_PER_TICK: usize = 32;
+/// How far from the start characters appear, in meters.
+const SPAWN_RADIUS: f32 = 150.0;
+/// How often a place is picked for one character before it is left out.
+const PLACE_TRIES: usize = 16;
+/// What the random numbers are for.
+const PLACE: u64 = 1 << 32;
+const MIND: u64 = 2 << 32;
+const WAY: u64 = 3 << 32;
+
+struct Resident {
+    mind: Box<dyn Character>,
+    order: Order,
+    pose: Pose,
+    steering: Steering,
+}
+
+pub(crate) struct Inhabitants {
+    pub(crate) universe: Box<dyn Universe>,
+    /// Their places here give their IDs.
+    residents: Vec<Resident>,
+    /// Those that wait to search for a way, first come first served.
+    queue: VecDeque<usize>,
+    /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
+    /// cannot say whose turn it is to look, nor who has been stuck for a while.
+    lived: u64,
+}
+
+fn id(number: usize) -> EntityId {
+    EntityId(FIRST_CHARACTER + number as u64)
+}
+
+fn state(number: usize, resident: &Resident) -> EntityState {
+    EntityState {
+        id: id(number),
+        kind: resident.mind.kind(),
+        stance: resident.order.stance,
+        health: Health::FULL,
+        position: resident.pose.position,
+        velocity: resident.pose.velocity,
+        heading: resident.pose.heading,
+    }
+}
+
+/// A place picked at random where the body fits, and from which `anchor` can be walked to.
+fn place(world: &World, body: Body, anchor: Vec3, random: &mut Random) -> Option<Vec3> {
+    // The root spreads them evenly over the disk.
+    let far = SPAWN_RADIUS * random.share().sqrt();
+    let (sin, cos) = random.between(0.0, std::f32::consts::TAU).sin_cos();
+    let spot = Vec3::new(
+        world.start.x + far * cos,
+        world.start.y + far * sin,
+        world.start.z,
+    );
+    let spot = on_surface(world, spot, 50.0)?;
+    let spot = body.fits(world.collisions.as_ref(), spot)?;
+    let end = *world.paths.path(anchor, spot).ok()?.last()?;
+    ((end.x - spot.x).hypot(end.y - spot.y) <= 2.0 * body.radius()).then_some(spot)
+}
+
+impl Inhabitants {
+    pub(crate) fn new(
+        universe: Box<dyn Universe>,
+        count: usize,
+        world: &World,
+        body: Body,
+    ) -> Self {
+        let mut residents = Vec::new();
+        // Near the start, and from where one can walk to where entities appear.
+        let anchor = Places::new(body).free(world, body, &mut Taken::new(body, std::iter::empty()));
+        if let Some(anchor) = anchor {
+            for index in 0..count as u64 {
+                let mut random = Random::new(PLACE, index);
+                let Some(position) =
+                    (0..PLACE_TRIES).find_map(|_| place(world, body, anchor, &mut random))
+                else {
+                    continue;
+                };
+                let heading = random.between(-std::f32::consts::PI, std::f32::consts::PI);
+                residents.push(Resident {
+                    mind: universe.character(Random::new(MIND, index).next()),
+                    order: Order {
+                        go: Go::Stay,
+                        speed: 0.0,
+                        stance: StanceId::default(),
+                        wary: false,
+                    },
+                    pose: Pose::new(position, heading),
+                    steering: Steering::new(Random::new(WAY, index), position),
+                });
+            }
+        }
+        Self {
+            universe,
+            residents,
+            queue: VecDeque::new(),
+            lived: 0,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.residents.len()
+    }
+
+    /// In the order of their IDs.
+    pub(crate) fn states(&self) -> impl Iterator<Item = EntityState> + '_ {
+        self.residents
+            .iter()
+            .enumerate()
+            .map(|(number, resident)| state(number, resident))
+    }
+
+    pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.residents.iter().map(|resident| resident.pose.position)
+    }
+
+    /// Notices, thinks and steers. `seen` is every entity as it was at the end of the last tick.
+    ///
+    /// Returns where each one wants to go in this tick, to be walked with everyone else.
+    pub(crate) fn act(
+        &mut self,
+        world: &World,
+        body: Body,
+        now: Tick,
+        seen: &[EntityState],
+    ) -> impl Iterator<Item = (&mut Pose, (f32, f32))> {
+        let noteworthy = Noteworthy::new(self.universe.as_ref(), seen);
+        self.lived += 1;
+        for (number, resident) in self.residents.iter_mut().enumerate() {
+            let own = state(number, resident);
+            // By their IDs, so that as many look at each tick.
+            if (self.lived + own.id.0).is_multiple_of(LOOK_EVERY) {
+                let wary = resident.order.wary;
+                noteworthy.look(
+                    world.collisions.as_ref(),
+                    body,
+                    &own,
+                    wary,
+                    |other, sense| {
+                        resident.mind.notice(now, &own, other, sense);
+                    },
+                );
+            }
+            resident.order = resident.mind.think(now, &own);
+            let due = resident
+                .steering
+                .heed(self.lived, own.position, &resident.order, body);
+            if due && !resident.steering.waits {
+                resident.steering.waits = true;
+                self.queue.push_back(number);
+            }
+        }
+        self.search(world);
+        self.residents.iter_mut().map(move |resident| {
+            let stride = resident
+                .steering
+                .stride(&mut resident.pose, &resident.order, body);
+            (&mut resident.pose, stride)
+        })
+    }
+
+    fn search(&mut self, world: &World) {
+        let mut searches = 0;
+        while searches < SEARCHES_PER_TICK {
+            let Some(number) = self.queue.pop_front() else {
+                break;
+            };
+            let resident = &mut self.residents[number];
+            resident.steering.waits = false;
+            if let Some(again) = resident.steering.search(world, &resident.pose) {
+                searches += 1;
+                if again {
+                    resident.steering.waits = true;
+                    self.queue.push_back(number);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,226 @@
+//! The townspeople: what they notice, what they remember and what they want their body to do.
+
+use std::sync::Arc;
+
+use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
+use worldsim_core::{
+    Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick, Universe, Vec3,
+};
+
+use crate::{
+    ARMED, CONFRONTING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone, Threat, USUAL,
+    Urban, World, worst,
+};
+
+/// Meters.
+const WEAPON_SEEN_FROM: f32 = 40.0;
+const SCREAM_HEARD_FROM: f32 = 15.0;
+
+/// Meters per second.
+const STROLL_SPEED: f32 = 1.2;
+/// How much more the fastest stroller does.
+const STROLL_SPREAD: f32 = 0.4;
+const FLEE_SPEED: f32 = 4.0;
+const HURRY_SPEED: f32 = 3.0;
+const CONFRONT_SPEED: f32 = 2.0;
+/// Meters: how near the brave come to the threat.
+const CONFRONT_NEAR: f32 = 2.0;
+
+/// How sure one is of what a scream means. Little above what it takes to act, so that it soon passes.
+const RUMOR_CERTAINTY: f32 = 0.6;
+/// The health of the frailest, out of 1.
+const FRAILEST: f32 = 0.4;
+
+impl Universe for Urban {
+    fn player(&self) -> KindId {
+        PLAYER
+    }
+
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        if wished == ARMED { ARMED } else { USUAL }
+    }
+
+    fn character(&self, seed: u64) -> Box<dyn Character> {
+        let mut dice = Dice(seed);
+        // Few are brave: about one in six is above what it takes to stand up to a weapon.
+        let courage = dice.roll().powi(4);
+        let health = FRAILEST + (1.0 - FRAILEST) * dice.roll();
+        let memories = &self.world.memories;
+        let retention = memories[usize::from(dice.next()) % memories.len()];
+        let stroll = STROLL_SPEED + STROLL_SPREAD * dice.roll();
+        Box::new(Townsperson {
+            world: Arc::clone(&self.world),
+            person: Person {
+                memory: Memory::new(retention),
+                rumors: Memory::new(retention),
+                courage,
+                health,
+            },
+            health,
+            stroll,
+            run: Run::default(),
+        })
+    }
+
+    fn signs(&self, state: &EntityState) -> Signs {
+        let mut signs = Signs::default();
+        if state.stance == ARMED {
+            signs.seen = WEAPON_SEEN_FROM;
+        } else if state.stance == FLEEING {
+            signs.heard = SCREAM_HEARD_FROM;
+        }
+        signs
+    }
+}
+
+/// `SplitMix64`: the same seed rolls the same character on every machine.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u16 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let [high, low, ..] = (z ^ (z >> 31)).to_be_bytes();
+        u16::from_be_bytes([high, low])
+    }
+
+    /// From 0 to 1.
+    fn roll(&mut self) -> f32 {
+        f32::from(self.next()) / f32::from(u16::MAX)
+    }
+}
+
+struct Townsperson {
+    world: Arc<World>,
+    person: Person,
+    /// What it was born with. The body's health lowers it.
+    health: f32,
+    /// Its own pace.
+    stroll: f32,
+    run: Run,
+}
+
+impl Character for Townsperson {
+    fn kind(&self) -> KindId {
+        PEDESTRIAN
+    }
+
+    fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
+        let (memory, certainty) = if other.stance == ARMED && sense == Sense::Sight {
+            (&mut self.person.memory, Score::ONE)
+        } else if other.stance == FLEEING {
+            (&mut self.person.rumors, Score::new(RUMOR_CERTAINTY))
+        } else {
+            return;
+        };
+        let (from, place) = (own.position, other.position);
+        memory.learn(Trace {
+            subject: Someone(other.id),
+            known: Threat {
+                danger: Score::ONE,
+                distance: (place.x - from.x)
+                    .hypot(place.y - from.y)
+                    .hypot(place.z - from.z),
+                place,
+            },
+            at: now,
+            certainty,
+        });
+    }
+
+    fn think(&mut self, now: Tick, own: &EntityState) -> Order {
+        self.person.memory.forget_faded(now);
+        self.person.rumors.forget_faded(now);
+        self.person.health = self.health * f32::from(own.health.percent()) / 100.0;
+        let places = |memory: &Memory<Someone, Threat>| {
+            memory
+                .all(now)
+                .map(|(trace, _)| trace.known.place)
+                .collect()
+        };
+        let mut doing = Doing {
+            world: &self.world,
+            threat: worst(&self.person.memory, now).map(|(_, threat)| threat.place),
+            threats: places(&self.person.memory),
+            rumors: places(&self.person.rumors),
+            stroll: self.stroll,
+            order: STAY,
+        };
+        let facts = self.world.facts(&self.person, now);
+        let input = Input {
+            now,
+            facts: &facts,
+            events: &[],
+        };
+        self.world.tree.step(&mut self.run, &input, &mut doing);
+        doing.order
+    }
+}
+
+const STAY: Order = Order {
+    go: Go::Stay,
+    speed: 0.0,
+    stance: USUAL,
+    wary: false,
+};
+
+/// The order that the active task gives at this tick.
+struct Doing<'a> {
+    world: &'a World,
+    /// The worst one.
+    threat: Option<Vec3>,
+    threats: Places,
+    rumors: Places,
+    stroll: f32,
+    order: Order,
+}
+
+impl Tasks for Doing<'_> {
+    // The order is made again at every tick, so a task leaves nothing behind.
+    fn forget_all(&mut self) {}
+    fn enter(&mut self, _: TaskId) {}
+    fn resume(&mut self, _: TaskId) {}
+    fn exit(&mut self, _: TaskId) {}
+
+    fn tick(&mut self, task: TaskId) -> Status {
+        let tasks = &self.world.tasks;
+        let away = |from, speed, stance| {
+            Some(Order {
+                go: Go::AwayFrom(from),
+                speed,
+                stance,
+                wary: true,
+            })
+        };
+        let order = if task == tasks.stroll {
+            Some(Order {
+                go: Go::Wander,
+                speed: self.stroll,
+                stance: USUAL,
+                wary: false,
+            })
+        } else if task == tasks.rest {
+            Some(STAY)
+        } else if task == tasks.flee {
+            away(self.threats, FLEE_SPEED, FLEEING)
+        } else if task == tasks.hurry {
+            away(self.rumors, HURRY_SPEED, HURRYING)
+        } else if task == tasks.fight {
+            self.threat.map(|goal| Order {
+                go: Go::To {
+                    goal,
+                    near: CONFRONT_NEAR,
+                },
+                speed: CONFRONT_SPEED,
+                stance: CONFRONTING,
+                wary: true,
+            })
+        } else {
+            None
+        };
+        self.order = order.unwrap_or(STAY);
+        Status::Running
+    }
+}

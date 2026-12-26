@@ -14,7 +14,7 @@ use std::{
 };
 
 use play_support::{Server, TOP_SPEED};
-use worldsim_core::{EntityId, Vec3};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Vec3};
 use worldsim_navigation::{Geometry, Mesh, Solid};
 use worldsim_network::{Faults, MemoryNetwork, MemorySocket};
 use worldsim_simulator::play::{
@@ -64,9 +64,7 @@ impl World {
             self.network.advance(self.now);
             self.server.update(self.now);
             if let (Some((east, north)), true) = (wish, passed % 200 == 0) {
-                players[0]
-                    .relay
-                    .hear(self.now, FromPage::Wish { east, north });
+                players[0].relay.hear(self.now, walk(east, north, 0));
             }
             for player in players.iter_mut() {
                 if let Some(told) = player.relay.update(self.now, &mut player.socket) {
@@ -74,6 +72,15 @@ impl World {
                 }
             }
         }
+    }
+}
+
+fn walk(east: f32, north: f32, stance: u16) -> FromPage {
+    FromPage::Wish {
+        east,
+        north,
+        stance,
+        choice: 0,
     }
 }
 
@@ -90,7 +97,7 @@ fn a_wish_of_the_page_moves_the_player_and_the_page_hears_how_far_behind_the_sta
     world.pass(1000, &mut [&mut player], Some((1.0, 0.0)));
     let told = player.told();
     assert_eq!(told.link, Link::Connected);
-    let [x, y, east, ..] = told.own.unwrap();
+    let (x, y, east, ..) = told.own.unwrap();
     assert!(
         x > 4.0 && y.abs() < 0.01 && (east - TOP_SPEED).abs() < 0.01,
         "{told:?}"
@@ -124,6 +131,92 @@ fn a_page_that_closes_stops_the_player_at_once() {
     world.pass(100, &mut [&mut player], None);
     let wish = world.server.wish_of(EntityId(1)).unwrap();
     assert_eq!((wish.east(), wish.north()), (0.0, 0.0));
+}
+
+/// The stance that the server has of the player, and the one that the page is told.
+fn stances(world: &World, player: &Player) -> (StanceId, u16) {
+    let wished = world.server.wish_of(EntityId(1)).unwrap().stance();
+    (wished, player.told().own.unwrap().6)
+}
+
+#[test]
+fn a_stance_of_the_page_reaches_the_server_and_holds_until_the_page_changes_it() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    world.pass(300, &mut [&mut player], None);
+    player.relay.hear(world.now, walk(1.0, 0.0, 1));
+    world.pass(200, &mut [&mut player], None);
+    assert_eq!(stances(&world, &player), (StanceId(1), 1));
+    // The page says no more: the walk is over, not the stance.
+    world.pass(1000, &mut [&mut player], None);
+    let wish = world.server.wish_of(EntityId(1)).unwrap();
+    assert_eq!((wish.east(), wish.north()), (0.0, 0.0));
+    assert_eq!(stances(&world, &player), (StanceId(1), 1));
+    player.relay.stay();
+    world.pass(200, &mut [&mut player], None);
+    assert_eq!(stances(&world, &player), (StanceId(1), 1));
+    player.relay.hear(world.now, walk(0.0, 0.0, 0));
+    world.pass(200, &mut [&mut player], None);
+    assert_eq!(stances(&world, &player), (StanceId(0), 0));
+    // A server that was restarted hears of it again, with no word from the page.
+    player.relay.hear(world.now, walk(0.0, 0.0, 1));
+    world.pass(1000, &mut [&mut player], None);
+    world.server = Server::new(world.network.socket(address(1)));
+    world.pass(1500, &mut [&mut player], None);
+    let wish = world.server.wish_of(EntityId(1)).unwrap();
+    assert_eq!(wish.stance(), StanceId(1));
+}
+
+/// However late the choice comes, the page can tell a state from before it.
+#[test]
+fn the_page_is_told_which_of_its_choices_a_state_holds() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    for (stance, choice) in [(1, 41), (0, 7), (1, 90)] {
+        world.pass(500, &mut [&mut player], None);
+        let before = player.told().own.unwrap().6;
+        player.relay.hear(
+            world.now,
+            FromPage::Wish {
+                east: 0.0,
+                north: 0.0,
+                stance,
+                choice,
+            },
+        );
+        for _ in 0..50 {
+            world.pass(10, &mut [&mut player], None);
+            let told = player.told();
+            let chosen = told.choice == Some(choice);
+            let expected = if chosen { stance } else { before };
+            assert_eq!(told.own.unwrap().6, expected);
+        }
+        assert_eq!(player.told().choice, Some(choice));
+    }
+}
+
+#[test]
+fn the_page_is_told_what_each_entity_is_how_it_holds_itself_and_how_healthy_it_is() {
+    let mut world = World::new();
+    world.server.passers.push(EntityState {
+        id: EntityId(7),
+        kind: KindId(2),
+        stance: StanceId(3),
+        health: Health::new(40).unwrap(),
+        position: Vec3::new(1.0, 2.0, 0.0),
+        velocity: Vec3::default(),
+        heading: 0.0,
+    });
+    let mut player = world.player(2, 1);
+    world.pass(300, &mut [&mut player], None);
+    let told = player.told();
+    let (.., kind, stance, health) = told.own.unwrap();
+    assert_eq!((kind, stance, health), (1, 0, 100));
+    let [passer] = told.others[..] else {
+        panic!("{told:?}");
+    };
+    let (id, .., kind, stance, health) = passer;
+    assert_eq!((id, kind, stance, health), (7, 2, 3, 40));
 }
 
 #[test]
@@ -162,13 +255,9 @@ fn another_device_takes_the_player_and_the_page_can_take_it_back() {
 #[test]
 fn the_page_reads_and_writes_these_words() {
     let heard: FromPage = serde_json::from_str(r#"{"east":0.5,"north":-1}"#).unwrap();
-    assert_eq!(
-        heard,
-        FromPage::Wish {
-            east: 0.5,
-            north: -1.0
-        }
-    );
+    assert_eq!(heard, walk(0.5, -1.0, 0));
+    let heard: FromPage = serde_json::from_str(r#"{"east":0,"north":0,"stance":1}"#).unwrap();
+    assert_eq!(heard, walk(0.0, 0.0, 1));
     let heard: FromPage = serde_json::from_str(r#"{"take_back":true}"#).unwrap();
     assert_eq!(heard, FromPage::TakeBack { take_back: true });
     let mut world = World::new();
@@ -265,6 +354,15 @@ fn the_server_serves_the_page_and_refuses_another_site() {
         page.starts_with("HTTP/1.1 200") && page.contains("Content-Security-Policy"),
         "{page}"
     );
+    // The answer comes in two writes: read until the server closes.
+    let mut names = TcpStream::connect(server).unwrap();
+    write!(names, "GET /names HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    names.read_to_string(&mut answer).unwrap();
+    let body = answer.split_once("\r\n\r\n").unwrap().1;
+    let names: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(names["kinds"][2], "pedestrian", "{answer}");
+    assert_eq!(names["stances"][1], "armed", "{answer}");
     let refused = fetch(server, &host, "/ws", &upgrade("http://evil.example"));
     assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
     let refused = fetch(server, "evil.example", "/map", "");

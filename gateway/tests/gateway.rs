@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
 use worldsim_network::{
     ConnectionId, Datagrams, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
@@ -71,6 +71,9 @@ fn entity(id: u64, x: f32, y: f32) -> ZoneEntity {
     ZoneEntity {
         state: EntityState {
             id: EntityId(id),
+            kind: KindId::default(),
+            stance: StanceId::default(),
+            health: Health::FULL,
             position: Vec3::new(x, y, 0.0),
             velocity: Vec3::new(1.0, 0.0, 0.0),
             heading: 0.0,

@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Datagrams, FromClient, FromZone, Sequence, Session, ToClient, Udp, VERSION, ZoneEntity,
@@ -150,6 +150,9 @@ fn world(count: u32, side: f32) -> Vec<ZoneEntity> {
         .map(|n| ZoneEntity {
             state: EntityState {
                 id: EntityId(u64::from(n) + 1),
+                kind: KindId::default(),
+                stance: StanceId::default(),
+                health: Health::FULL,
                 position: Vec3::new(along() * side, along() * side, 30.0),
                 velocity: Vec3::new(1.2, -0.7, 0.0),
                 heading: 2.0,

@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Tick, Vec3};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Client, Connection, Datagrams, Faults, FromZone, MemoryNetwork, MemorySocket, ToZone,
@@ -196,6 +196,9 @@ impl Zone {
             self.entities.push(ZoneEntity {
                 state: EntityState {
                     id,
+                    kind: KindId::default(),
+                    stance: StanceId::default(),
+                    health: Health::FULL,
                     position: Vec3::new(along, 0.0, 0.0),
                     velocity: Vec3::new(0.0, 0.0, 0.0),
                     heading: 0.0,

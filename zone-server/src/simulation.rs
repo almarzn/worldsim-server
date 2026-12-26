@@ -1,12 +1,15 @@
-//! The players of one zone, one tick at a time.
+//! The players and the characters of one zone, one tick at a time.
 
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
-use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
+};
 
 use crate::{
     Body, World,
     crew::{Crew, Move},
+    inhabitants::{FIRST_CHARACTER, Inhabitants},
     places::{Places, Taken},
 };
 
@@ -40,22 +43,72 @@ impl Input {
     }
 }
 
-/// An entity and the last input that moved it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Walker {
-    pub state: EntityState,
+/// The last input that moved a player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controlled {
     pub connection: u64,
     pub sequence: u32,
 }
 
+/// An entity, and what controls it if it is a player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Walker {
+    pub state: EntityState,
+    pub controlled: Option<Controlled>,
+}
+
+/// Where an entity stands, how it moves and where it looks.
+pub(crate) struct Pose {
+    pub(crate) position: Vec3,
+    pub(crate) velocity: Vec3,
+    pub(crate) heading: f32,
+}
+
+impl Pose {
+    pub(crate) fn new(position: Vec3, heading: f32) -> Self {
+        Self {
+            position,
+            velocity: Vec3::default(),
+            heading,
+        }
+    }
+
+    /// Looks the way of `east` and `north`, if that is a way.
+    pub(crate) fn face(&mut self, east: f32, north: f32) {
+        if east != 0.0 || north != 0.0 {
+            self.heading = north.atan2(east);
+        }
+    }
+}
+
 struct Player {
-    position: Vec3,
-    velocity: Vec3,
-    heading: f32,
+    pose: Pose,
     wish: Wish,
     number: (u64, u32),
     heard: Tick,
 }
+
+/// An iterator that knows how many items are left, which a chain of two does not.
+struct Counted<I> {
+    items: I,
+    left: usize,
+}
+
+impl<I: Iterator> Iterator for Counted<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        let item = self.items.next()?;
+        self.left = self.left.saturating_sub(1);
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for Counted<I> {}
 
 /// The square of 16 m around a position, by row.
 fn neighborhood(position: Vec3) -> (i32, i32) {
@@ -80,6 +133,7 @@ pub struct Simulation {
     /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
     left: BTreeMap<EntityId, Tick>,
     turned_away: u64,
+    inhabitants: Option<Inhabitants>,
 }
 
 impl Simulation {
@@ -94,7 +148,24 @@ impl Simulation {
             players: BTreeMap::new(),
             left: BTreeMap::new(),
             turned_away: 0,
+            inhabitants: None,
         }
+    }
+
+    /// Makes `universe` say what the players are, and fills the world around its start with up to
+    /// `characters` characters. One for which no place is found is left out.
+    #[must_use]
+    pub fn inhabited(mut self, universe: Box<dyn Universe>, characters: usize) -> Self {
+        // Their IDs belong to the characters now.
+        self.players.split_off(&EntityId(FIRST_CHARACTER));
+        let inhabitants = Inhabitants::new(universe, characters, &self.world, self.body);
+        self.inhabitants = Some(inhabitants);
+        self
+    }
+
+    /// How many characters live here.
+    pub fn characters(&self) -> usize {
+        self.inhabitants.as_ref().map_or(0, Inhabitants::len)
     }
 
     /// Walks everyone on this many threads, instead of one. The states stay the same.
@@ -107,18 +178,41 @@ impl Simulation {
         self.tick
     }
 
-    /// In the order of their IDs.
+    /// The players, then the characters, all in the order of their IDs.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
-        self.players.iter().map(|(&id, player)| Walker {
+        let universe = self
+            .inhabitants
+            .as_ref()
+            .map(|inhabitants| inhabitants.universe.as_ref());
+        let players = self.players.iter().map(move |(&id, player)| Walker {
             state: EntityState {
                 id,
-                position: player.position,
-                velocity: player.velocity,
-                heading: player.heading,
+                kind: universe.map_or_else(KindId::default, Universe::player),
+                stance: universe.map_or_else(StanceId::default, |universe| {
+                    universe.player_stance(player.wish.stance())
+                }),
+                health: Health::FULL,
+                position: player.pose.position,
+                velocity: player.pose.velocity,
+                heading: player.pose.heading,
             },
-            connection: player.number.0,
-            sequence: player.number.1,
-        })
+            controlled: Some(Controlled {
+                connection: player.number.0,
+                sequence: player.number.1,
+            }),
+        });
+        let characters = self
+            .inhabitants
+            .iter()
+            .flat_map(Inhabitants::states)
+            .map(|state| Walker {
+                state,
+                controlled: None,
+            });
+        Counted {
+            items: players.chain(characters),
+            left: self.players.len() + self.characters(),
+        }
     }
 
     /// How many times an entity could not appear because every place was taken.
@@ -131,11 +225,17 @@ impl Simulation {
     pub fn step(&mut self, now: Tick, inputs: &[Input]) {
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
+        // What the characters notice: everyone as at the end of the last tick, which is also what
+        // the players have been told.
+        let seen: Vec<EntityState> = match self.inhabitants {
+            Some(_) => self.walkers().map(|walker| walker.state).collect(),
+            None => Vec::new(),
+        };
         // In the order of their first input.
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
         for &input in inputs {
-            if input.seen < self.loaded {
+            if input.seen < self.loaded || self.belongs_to_a_character(input.entity) {
                 continue;
             }
             if let Some(player) = self.players.get_mut(&input.entity) {
@@ -158,7 +258,7 @@ impl Simulation {
             }
         }
         self.remove_silent();
-        self.walk_all();
+        self.walk_all(&seen);
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
     }
@@ -176,36 +276,47 @@ impl Simulation {
         left.retain(|_, &mut since| tick.0 - since.0 < REMEMBERED);
     }
 
-    fn walk_all(&mut self) {
+    fn belongs_to_a_character(&self, entity: EntityId) -> bool {
+        self.inhabitants.is_some() && entity.0 >= FIRST_CHARACTER
+    }
+
+    /// Lets the characters decide, then walks them and the players.
+    fn walk_all(&mut self, seen: &[EntityState]) {
         #[expect(clippy::cast_precision_loss, reason = "20 is exact")]
         let per_second = TICKS_PER_SECOND as f32;
         let stride = self.body.top_speed() / per_second;
-        // Neighbors walk one after the other, so that the world around them is still in the cache.
-        // Nobody is in anybody's way, so the order changes nothing else.
-        let mut players: Vec<&mut Player> = self.players.values_mut().collect();
-        players.sort_by_cached_key(|player| neighborhood(player.position));
-        let moves = players
-            .iter_mut()
+        let mut walking: Vec<(&mut Pose, (f32, f32))> = self
+            .players
+            .values_mut()
             .map(|player| {
                 if self.tick.0 - player.heard.0 >= STOPS_AFTER {
-                    player.wish = Wish::STAY;
+                    // It holds itself as before.
+                    player.wish = Wish::STAY.with_stance(player.wish.stance());
                 }
                 let (east, north) = (player.wish.east(), player.wish.north());
-                if east != 0.0 || north != 0.0 {
-                    player.heading = north.atan2(east);
-                }
-                Move {
-                    from: player.position,
-                    east: east * stride,
-                    north: north * stride,
-                }
+                player.pose.face(east, north);
+                (&mut player.pose, (east * stride, north * stride))
+            })
+            .collect();
+        if let Some(inhabitants) = &mut self.inhabitants {
+            walking.extend(inhabitants.act(&self.world, self.body, self.tick, seen));
+        }
+        // Neighbors walk one after the other, so that the world around them is still in the cache.
+        // Nobody is in anybody's way, so the order changes nothing else.
+        walking.sort_by_cached_key(|(pose, _)| neighborhood(pose.position));
+        let moves = walking
+            .iter()
+            .map(|(pose, (east, north))| Move {
+                from: pose.position,
+                east: *east,
+                north: *north,
             })
             .collect();
         let ends = self.crew.walk(&self.world, self.body, moves);
-        for (player, end) in players.into_iter().zip(ends) {
-            let from = player.position;
-            player.position = end;
-            player.velocity = Vec3::new(
+        for ((pose, _), end) in walking.into_iter().zip(ends) {
+            let from = pose.position;
+            pose.position = end;
+            pose.velocity = Vec3::new(
                 (end.x - from.x) * per_second,
                 (end.y - from.y) * per_second,
                 (end.z - from.z) * per_second,
@@ -217,7 +328,11 @@ impl Simulation {
         if new.is_empty() {
             return;
         }
-        let standing = self.players.values().map(|player| player.position);
+        let standing = self
+            .players
+            .values()
+            .map(|player| player.pose.position)
+            .chain(self.inhabitants.iter().flat_map(Inhabitants::positions));
         let mut taken = Taken::new(self.body, standing);
         // The others come with their next inputs: a restart must not stall on all the players.
         for input in new.iter().take(MOST_APPEARING) {
@@ -231,15 +346,17 @@ impl Simulation {
         }
     }
 
-    /// Puts an entity at a place where its body is known to fit.
+    /// Puts an entity at a place where its body is known to fit. Never one with the ID of a
+    /// character.
     pub fn enter(&mut self, input: &Input, position: Vec3) {
+        if self.belongs_to_a_character(input.entity) {
+            return;
+        }
         self.left.remove(&input.entity);
         self.players.insert(
             input.entity,
             Player {
-                position,
-                velocity: Vec3::default(),
-                heading: 0.0,
+                pose: Pose::new(position, 0.0),
                 wish: input.wish,
                 number: input.number(),
                 heard: self.tick,

@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use worldsim_core::{EntityId, Tick, Wish};
+use worldsim_core::{EntityId, StanceId, Tick, Wish};
 use worldsim_network::{Client, Connection, Datagrams, FromClient, Refusal, Sequence, Sighting};
 
 /// A wish that the page does not repeat within this time is over. A page that freezes stops its player.
@@ -20,11 +20,15 @@ pub enum FromPage {
     Wish {
         east: f32,
         north: f32,
+        /// Absent is the usual one.
+        #[serde(default)]
+        stance: u16,
+        /// Which choice of the page the stance is. The page makes up the number.
+        #[serde(default)]
+        choice: u32,
     },
     /// Take the player back from the device that took it.
-    TakeBack {
-        take_back: bool,
-    },
+    TakeBack { take_back: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -52,22 +56,37 @@ pub struct ToPage {
     pub age: Option<u64>,
     /// From an input to the first state that answers it.
     pub delay: Option<u64>,
-    /// `[x, y, east velocity, north velocity, heading]`.
-    pub own: Option<[f32; 5]>,
-    /// `[entity, tick, x, y, east velocity, north velocity, heading]`.
-    pub others: Vec<(u64, u64, f32, f32, f32, f32, f32)>,
+    /// The choice in that input: `own` holds its outcome.
+    pub choice: Option<u32>,
+    /// `[x, y, east velocity, north velocity, heading, kind, stance, health]`.
+    pub own: Option<Own>,
+    /// `[entity, tick, x, y, east velocity, north velocity, heading, kind, stance, health]`.
+    pub others: Vec<Other>,
 }
+
+pub type Own = (f32, f32, f32, f32, f32, u16, u16, u8);
+pub type Other = (u64, u64, f32, f32, f32, f32, f32, u16, u16, u8);
 
 #[derive(Debug)]
 pub struct Relay {
     client: Client,
     wished: Option<Duration>,
+    /// It holds until the page says otherwise, even when the walk is over.
+    stance: StanceId,
+    choice: u32,
     /// The inputs that left, oldest first.
-    sent: VecDeque<(Sequence, Duration)>,
-    /// When the newest applied input left, and how long its answer took.
-    applied: Option<(Sequence, Duration, Duration)>,
+    sent: VecDeque<Sent>,
+    /// The newest applied input, and how long its answer took.
+    applied: Option<(Sent, Duration)>,
     newest: (Tick, Duration),
     spoke: Option<(Link, Tick, Duration)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    sequence: Sequence,
+    left: Duration,
+    choice: u32,
 }
 
 impl Relay {
@@ -75,6 +94,8 @@ impl Relay {
         Self {
             client: Client::new(entity, gateways, seed),
             wished: None,
+            stance: StanceId::default(),
+            choice: 0,
             sent: VecDeque::new(),
             applied: None,
             newest: (Tick(0), Duration::ZERO),
@@ -84,10 +105,17 @@ impl Relay {
 
     pub fn hear(&mut self, now: Duration, message: FromPage) {
         match message {
-            FromPage::Wish { east, north } => {
+            FromPage::Wish {
+                east,
+                north,
+                stance,
+                choice,
+            } => {
                 if let Some(wish) = Wish::new(east, north) {
                     self.wished = Some(now);
-                    self.client.wish(wish);
+                    self.stance = StanceId(stance);
+                    self.choice = choice;
+                    self.client.wish(wish.with_stance(self.stance));
                 }
             }
             FromPage::TakeBack { take_back } => {
@@ -98,10 +126,10 @@ impl Relay {
         }
     }
 
-    /// Stops the player, when nobody looks at it any more.
+    /// Stops the player, when nobody looks at it any more. It keeps its stance.
     pub fn stay(&mut self) {
         self.wished = None;
-        self.client.wish(Wish::STAY);
+        self.client.wish(Wish::STAY.with_stance(self.stance));
     }
 
     /// Call often. Returns what the page must be told now.
@@ -112,18 +140,19 @@ impl Relay {
         let mut tap = Tap {
             net,
             now,
+            choice: self.choice,
             sent: &mut self.sent,
         };
         self.client.update(now, &mut tap);
         let view = self.client.view();
         if let Some(applied) = view.applied() {
-            while let Some(&(sequence, left)) = self.sent.front() {
-                if sequence > applied {
+            while let Some(&sent) = self.sent.front() {
+                if sent.sequence > applied {
                     break;
                 }
                 self.sent.pop_front();
-                if sequence == applied {
-                    self.applied = Some((sequence, left, now.saturating_sub(left)));
+                if sent.sequence == applied {
+                    self.applied = Some((sent, now.saturating_sub(sent.left)));
                 }
             }
         }
@@ -151,8 +180,9 @@ impl Relay {
             silent: milliseconds(now.saturating_sub(self.newest.1)),
             age: self
                 .applied
-                .map(|(_, left, _)| milliseconds(now.saturating_sub(left))),
-            delay: self.applied.map(|(_, _, delay)| milliseconds(delay)),
+                .map(|(sent, _)| milliseconds(now.saturating_sub(sent.left))),
+            delay: self.applied.map(|(_, delay)| milliseconds(delay)),
+            choice: self.applied.map(|(sent, _)| sent.choice),
             own: view.own().map(own),
             others: view.others().map(other).collect(),
         })
@@ -163,19 +193,22 @@ impl Relay {
     }
 }
 
-fn own(Sighting { state, .. }: &Sighting) -> [f32; 5] {
+fn own(Sighting { state, .. }: &Sighting) -> Own {
     let (position, velocity) = (state.position, state.velocity);
-    [
+    (
         position.x,
         position.y,
         velocity.x,
         velocity.y,
         state.heading,
-    ]
+        state.kind.0,
+        state.stance.0,
+        state.health.percent(),
+    )
 }
 
-fn other(sighting: &Sighting) -> (u64, u64, f32, f32, f32, f32, f32) {
-    let [x, y, east, north, heading] = own(sighting);
+fn other(sighting: &Sighting) -> Other {
+    let (x, y, east, north, heading, kind, stance, health) = own(sighting);
     (
         sighting.state.id.0,
         sighting.tick.0,
@@ -184,6 +217,9 @@ fn other(sighting: &Sighting) -> (u64, u64, f32, f32, f32, f32, f32) {
         east,
         north,
         heading,
+        kind,
+        stance,
+        health,
     )
 }
 
@@ -191,7 +227,8 @@ fn other(sighting: &Sighting) -> (u64, u64, f32, f32, f32, f32, f32) {
 struct Tap<'a, D> {
     net: &'a mut D,
     now: Duration,
-    sent: &'a mut VecDeque<(Sequence, Duration)>,
+    choice: u32,
+    sent: &'a mut VecDeque<Sent>,
 }
 
 impl<D: Datagrams> Datagrams for Tap<'_, D> {
@@ -200,7 +237,11 @@ impl<D: Datagrams> Datagrams for Tap<'_, D> {
             if self.sent.len() == AWAITED {
                 self.sent.pop_front();
             }
-            self.sent.push_back((sequence, self.now));
+            self.sent.push_back(Sent {
+                sequence,
+                left: self.now,
+                choice: self.choice,
+            });
         }
         self.net.send(to, payload);
     }

@@ -11,10 +11,11 @@ use std::{
 };
 
 use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
+use worldsim_urban_rules::Urban;
 use worldsim_zone_server::{Body, Figures, Pace, Server, Simulation, load_world};
 
-const USAGE: &str =
-    "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N]";
+const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
+                     [--characters N]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -25,6 +26,8 @@ struct Options {
     world: String,
     /// That walk the players. The network has one more.
     threads: NonZeroUsize,
+    /// That live in the town. At 0, there is no universe either.
+    characters: usize,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
@@ -33,6 +36,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         listen: SocketAddr::from(([127, 0, 0, 1], 4100)),
         world: "test".to_owned(),
         threads: thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+        characters: 0,
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -40,6 +44,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--listen" => options.listen = value.parse().ok()?,
             "--world" => options.world = value,
             "--threads" => options.threads = value.parse().ok()?,
+            "--characters" => options.characters = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -109,7 +114,11 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let mut pace = Pace::new(SystemTime::now().duration_since(UNIX_EPOCH)?);
-    let simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
+    let mut simulation = Simulation::new(world, body, pace.tick(Duration::ZERO));
+    if options.characters > 0 {
+        let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
+        simulation = simulation.inhabited(Box::new(town), options.characters);
+    }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
     let mut figures = Figures::default();
     report(&format!("listening on {}", options.listen));
@@ -137,9 +146,10 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             && let Some(times) = figures.take()
         {
             let entities = server.simulation().walkers().len();
+            let characters = server.simulation().characters();
             let turned_away = server.simulation().turned_away();
             report(&format!(
-                "{times}, {entities} entities, {turned_away} turned away"
+                "{times}, {entities} entities, {characters} of them characters, {turned_away} turned away"
             ));
         }
     }

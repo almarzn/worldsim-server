@@ -18,6 +18,8 @@ const RADIUS_M = 0.4; // the walker's, against buildings
 const EDGE_M = 0.01; // the zone server lets its center reach the edge of the ground
 const REPEAT_WISH_MS = 200;
 const RETRY_MS = 1000;
+// The outcome of a choice of weapon is awaited for this long at most: another page may have chosen since.
+const SETTLE_MS = 5000;
 
 const canvas = document.getElementById("view");
 const context = canvas.getContext("2d", { alpha: false });
@@ -29,6 +31,7 @@ const hint = document.getElementById("hint");
 const stick = document.getElementById("stick");
 const knob = document.getElementById("knob");
 const take = document.getElementById("take");
+const arm = document.getElementById("arm");
 
 let colors = {};
 let ratio = 1;
@@ -162,6 +165,17 @@ function paint(target, spanX, spanY) {
   }
 }
 
+// ---- Names ----
+
+// What each number of a kind or a stance means. A number with no name is an ordinary entity.
+let names = { kinds: [], stances: [] };
+
+async function loadNames() {
+  const response = await fetch("/names");
+  if (!response.ok) throw new Error(response.statusText);
+  names = await response.json();
+}
+
 // ---- Walls, for the guess of the player's own position ----
 
 function squares(west, south, east, north) {
@@ -257,17 +271,75 @@ function wished() {
   const last = wishes[wishes.length - 1];
   if (next.east === last.east && next.north === last.north) return;
   wishes.push({ at: performance.now(), ...next });
-  send(next);
+  sendWish(next);
 }
 
 function send(value) {
   if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
 }
 
+// Only a walk is repeated: the relay keeps the stance by itself.
 setInterval(() => {
   const now = wish();
-  if (now.east !== 0 || now.north !== 0) send(now);
+  if (now.east !== 0 || now.north !== 0) sendWish(now);
 }, REPEAT_WISH_MS);
+
+// ---- The weapon ----
+
+// Whether this page wants the weapon out. Null until the server has said how the player holds itself, so that a page
+// that was just opened does not put it away.
+let drawn = null;
+// The last time that this page had its say, until a state holds the outcome. The number tells it from any other choice,
+// also of another page.
+const choice = { number: 0, at: 0, awaited: false };
+
+function choose() {
+  Object.assign(choice, { number: Math.floor(Math.random() * 2 ** 32), at: performance.now(), awaited: true });
+  sendWish(wish());
+}
+
+function sendWish(walking) {
+  if (drawn === null) return;
+  send({ ...walking, stance: drawn ? names.stances.indexOf("armed") : 0, choice: choice.number });
+}
+
+function armed() {
+  return Boolean(state && state.own) && names.stances[state.own[6]] === "armed";
+}
+
+function canArm() {
+  return Boolean(state && state.own) && state.link === "connected" && drawn !== null && names.stances.includes("armed");
+}
+
+// The server has the last word: it may refuse, or another page may choose.
+function heed(next) {
+  if (!next.own || next.link !== "connected" || names.stances.length === 0) return;
+  if (next.choice === choice.number || next.came > choice.at + SETTLE_MS) choice.awaited = false;
+  if (drawn === null || !choice.awaited) drawn = armed();
+}
+
+function showArm() {
+  const out = armed();
+  const label = out ? "Ranger (F)" : "Dégainer (F)";
+  if (arm.textContent !== label) arm.textContent = label;
+  arm.classList.toggle("out", out);
+  arm.disabled = !canArm();
+}
+
+function toggle() {
+  if (!canArm()) return;
+  drawn = !drawn;
+  choose();
+}
+
+// On press: a second finger gets no click while the first one holds the stick. A click with no press is the keyboard's.
+arm.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  if (event.button === 0) toggle();
+});
+arm.addEventListener("click", (event) => {
+  if (event.detail === 0) toggle();
+});
 
 function release() {
   held.clear();
@@ -277,7 +349,9 @@ function release() {
 
 // `code` names a key by its place on the keyboard: WASD there is ZQSD on a French one.
 addEventListener("keydown", (event) => {
-  if (!(event.code in KEYS) || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.code === "KeyF" && !event.repeat) toggle();
+  if (!(event.code in KEYS)) return;
   event.preventDefault();
   held.add(event.code);
   hint.hidden = true;
@@ -398,11 +472,12 @@ const own = { offsetX: 0, offsetY: 0, x: 0, y: 0, heading: Math.PI / 2, seen: fa
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onmessage = (event) => hear(JSON.parse(event.data));
-  socket.onopen = () => send(wish());
+  socket.onopen = choose;
   socket.onclose = () => {
     state = null;
     others.clear();
     clock = null;
+    showArm();
     setTimeout(connect, RETRY_MS);
   };
 }
@@ -441,6 +516,8 @@ function hear(next) {
   }
   const before = guess(now);
   state = next;
+  heed(next);
+  showArm();
   if (next.own) speed = Math.max(speed, Math.hypot(next.own[2], next.own[3]));
   const after = guess(now);
   if (before && after) {
@@ -452,11 +529,12 @@ function hear(next) {
   while (wishes.length > 1 && wishes[1].at < now - 2 * MOST_AHEAD_MS) wishes.shift();
 
   const present = new Set();
-  for (const [id, tick, x, y, east, north, heading] of next.others) {
+  for (const [id, tick, x, y, east, north, heading, kind, stance] of next.others) {
     present.add(id);
     speed = Math.max(speed, Math.hypot(east, north));
     if (!others.has(id)) others.set(id, { samples: [], gap: NO_GAP, since: now });
     const other = others.get(id);
+    Object.assign(other, { kind, stance });
     const { samples } = other;
     const at = tick * TICK_MS;
     const drawn = samples.length > 0 && shown !== null ? place(other, now, shown) : null;
@@ -519,13 +597,32 @@ function between(samples, at) {
 const DIRECTIONS = 48;
 const sprites = new Map();
 
-function sprite(direction, radius, color) {
-  const key = `${color} ${radius} ${ratio} ${direction}`;
+// How an entity looks. Passers-by are smaller than players, and of another color. A stance adds a mark, and running
+// and confronting also take a color of their own.
+function look(kind, stance, small) {
+  const who = names.kinds[kind];
+  const how = names.stances[stance];
+  let radius = small;
+  let color = colors.stranger;
+  if (who === "player") [radius, color] = [small + 1, colors.other];
+  if (who === "pedestrian") [radius, color] = [small * 0.8, colors.passer];
+  let mark = "";
+  if (how === "armed") mark = "armed";
+  if (how === "fleeing" || how === "hurrying") [mark, color] = ["running", colors.running];
+  if (how === "confronting") [mark, color] = ["confronting", colors.confronting];
+  return { radius: Math.round(radius * 2) / 2, color, mark };
+}
+
+// How far each mark goes from the center, in radii.
+const REACH = { "": 1.85, armed: 3.3, running: 2.9, confronting: 1.85 };
+
+function sprite(direction, { radius, color, mark }) {
+  const key = `${color} ${radius} ${mark} ${ratio} ${direction}`;
   let picture = sprites.get(key);
   if (picture) return picture;
-  if (sprites.size > 1000) sprites.clear(); // after many zooms
+  if (sprites.size > 2000) sprites.clear(); // after many zooms
   picture = document.createElement("canvas");
-  const half = Math.ceil((radius * 1.85 + 2) * ratio);
+  const half = Math.ceil((radius * REACH[mark] + 3) * ratio);
   picture.width = picture.height = 2 * half;
   const target = picture.getContext("2d");
   target.translate(half, half);
@@ -540,16 +637,39 @@ function sprite(direction, radius, color) {
   target.closePath();
   target.fill();
   target.stroke();
+  const line = (from, to, side, color, thickness) => {
+    target.strokeStyle = color;
+    target.lineWidth = thickness;
+    target.beginPath();
+    target.moveTo(from * radius, side * radius);
+    target.lineTo(to * radius, side * radius);
+    target.stroke();
+  };
+  if (mark === "armed") {
+    // A barrel forward, edged so that it shows on any ground.
+    line(0.5, 3.2, 0, colors.ring, 5);
+    line(0.5, 3.1, 0, colors.ink, 2.5);
+  } else if (mark === "running") {
+    // Streaks behind.
+    for (const side of [-0.65, 0.65]) line(-2.8, -1.3, side, color, 2);
+  } else if (mark === "confronting") {
+    // Squared up: a bar across the front.
+    target.strokeStyle = colors.ink;
+    target.lineWidth = 2;
+    target.beginPath();
+    target.arc(0, 0, radius * 1.7, -1.1, 1.1);
+    target.stroke();
+  }
   sprites.set(key, picture);
   return picture;
 }
 
-function marker(x, y, heading, radius, color) {
+function marker(x, y, heading, appearance) {
   const sx = width / 2 + (x - camera.x) * zoom;
   const sy = height / 2 - (y - camera.y) * zoom;
-  if (sx < -20 || sy < -20 || sx > width + 20 || sy > height + 20) return;
+  if (sx < -50 || sy < -50 || sx > width + 50 || sy > height + 50) return;
   const turn = Math.round((heading / (2 * Math.PI)) * DIRECTIONS);
-  const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, Math.round(radius * 2) / 2, color);
+  const picture = sprite(((turn % DIRECTIONS) + DIRECTIONS) % DIRECTIONS, appearance);
   const size = picture.width / ratio;
   context.drawImage(
     picture,
@@ -588,9 +708,13 @@ function frame(now) {
   const small = Math.max(5, Math.min(14, RADIUS_M * zoom));
   if (clock !== null) {
     const at = time + clock - BEHIND_MS;
-    for (const other of others.values()) {
-      const { x, y, heading } = place(other, time, at);
-      marker(x, y, heading, small, colors.other);
+    // Players over passers-by: a crowd must not hide them.
+    for (const onTop of [false, true]) {
+      for (const other of others.values()) {
+        if ((names.kinds[other.kind] === "player") !== onTop) continue;
+        const { x, y, heading } = place(other, time, at);
+        marker(x, y, heading, look(other.kind, other.stance, small));
+      }
     }
   }
   if (own.seen && state && state.own) {
@@ -600,7 +724,8 @@ function frame(now) {
     context.globalAlpha = 0.18;
     context.fill();
     context.globalAlpha = 1;
-    marker(own.x, own.y, own.heading, small + 2, colors.own);
+    const { mark } = look(state.own[5], state.own[6], small);
+    marker(own.x, own.y, own.heading, { radius: Math.round((small + 2) * 2) / 2, color: colors.own, mark });
   }
   if (time - written > 250) {
     written = time;
@@ -614,10 +739,15 @@ function write(now) {
   const connected = state !== null && state.link === "connected";
   light.classList.toggle("on", connected && state.silent < 1000);
   if (connected) {
-    const seen = state.others.length;
+    const count = (kind) => state.others.filter((other) => names.kinds[other[7]] === kind).length;
+    const [players, passers] = [count("player"), count("pedestrian")];
+    const strangers = state.others.length - players - passers;
+    const many = (number, word) => `${number} ${word}${number > 1 ? "s" : ""}`;
     const parts = ["Connecté"];
     if (state.delay !== null) parts.push(`délai ${state.delay} ms`);
-    parts.push(`${seen} ${seen > 1 ? "joueurs" : "joueur"} autour`, `${newStates.length} états/s`);
+    parts.push(many(players, "joueur"), many(passers, "passant"));
+    if (strangers > 0) parts.push(many(strangers, "autre"));
+    parts.push(`${newStates.length} états/s`);
     // A narrow screen breaks the line between two figures, never inside one.
     line.textContent = parts.map((part) => part.replaceAll(" ", "\u00a0")).join(" · ");
   } else {
@@ -654,7 +784,7 @@ function fit() {
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["water", "ground", "building", "edge", "own", "other", "ring"]) {
+  for (const name of ["water", "ground", "building", "edge", "own", "other", "passer", "stranger", "running", "confronting", "ring", "ink"]) {
     colors[name] = style.getPropertyValue(`--${name}`).trim();
   }
   sprites.clear();
@@ -676,7 +806,7 @@ window.probe = () => ({
 
 theme();
 fit();
-loadMap().catch(() => {
+Promise.all([loadMap(), loadNames()]).catch(() => {
   message.textContent = "La carte ne se charge pas. Rechargez la page.";
   notice.hidden = false;
 });

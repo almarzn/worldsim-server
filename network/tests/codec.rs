@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use prost::Message;
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
 use worldsim_network::{
     ConnectionId, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE, MAX_COORDINATE,
     MAX_DATAGRAM, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence, Session, ToClient,
@@ -31,9 +31,18 @@ impl Random {
         ((self.next() % 2_000_001) as f32 / 1_000_000.0 - 1.0) * most
     }
 
+    /// 0 half of the time.
+    fn small(&mut self) -> u16 {
+        let value = u16::try_from(self.next() >> 48).unwrap_or(0);
+        if value.is_multiple_of(2) { 0 } else { value }
+    }
+
     fn entity(&mut self) -> EntityState {
         EntityState {
             id: EntityId(self.next()),
+            kind: KindId(self.small()),
+            stance: StanceId(self.small()),
+            health: Health::new(u8::try_from(self.below(101)).unwrap_or(0)).unwrap_or_default(),
             position: Vec3::new(
                 self.within(10_000.0),
                 self.within(10_000.0),
@@ -50,11 +59,15 @@ impl Random {
 }
 
 /// The largest entity that the codec writes.
+#[expect(clippy::unwrap_used, reason = "0 is a health")]
 fn largest() -> EntityState {
     let far = -MAX_COORDINATE;
     let fast = -MAX_SPEED;
     EntityState {
         id: EntityId(u64::MAX),
+        kind: KindId(u16::MAX),
+        stance: StanceId(u16::MAX),
+        health: Health::new(0).unwrap(),
         position: Vec3::new(far, far, far),
         velocity: Vec3::new(fast, fast, fast),
         heading: -0.001,
@@ -62,7 +75,8 @@ fn largest() -> EntityState {
 }
 
 fn assert_close(sent: &EntityState, got: &EntityState) {
-    assert_eq!(sent.id, got.id);
+    let whole = |state: &EntityState| (state.id, state.kind, state.stance, state.health);
+    assert_eq!(whole(sent), whole(got));
     for (sent, got) in [(sent.position, got.position), (sent.velocity, got.velocity)] {
         for (sent, got) in [(sent.x, got.x), (sent.y, got.y), (sent.z, got.z)] {
             // Half a centimeter, plus what an f32 loses at 10 km.
@@ -79,7 +93,9 @@ fn assert_close(sent: &EntityState, got: &EntityState) {
 
 #[test]
 fn what_a_player_says_comes_back() {
-    let wish = Wish::new(0.6, -0.8).unwrap();
+    let wish = Wish::new(0.6, -0.8)
+        .unwrap()
+        .with_stance(StanceId(u16::MAX));
     let messages = [
         FromClient::Hello {
             version: 1,
@@ -174,6 +190,9 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
     }
     let still = EntityState {
         id: EntityId(4),
+        kind: KindId::default(),
+        stance: StanceId::default(),
+        health: Health::FULL,
         position: Vec3::new(1.25, -3.5, 0.0),
         velocity: Vec3::default(),
         heading: 0.0,
@@ -265,6 +284,9 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
                 // Every field at 0 is left out.
                 1 => EntityState {
                     id: EntityId(0),
+                    kind: KindId::default(),
+                    stance: StanceId::default(),
+                    health: Health::FULL,
                     position: Vec3::default(),
                     velocity: Vec3::default(),
                     heading: 0.0,
@@ -307,6 +329,9 @@ fn one_entity_adds_at_most_the_stated_bytes() {
     );
     let typical = EntityState {
         id: EntityId(100_000),
+        kind: KindId::default(),
+        stance: StanceId::default(),
+        health: Health::FULL,
         position: Vec3::new(3_000.0, -2_000.0, 30.0),
         velocity: Vec3::new(1.0, -1.0, 0.0),
         heading: 2.0,
@@ -318,6 +343,9 @@ fn one_entity_adds_at_most_the_stated_bytes() {
 fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
     let wild = EntityState {
         id: EntityId(1),
+        kind: KindId::default(),
+        stance: StanceId::default(),
+        health: Health::FULL,
         position: Vec3::new(f32::NAN, f32::INFINITY, -1e30),
         velocity: Vec3::new(f32::NEG_INFINITY, f32::MAX, f32::NAN),
         heading: f32::NAN,
@@ -335,6 +363,9 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
             applied: None,
             entities: vec![EntityState {
                 id: EntityId(1),
+                kind: KindId::default(),
+                stance: StanceId::default(),
+                health: Health::FULL,
                 position: Vec3::new(0.0, MAX_COORDINATE, -MAX_COORDINATE),
                 velocity: Vec3::new(-MAX_SPEED, MAX_SPEED, 0.0),
                 heading: 0.0,
@@ -352,6 +383,12 @@ struct RawEntity {
     east_cm_s: i32,
     #[prost(uint32, tag = "8")]
     heading: u32,
+    #[prost(uint32, tag = "9")]
+    kind: u32,
+    #[prost(uint32, tag = "10")]
+    stance: u32,
+    #[prost(uint32, tag = "11")]
+    lost_health: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -374,6 +411,8 @@ struct RawInput {
     seen: u64,
     #[prost(sint32, tag = "4")]
     east: i32,
+    #[prost(uint32, tag = "6")]
+    stance: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -425,6 +464,34 @@ fn a_decoder_refuses_absurd_values() {
                 ..fine.clone()
             },
         ),
+        state(
+            1,
+            RawEntity {
+                kind: 65_536,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                stance: 65_536,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                lost_health: 101,
+                ..fine.clone()
+            },
+        ),
+        state(
+            1,
+            RawEntity {
+                lost_health: 256,
+                ..fine.clone()
+            },
+        ),
     ] {
         assert_eq!(ToClient::decode(&bytes), Err(DecodeError::Invalid));
     }
@@ -432,10 +499,17 @@ fn a_decoder_refuses_absurd_values() {
         RawInput {
             seen: 0,
             east: 1001,
+            stance: 0,
         },
         RawInput {
             seen: u64::MAX,
             east: 0,
+            stance: 0,
+        },
+        RawInput {
+            seen: 0,
+            east: 0,
+            stance: 65_536,
         },
     ] {
         let bytes = RawFromClient { input: Some(input) }.encode_to_vec();

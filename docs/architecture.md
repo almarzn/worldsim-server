@@ -75,7 +75,7 @@ Each part of the core is behind an interface and can be replaced alone.
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
 | Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
-| AI | Picks what a character does next. The universe carries it out | Written for the project |
+| AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
 | Snapshot store | Brings entities back when a server dies | In memory for tests, the key-value store of NATS for real |
@@ -125,8 +125,21 @@ The AI never sees the word “pistol”. It reads numbers and tags, and answers 
 ```rust
 /// What a universe plugs into the zone server.
 pub trait Universe {
+    // Built.
+    fn player(&self) -> KindId;
+    fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
+    fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
+    // Later, with fights and carjacking.
     fn abilities(&self, entity: &Entity) -> &[Ability];
     fn interactions(&self) -> &[Interaction];
+}
+
+/// The mind of one character. The zone server keeps its body.
+pub trait Character {
+    fn kind(&self) -> KindId;
+    fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
+    fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
 }
 
 pub struct Ability {
@@ -152,6 +165,14 @@ pub trait Tasks {
 ```
 
 The universe is compiled into the zone server, so these are plain function calls, with no message and no waiting.
+
+**The universe says what, the zone server says how.** A character orders “away from there, at 4 m/s”. The zone server finds the way, walks the body around the walls and decides what the character can notice. So a universe knows no wall and no path, and the zone server does not know why anyone runs.
+
+**Three numbers say what an entity looks like:** its kind, its stance and its health. The core and the network carry them without knowing what they mean. A stance lasts, such as holding a weapon, so a player asks for it with each wish, and losing one does no harm.
+
+**Characters notice little, on purpose.** Each one looks around 5 times per second, by turns. The universe says which entities are worth it, such as an armed player or someone who screams, and an ordinary crowd costs almost nothing. Sight needs a clear line, within 100 degrees to each side, or all around for whoever is on its guard: someone who flees looks back. Hearing goes through walls. One look casts 4 rays at most, and a zone searches 32 paths per tick at most: the others wait their turn, and walk straight on meanwhile. These are starting values.
+
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. They are not saved, not handed over, and each zone numbers its own from the same ID, so this must change before the second zone. They count in what a player can receive, like everyone else.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -204,7 +225,7 @@ The second check follows the transitions, not the values of the facts, so it can
 
 A group chooses the best score, or the first state that is open. The second kind only chooses when it is entered, when the active state inside it finishes or closes, or when a sequence that went through it is over. When nothing at all is open, the character waits.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it at each tick, and stops it when the AI leaves the state. At each tick, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
 
 **Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
@@ -350,7 +371,7 @@ Each zone server saves what matters to the players every 5 seconds. When it dies
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
-3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. The universe fills the streets with new passers-by.
+3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
 **Who gets saved:**
@@ -578,6 +599,8 @@ The same state gives different pictures:
 | `motorbike`, riding, leaning left | Motorbike model, tilt | Blue arrow |
 | `guard`, aiming at player 42 | Guard model, aiming pose | Red dot and a line |
 
+For now, the test page asks the simulator for the names of the kinds and the stances, at `/names`. They have no version yet: the versioned table replaces them.
+
 A missing entry shows a default model and counts as an error. The table for an existing game would live outside this repository.
 
 ## Animations
@@ -756,6 +779,7 @@ They live in [rules.md](rules.md).
 
 - [ ] **After a crash, the world and the database can disagree.** A player has paid, and the car that appeared half a second before the crash is gone. Leading option: the zone publishes how far it went back, and each module puts its own things back.
 - [ ] **Login and encryption.** Anyone who reaches a gateway can take any entity, and packets travel in clear. Leading options: a ticket from a login service with our own packets over UDP, or QUIC, which encrypts by itself. Settle it before anyone from outside can connect.
+- [ ] **Numbers of the characters.** Each zone numbers its own from 2^52, so two zones would use the same ones. A zone with characters ignores a player who asks for such a number. A zone without characters does not. Settle it before the second zone, together with saving a character and handing it over.
 - [ ] **Losing one NATS machine can stop zones.** Electing a new leader can take longer than the 3 s after which a zone server stops. Either the 3 s and the 5 s of the lease grow, which leaves less of the 10 s to recover, or those zones stop and load again. Measure it on the key-value store first.
 - [ ] **A wrong clock and a late packet.** If the clock of a gateway is wrong, a packet more than a second late can still put a player out. This closes when the store gives the numbers of the connections.
 - [ ] **An old device after a crash.** Until the store keeps the number of the connection, a device that was replaced can move the entity for a moment after a crash of the zone. This closes with the store.

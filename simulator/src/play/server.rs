@@ -14,6 +14,7 @@ use tungstenite::{
     handshake::derive_accept_key,
     protocol::{Role, WebSocketConfig},
 };
+use worldsim_urban_rules::{KINDS, STANCES};
 
 /// The longest head of a request that is read.
 const MAX_HEAD: usize = 8 * 1024;
@@ -173,6 +174,15 @@ fn answer(mut stream: TcpStream, map: &[u8]) -> io::Result<Option<WebSocket<TcpS
             SCRIPT.as_bytes(),
         ),
         ("/favicon.ico", _) => respond(&mut stream, "204 No Content", "image/x-icon", b""),
+        // What each number of a kind or a stance means, so that the page never knows them by heart.
+        ("/names", _) => respond(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            serde_json::json!({ "kinds": KINDS, "stances": STANCES })
+                .to_string()
+                .as_bytes(),
+        ),
         ("/map", _) => respond(&mut stream, "200 OK", "application/octet-stream", map),
         _ => respond(&mut stream, "404 Not Found", "text/plain", b""),
     }
