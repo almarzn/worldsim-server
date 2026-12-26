@@ -379,3 +379,41 @@ fn a_character_across_the_line_is_hit_and_notices() {
     let after = after.find(|state| state.id == nearest.id);
     assert_eq!(after.expect("the same").health.percent(), 99);
 }
+
+/// Each zone tells of its own, so the pictures of one tick do not all come at once.
+#[test]
+fn a_picture_that_lacks_one_zone_hides_nobody() {
+    let mut here = kernel(Tick(FIRST), Vec3::default(), 0);
+    let shooter = |tick: u64, aim: Option<Vec3>| {
+        let shot = aim.map(|at| Shot {
+            number: ShotNumber(1),
+            seen: Tick(tick),
+            at,
+        });
+        Input {
+            entity: SHOOTER,
+            connection: 1,
+            sequence: u32::try_from(tick).expect("a short game"),
+            seen: Tick(tick),
+            wish: Wish::STAY,
+            shots: Shots::new(shot).expect("one shot"),
+            board: None,
+            motion: None,
+        }
+    };
+    here.enter(&shooter(FIRST, None), at(-20.0));
+    let own = here.walkers().next().expect("the shooter").state;
+    let shown = |id: u64, position: Vec3| EntityState {
+        id: EntityId(id),
+        position,
+        ..own
+    };
+    // From one zone in the first tick, and from another one in the second.
+    here.show(Tick(FIRST), &[shown(TARGET.0, at(15.0))]);
+    Kernel::step(&mut here, Tick(FIRST + 1), &[shooter(FIRST, None)]);
+    here.show(Tick(FIRST + 1), &[shown(3, at(-50.0))]);
+    let aim = Vec3::new(15.0, 0.0, 1.0);
+    Kernel::step(&mut here, Tick(FIRST + 2), &[shooter(FIRST + 1, Some(aim))]);
+    let hit: Vec<EntityId> = here.take_blows().iter().map(|blow| blow.target).collect();
+    assert_eq!(hit, [TARGET]);
+}

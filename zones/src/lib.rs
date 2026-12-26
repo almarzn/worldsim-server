@@ -26,9 +26,9 @@ pub trait ZoneLayout {
 /// change at every step.
 pub const MARGIN: f32 = 75.0;
 
-/// The owners of what is `far` meters from a position, in the eight main directions.
-fn around(layout: &dyn ZoneLayout, position: Vec3, far: f32) -> [ZoneId; 8] {
-    let slant = far * std::f32::consts::FRAC_1_SQRT_2;
+/// The owners of what is `far` meters from a position in the four main directions, and `slant` meters on each axis
+/// between them.
+fn around(layout: &dyn ZoneLayout, position: Vec3, far: f32, slant: f32) -> [ZoneId; 8] {
     [
         (far, 0.0),
         (slant, slant),
@@ -48,7 +48,9 @@ pub const SHOWN: f32 = 150.0;
 
 /// The zones that must hear of an entity at `position`, other than `zone` that has it, in ascending order.
 pub fn shown_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Vec<ZoneId> {
-    let mut zones = around(layout, position, SHOWN).to_vec();
+    // The corners of a square: no zone is narrower, so none lies between them. On a circle, one near a corner of four
+    // zones could.
+    let mut zones = around(layout, position, SHOWN, SHOWN).to_vec();
     zones.push(layout.owner(position));
     zones.retain(|&other| other != zone);
     zones.sort_unstable();
@@ -63,5 +65,6 @@ pub fn crosses_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Opti
     if owner == zone {
         return None;
     }
-    (!around(layout, position, MARGIN).contains(&zone)).then_some(owner)
+    let slant = MARGIN * std::f32::consts::FRAC_1_SQRT_2;
+    (!around(layout, position, MARGIN, slant).contains(&zone)).then_some(owner)
 }

@@ -352,7 +352,13 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - A character has no record, but it never leaves its server either. So its zone answers a hit on one that is not there any more.
 - A hit older than 5 s is answered, but takes no health: the target may have gone out and got up since.
 
-**Ghosts, as written so far.** At each tick, a zone tells each neighbor about its entities within 150 m of the line or beyond it: someone who crosses stays with its zone for 75 m more, and must see from there as far as a shot goes. A player there can hit them, and characters and the traffic notice them. They are not simulated, a ride of a player does not touch them, and nobody can take a ride of the other zone. A zone that sends nothing for 250 ms has no ghosts any more. With 2,500 entities on each side within 140 m of the line, showing them, taking those of the other side and keeping the players took 1.2 ms per tick in all (half of the ticks, one run, two zones in one program without NATS).
+**Ghosts, as written so far.** At each tick, a zone tells each neighbor about its entities within 150 m of the line or beyond it: someone who crosses stays with its zone for 75 m more, and must see from there as far as a shot goes. A player there can hit them, characters notice them, and the traffic brakes for those on foot. They are not simulated. A zone keeps the pictures of each ghost for 250 ms, apart from those of all others, so a message that is lost or late hides nobody else. One that is not shown for 250 ms is gone. With 2,500 players on each side within 140 m of the line, showing them, taking those of the other side and keeping the players took 1.7 ms per tick in all (half of the ticks, two zones in one program without NATS).
+
+What ghosts do not do yet:
+
+- **Rides go through the rides of the other zone**, those of players as well as those of the traffic. Nobody can take a ride of the other zone.
+- **A player who drives more than 150 m past the line cannot hit those of the other zone there.** The driver stays with its own zone, which hears nothing from that far away. This ends when rides cross as well.
+- **A player who sends nothing for 10 s leaves the world.** A hit that arrives after that takes no health, as for any target that is gone.
 
 **In one zone, today**, a shot is applied at once, so there is no such message yet:
 

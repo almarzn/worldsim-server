@@ -14,6 +14,7 @@ mod kernel;
 mod link;
 mod notice;
 mod open_ground;
+mod others;
 mod pace;
 mod places;
 mod player;

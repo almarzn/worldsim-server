@@ -20,10 +20,11 @@ use crate::{
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants, Said},
     notice::eyes,
+    others::Others,
     places::{Places, Taken},
     player::Player,
     rides::{FIRST_PARKED, Rides},
-    shots::{Past, Ray, nearer},
+    shots::{Past, Ray, Record, nearer},
     slides::Slides,
     traffic::{FIRST_RIDE, Following},
 };
@@ -36,9 +37,6 @@ pub(crate) const LEAVES_AFTER: u64 = 10 * TICKS_PER_SECOND;
 pub(crate) const REMEMBERED: u64 = 60 * TICKS_PER_SECOND;
 /// A player that is out gets up after this long: 5 s.
 const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
-
-/// Another zone sends its entities at each tick. One that does not come again for this long is not there any more: 250 ms.
-const SHOWN_FOR: u64 = TICKS_PER_SECOND / 4;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
@@ -208,10 +206,7 @@ pub struct Simulation {
     pains: Vec<(EntityId, EntityId)>,
     /// Where the bodies stood in the last ticks, for the shots that were aimed then.
     past: Past,
-    /// The same for the entities of other zones.
-    past_of_others: Past,
-    /// Those as they were last shown, and at which tick.
-    others: BTreeMap<EntityId, (Tick, EntityState)>,
+    others: Others,
     /// The blows of the last tick to those that are not here.
     away: Vec<Blow>,
     /// Those that came from elsewhere, for the next tick.
@@ -266,6 +261,7 @@ impl Kernel for Simulation {
 
     fn admit(&mut self, player: EntityId, traveller: Traveller) {
         self.left.remove(&player);
+        self.past.add(player, self.others.take(player));
         self.players
             .insert(player, Player::from_traveller(traveller));
     }
@@ -275,15 +271,10 @@ impl Kernel for Simulation {
     }
 
     fn show(&mut self, tick: Tick, others: &[EntityState]) {
-        let up = others
-            .iter()
-            .filter(|state| state.id.0 < FIRST_RIDE && state.health != Health::NONE);
-        self.past_of_others
-            .add(tick, up.map(|state| (state.id, state.position)));
         for &state in others {
-            let last = self.others.entry(state.id).or_insert((tick, state));
-            if last.0 <= tick {
-                *last = (tick, state);
+            // A late picture of one that has come here since.
+            if !self.has(state.id) {
+                self.others.show(tick, state);
             }
         }
     }
@@ -320,8 +311,7 @@ impl Simulation {
             harms: Vec::new(),
             pains: Vec::new(),
             past: Past::default(),
-            past_of_others: Past::default(),
-            others: BTreeMap::new(),
+            others: Others::default(),
             away: Vec::new(),
             coming: Vec::new(),
         }
@@ -577,7 +567,7 @@ impl Simulation {
         let seen: Vec<EntityState> = if self.inhabitants.is_some() || self.traffic.is_some() {
             self.walkers()
                 .map(|walker| walker.state)
-                .chain(self.others())
+                .chain(self.others.last())
                 .collect()
         } else {
             Vec::new()
@@ -788,6 +778,8 @@ impl Simulation {
         };
         let universe = inhabitants.universe.as_ref();
         let mut blows = Vec::new();
+        // The bodies of other zones, at each tick that a shooter saw.
+        let mut across: BTreeMap<Tick, Record> = BTreeMap::new();
         for (&id, player) in &mut self.players {
             let Some(shot) = player.next_shot(self.tick) else {
                 continue;
@@ -818,9 +810,13 @@ impl Simulation {
                 Some(wall) => ray.up_to(wall.point),
                 None => ray,
             };
-            let hit = [&self.past, &self.past_of_others]
+            let seen = shot.seen.min(self.tick);
+            let across = across
+                .entry(seen)
+                .or_insert_with(|| Record::new(seen, self.others.at(seen)));
+            let hit = [self.past.at(seen), Some(&*across)]
                 .into_iter()
-                .filter_map(|past| past.at(shot.seen)?.nearest(&ray, self.body, id))
+                .filter_map(|bodies| bodies?.nearest(&ray, self.body, id))
                 .min_by(nearer);
             if let Some((_, target)) = hit {
                 blows.push(Blow {
@@ -845,18 +841,9 @@ impl Simulation {
                 .is_some_and(|inhabitants| inhabitants.has(entity))
     }
 
-    /// The entities of other zones, as last shown. One that has just come here is not among them.
-    fn others(&self) -> impl Iterator<Item = EntityState> + '_ {
-        self.others
-            .values()
-            .filter(|(at, state)| {
-                self.tick.0.saturating_sub(at.0) <= SHOWN_FOR && !self.has(state.id)
-            })
-            .map(|&(_, state)| state)
-    }
-
     /// Records where everyone who is up stands at the end of this tick.
     fn remember(&mut self) {
+        self.others.forget(self.tick);
         let Some(inhabitants) = &self.inhabitants else {
             return;
         };
@@ -867,10 +854,6 @@ impl Simulation {
             .map(|(&id, player)| (id, player.pose.position));
         self.past
             .record(self.tick, players.chain(inhabitants.bodies()));
-        let tick = self.tick;
-        self.past_of_others.forget(tick);
-        self.others
-            .retain(|_, (at, _)| tick.0.saturating_sub(at.0) <= SHOWN_FOR);
     }
 
     fn remove_silent(&mut self) {

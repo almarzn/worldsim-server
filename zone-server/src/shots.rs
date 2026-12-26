@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// A shot finds the bodies where its shooter saw them, up to this long before the last tick: 250 ms. Any longer, and people are hit well after they took cover. A player whose picture is later has to aim ahead.
-const LOOKS_BACK: u64 = TICKS_PER_SECOND / 4;
+pub(crate) const LOOKS_BACK: u64 = TICKS_PER_SECOND / 4;
 /// Cells this much farther than a radius are read too, so that no rounding leaves a body out.
 const SPARE: f32 = 0.1;
 
@@ -116,6 +116,14 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn new(tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) -> Self {
+        Self {
+            tick,
+            bodies: bodies.collect(),
+            cells: OnceCell::new(),
+        }
+    }
+
     fn cells(&self) -> &[(Cell, EntityId, Vec3)] {
         self.cells.get_or_init(|| {
             let mut cells: Vec<_> = self
@@ -176,33 +184,20 @@ pub(crate) struct Past(VecDeque<Record>);
 
 impl Past {
     pub(crate) fn record(&mut self, tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) {
-        self.forget(tick);
-        self.add(tick, bodies);
-    }
-
-    /// Those too old to look at in the tick `now`.
-    pub(crate) fn forget(&mut self, now: Tick) {
         // By tick and not by count: a server that runs late skips some.
         self.0
-            .retain(|record| now.0.saturating_sub(record.tick.0) <= LOOKS_BACK);
+            .retain(|record| tick.0.saturating_sub(record.tick.0) <= LOOKS_BACK);
+        self.0.push_back(Record::new(tick, bodies));
     }
 
-    /// Bodies come in several parts for one tick, and late ones after newer ones.
-    pub(crate) fn add(&mut self, tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) {
-        let at = self.0.partition_point(|record| record.tick < tick);
-        if let Some(record) = self.0.get_mut(at)
-            && record.tick == tick
-        {
-            record.bodies.extend(bodies);
-            record.cells = OnceCell::new();
-            return;
+    /// Adds one that came from another zone where it stood before.
+    pub(crate) fn add(&mut self, id: EntityId, stood: impl Fn(Tick) -> Option<Vec3>) {
+        for record in &mut self.0 {
+            if let Some(position) = stood(record.tick) {
+                record.bodies.push((id, position));
+                record.cells = OnceCell::new();
+            }
         }
-        let record = Record {
-            tick,
-            bodies: bodies.collect(),
-            cells: OnceCell::new(),
-        };
-        self.0.insert(at, record);
     }
 
     /// The newest record that is not later than `seen`, or else the oldest one.
