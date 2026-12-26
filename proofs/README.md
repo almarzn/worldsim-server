@@ -4,7 +4,7 @@
 proofs/check.sh
 ```
 
-It needs Java 11 or later and downloads the TLA+ checker once. The slowest model, `state-tree/`, can take more than an hour on four cores. To check one model, name it: `proofs/check.sh handover`. To check one file of it: `proofs/check.sh handover/design`. CI cuts `state-tree/` into several jobs, and does not repeat a proof that passed until its folder or `check.sh` changes. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
+It needs Java 11 or later and downloads the TLA+ checker once. The slowest model, `state-tree/`, can take more than an hour on four cores. So can `connection/`, which needs a machine with 16 GB of memory. To check one model, name it: `proofs/check.sh handover`. To check one file of it: `proofs/check.sh handover/design`. CI cuts `state-tree/` into several jobs, and does not repeat a proof that passed until its folder or `check.sh` changes. Every design must hold, and every broken variant must fail: a check that cannot fail proves nothing.
 
 ## Designs, with TLA+
 

@@ -35,7 +35,7 @@ check() {
   module=$(basename "$dir"/*.tla .tla)
   # TLC unpacks its own modules in the temporary folder, so runs side by side cannot share one.
   mkdir "$run/tmp"
-  (cd "$run" && java -XX:+UseParallelGC -Djava.io.tmpdir="$run/tmp" -cp "$jar" tlc2.TLC -workers "$workers" -metadir "$run/states" \
+  (cd "$run" && java $memory -XX:+UseParallelGC -Djava.io.tmpdir="$run/tmp" -cp "$jar" tlc2.TLC -workers "$workers" $liveness -metadir "$run/states" \
     -config "$variant.cfg" "$module.tla") >"$run/log" 2>&1 || true
 
   # A broken variant names the check it must violate on its first line: \* expect: NeverLost
@@ -64,7 +64,7 @@ check() {
   if [ "$verdict" = FAILED ]; then sed 's/^/    /' "$run/log" | tail -60 >>"$run/verdict"; fi
 }
 export -f check
-export work jar workers
+export work jar workers memory liveness
 
 # The broken variants stop early, so they run side by side. The others need every core.
 cores=$(getconf _NPROCESSORS_ONLN)
@@ -75,8 +75,12 @@ list() {
     find "$here/${1%/*}" -name "${1##*/}.cfg"
   fi | sort
 }
-workers=1; list "${1:-}" | sed '\,/design[^/]*$,d' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
-workers=$cores; list "${1:-}" | sed -n '\,/design[^/]*$,p' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}
+workers=1; memory=; liveness=
+list "${1:-}" | sed '\,/design[^/]*$,d' | xargs -P "$cores" -I{} bash -euo pipefail -c 'check "$1"' _ {}
+# A design runs alone, so it can use most of the memory. It checks what must happen in the end only once, when it has
+# every state: to check it along the way finds a mistake sooner, but there should be none.
+workers=$cores; memory=-XX:MaxRAMPercentage=70; liveness='-lncheck final'
+list "${1:-}" | sed -n '\,/design[^/]*$,p' | xargs -I{} bash -euo pipefail -c 'check "$1"' _ {}
 
 cat "$work"/*/verdict
 ! grep -q '^FAILED' "$work"/*/verdict
