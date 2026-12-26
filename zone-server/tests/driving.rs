@@ -1250,3 +1250,136 @@ fn a_late_ride_is_not_shown_on_top_of_a_low_wall() {
         );
     }
 }
+
+fn shoots(game: &mut Game, number: u32, board: Option<EntityId>, at: Vec3) -> Input {
+    let mut input = game.input(DRIVER, board, None);
+    let armed = STANCES
+        .iter()
+        .position(|&s| s == "armed")
+        .expect("a stance");
+    input.wish = Wish::STAY.with_stance(StanceId(u16::try_from(armed).expect("small")));
+    input.shots = Shots::new([Shot {
+        number: ShotNumber(number),
+        seen: game.simulation.tick(),
+        at,
+    }])
+    .expect("one");
+    input
+}
+
+#[test]
+fn a_shot_aimed_at_the_wheel_is_not_fired_after_getting_out() {
+    let mut game = Game::of(Box::new(Urban::new().expect("the town")), 1);
+    game.beside(DRIVER, RIDE, 2.0);
+    game.beside(OTHER, RIDE, 6.0);
+    game.idle(None);
+    let at = game.player(OTHER).position;
+    let at = Vec3::new(at.x, at.y, 1.0);
+    let input = shoots(&mut game, 1, Some(RIDE), at);
+    game.step(&[input]);
+    let input = shoots(&mut game, 2, Some(RIDE), at);
+    game.step(&[input]);
+    let before = game.player(OTHER).health.percent();
+    for _ in 0..10 {
+        let mut input = shoots(&mut game, 2, None, at);
+        input.shots = Shots::NONE;
+        game.step(&[input]);
+    }
+    assert_eq!(
+        game.player(OTHER).health.percent(),
+        before,
+        "a shot aimed at the wheel was fired"
+    );
+}
+
+#[test]
+fn a_shot_aimed_on_foot_is_not_fired_from_a_ride() {
+    let mut game = Game::of(Box::new(Tanks), 1);
+    game.beside(DRIVER, RIDE, 5.0);
+    game.beside(OTHER, RIDE, -5.0);
+    game.idle(None);
+    let at = game.player(OTHER).position;
+    let mut late = shoots(&mut game, 1, Some(RIDE), Vec3::new(at.x, at.y, 1.0));
+    game.idle(Some(RIDE));
+    game.sequence += 1;
+    late.sequence = game.sequence;
+    game.step(&[late]);
+    assert_eq!(
+        game.player(OTHER).health.percent(),
+        100,
+        "aimed on foot, fired from the ride"
+    );
+}
+
+#[test]
+fn a_ride_that_stands_harms_nobody_whatever_its_driver_claims() {
+    let mut game = Game::of(Box::new(Tanks), 1);
+    game.board(DRIVER, RIDE);
+    game.wait(Some(RIDE), 10);
+    game.beside(OTHER, RIDE, 0.9);
+    let start = game.state(RIDE).position;
+    game.say(RIDE, start, Vec3::new(1.0, 0.0, 0.0), 0.0);
+    assert_eq!(game.player(OTHER).health.percent(), 100);
+}
+
+/// Tanks low and narrow enough to go under a roof that is lower than a walker's eyes.
+struct Low;
+impl Universe for Low {
+    fn player(&self) -> KindId {
+        Roads.player()
+    }
+    fn player_stance(&self, wished: StanceId) -> StanceId {
+        Roads.player_stance(wished)
+    }
+    fn ability(&self, own: &EntityState) -> Option<Ability> {
+        Tanks.ability(own)
+    }
+    fn character(&self, seed: u64) -> Box<dyn Character> {
+        Roads.character(seed)
+    }
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        Tanks.ride(seed).map(|ride| Ride {
+            width: 1.2,
+            height: 1.2,
+            ..ride
+        })
+    }
+    fn signs(&self, own: &EntityState) -> Signs {
+        Roads.signs(own)
+    }
+}
+
+#[test]
+fn a_driver_does_not_fire_through_the_roof_above_its_ride() {
+    let mut geometry = geometry(&[[-420.0, -30.0, 420.0, 30.0]], &[]);
+    let block = Block::new((0.0, -15.0), (10.0, 5.0), 0.0);
+    let vertices = [1.4, 1.5]
+        .into_iter()
+        .flat_map(|z| block.0.map(|(x, y)| Vec3::new(x, y, z)))
+        .collect();
+    let triangles = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ]
+    .iter()
+    .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+    .collect();
+    let roof = Solid::new(Mesh::new(vertices, triangles).expect("a mesh")).expect("closed");
+    geometry.obstacles.push(roof);
+    let mut world = world(&geometry, walker());
+    world.lanes = road();
+    let mut game = Game::within(world, Box::new(Low), 1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(0.0, -15.0, 0.0), 0.0);
+    let input = game.input(OTHER, None, None);
+    game.simulation.enter(&input, Vec3::new(5.0, -15.0, 1.5));
+    game.wait(Some(RIDE), 2);
+    let at = game.player(OTHER).position;
+    let input = shoots(&mut game, 1, Some(RIDE), Vec3::new(at.x, at.y, at.z + 0.5));
+    game.step(&[input]);
+    assert_eq!(game.player(OTHER).health.percent(), 100, "through the roof");
+}

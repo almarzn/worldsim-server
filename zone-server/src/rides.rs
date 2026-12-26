@@ -139,6 +139,7 @@ impl Parked {
 pub(crate) struct Aboard {
     pub(crate) ride: EntityId,
     pub(crate) placed: Tick,
+    pub(crate) height: f32,
 }
 
 pub(crate) struct Rides {
@@ -313,6 +314,7 @@ impl Rides {
         parked.seat.as_ref().map(|seat| Aboard {
             ride: id(number),
             placed: seat.placed,
+            height: parked.at.ride.height,
         })
     }
 
@@ -331,11 +333,20 @@ impl Rides {
         self.all[number].at
     }
 
-    /// Those with someone at the wheel, and where each was before the motion of this tick.
-    pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, Placed, Vec3)> {
-        self.drivers
-            .iter()
-            .map(|(&driver, &number)| (driver, self.at(number), self.from(number)))
+    /// Those with someone at the wheel, where each was before the motion of this tick, and how fast it runs into
+    /// someone, in meters per second. That is what its driver claims, but no more than what the ride really did.
+    pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, Placed, Vec3, f32)> {
+        self.drivers.iter().map(|(&driver, &number)| {
+            let (placed, was) = (self.at(number), self.from(number));
+            let now = placed.state.position;
+            let went = (now.x - was.x).hypot(now.y - was.y) / TICK;
+            let pace = self.all[number]
+                .seat
+                .as_ref()
+                .map_or(0.0, |seat| seat.pace.x.hypot(seat.pace.y));
+            let speed = flat_speed(&placed.state).min(went.max(pace));
+            (driver, placed, was, speed)
+        })
     }
 
     /// What a crash did to a ride. Its driver starts again from there, as after a correction.
@@ -460,6 +471,7 @@ impl Rides {
                 parked.at.state.velocity = Vec3::default();
                 self.drivers.insert(player_id, number);
                 player.pose = Pose::new(parked.at.state.position, parked.at.state.heading);
+                player.aims_anew(tick);
             }
         }
         self.go_home(tick);
@@ -584,7 +596,7 @@ impl Rides {
                 in_reach(world, body, middle, spot).then_some(spot)
             });
         player.pose = Pose::new(spot.unwrap_or(middle), parked.at.state.heading);
-        player.up_since = tick;
+        player.aims_anew(tick);
     }
 
     /// Takes the rides that were left long ago back to their places, once nothing that stays stands there. Those that

@@ -582,9 +582,7 @@ impl Simulation {
         let radius = self.body.radius();
         let mut touching = BTreeSet::new();
         let mut blows = Vec::new();
-        for (driver, placed, was) in self.parked.driven() {
-            let velocity = placed.state.velocity;
-            let speed = velocity.x.hypot(velocity.y);
+        for (driver, placed, was, speed) in self.parked.driven() {
             let Driving {
                 harms_from,
                 kills_from,
@@ -635,9 +633,9 @@ impl Simulation {
             let Some(shot) = player.next_shot(self.tick) else {
                 continue;
             };
-            let aboard = self.parked.aboard(id).map(|aboard| aboard.ride);
+            let aboard = self.parked.aboard(id);
             let own = EntityState {
-                aboard,
+                aboard: aboard.as_ref().map(|aboard| aboard.ride),
                 ..player.state(id, Some(universe))
             };
             let Some(ability) = universe.ability(&own) else {
@@ -645,7 +643,11 @@ impl Simulation {
                 continue;
             };
             player.fire(&ability, self.tick);
-            let from = eyes(self.body, player.pose.position);
+            let mut from = eyes(self.body, player.pose.position);
+            // The eyes of a driver are not above the roof.
+            if let Some(aboard) = &aboard {
+                from.z = from.z.min(player.pose.position.z + aboard.height);
+            }
             let Some(ray) = Ray::new(from, shot.at, ability.range) else {
                 continue;
             };
