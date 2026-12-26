@@ -54,6 +54,7 @@ pub struct NatsStore {
 struct Buckets {
     entities: Bucket,
     leases: Bucket,
+    split: Bucket,
     retry_after: Duration,
 }
 
@@ -92,9 +93,12 @@ impl NatsStore {
             let entities = entities.await.map_err(NatsStoreError::Bucket)?;
             let leases = bucket("leases", LEASE_LASTS);
             let leases = leases.await.map_err(NatsStoreError::Bucket)?;
+            let split = bucket("world", Duration::ZERO);
+            let split = split.await.map_err(NatsStoreError::Bucket)?;
             let buckets = Buckets {
                 entities,
                 leases,
+                split,
                 retry_after: options.retry_after,
             };
             Ok((buckets, name))
@@ -107,6 +111,35 @@ impl NatsStore {
             sender,
             tasks: JoinSet::new(),
             runtime,
+        })
+    }
+}
+
+impl NatsStore {
+    /// Refuses a store whose entities were saved with another split of the world: some would be in zones that no server
+    /// has any more, and never come back. `split` says how the world is split, in any words. Waits for the server, so
+    /// call it at start-up only.
+    pub fn check_split(&self, split: &str) -> Result<(), NatsStoreError> {
+        self.runtime.block_on(async {
+            loop {
+                if let Ok(entry) = self.buckets.split.entry("split").await {
+                    match entry {
+                        Some(entry) if entry.value.as_ref() == split.as_bytes() => return Ok(()),
+                        Some(entry) => {
+                            let of = String::from_utf8_lossy(&entry.value).into_owned();
+                            return Err(NatsStoreError::OtherSplit(of));
+                        }
+                        // Another server may write it first. The next look says what.
+                        None => {
+                            let value = split.to_owned().into();
+                            if self.buckets.split.update("split", value, 0).await.is_ok() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                sleep(self.buckets.retry_after).await;
+            }
         })
     }
 }
@@ -285,6 +318,8 @@ pub enum NatsStoreError {
     Runtime(io::Error),
     Connect(ConnectError),
     Bucket(CreateKeyValueError),
+    /// The store has the entities of a world that was split like this.
+    OtherSplit(String),
 }
 
 impl fmt::Display for NatsStoreError {
@@ -293,6 +328,7 @@ impl fmt::Display for NatsStoreError {
             Self::Runtime(error) => write!(f, "cannot start the background thread: {error}"),
             Self::Connect(error) => write!(f, "cannot reach the store: {error}"),
             Self::Bucket(error) => write!(f, "cannot open the store: {error}"),
+            Self::OtherSplit(of) => write!(f, "the store has the players of another layout: {of}"),
         }
     }
 }

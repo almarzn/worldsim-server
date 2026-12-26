@@ -4,8 +4,8 @@ use std::{fmt, fs, io, path::Path};
 
 use worldsim_core::{Vec3, ZoneId};
 use worldsim_navigation::{
-    Agent, Collisions, Geometry, Lanes, Mesh, Navmesh, Paths, RapierCollisions, ReadError, Solid,
-    Way, World as Prepared,
+    Agent, Collisions, Geometry, Lane, Lanes, Mesh, Navmesh, Paths, RapierCollisions, ReadError,
+    Solid, Way, World as Prepared,
 };
 use worldsim_zones::ZoneLayout;
 
@@ -34,10 +34,20 @@ impl World {
         let away = |at: &Vec3| (at.x - start.x).hypot(at.y - start.y);
         self.lanes
             .iter()
-            .map(|lane| lane.at(lane.length() / 2.0))
-            .filter(|&middle| layout.owner(middle) == zone)
+            .flat_map(lane_points)
+            .filter(|&point| layout.owner(point) == zone)
             .min_by(|a, b| away(a).total_cmp(&away(b)))
     }
+}
+
+/// One each 10 m, both ends included.
+fn lane_points(lane: &Lane) -> impl Iterator<Item = Vec3> {
+    let length = lane.length();
+    let along = std::iter::successors(Some(0.0), |&at| Some(at + 10.0_f32));
+    along
+        .take_while(move |&at| at < length)
+        .chain([length])
+        .map(|at| lane.at(at))
 }
 
 #[derive(Debug)]

@@ -50,6 +50,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 struct Layout {
     grid: FixedGrid,
     zones: Vec<ZoneId>,
+    /// As in the options.
+    text: String,
 }
 
 impl Layout {
@@ -59,16 +61,13 @@ impl Layout {
             return None;
         };
         let (columns, rows): (NonZeroU16, NonZeroU16) = (columns.parse().ok()?, rows.parse().ok()?);
-        let grid = FixedGrid::new(
-            west.parse().ok()?,
-            south.parse().ok()?,
-            side.parse().ok()?,
-            columns,
-            rows,
-        );
+        let number = |text: &str| text.parse::<f32>().ok();
+        let (west, south, side) = (number(west)?, number(south)?, number(side)?);
+        let grid = FixedGrid::new(west, south, side, columns, rows);
         let count = u32::from(columns.get()) * u32::from(rows.get());
         Some(Self {
             grid: grid.ok()?,
+            text: format!("{west},{south},{side},{columns},{rows}"),
             zones: (0..count).map(ZoneId).collect(),
         })
     }
@@ -207,6 +206,7 @@ impl<'a> Held<'a> {
             lease: Lease::new(layout.zones.clone()),
             store: NatsStore::connect(&[address], STORE)?,
         };
+        held.store.check_split(&layout.text)?;
         report("waits for a zone without a server");
         loop {
             let now = clock();

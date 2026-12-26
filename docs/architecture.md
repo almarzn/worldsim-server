@@ -289,7 +289,7 @@ pub trait ZoneLayout {
 
 Work started with a single zone that owns everything, and `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in a fixed grid, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
 
-**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes back with maps that change. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
+**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes back with maps that change. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
 
 **The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 

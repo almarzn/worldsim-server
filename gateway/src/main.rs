@@ -37,10 +37,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut players = Udp::bind(listen)?;
     // A socket of its own, so that players cannot fill the buffer that the states arrive in.
     let mut zone_side = Udp::bind(SocketAddr::new(
-        if zones.iter().all(|zone| zone.ip().is_loopback()) {
-            [127, 0, 0, 1].into()
-        } else {
-            [0, 0, 0, 0].into()
+        match zones.first() {
+            Some(first) if zones.iter().all(|zone| zone.ip().is_loopback()) => first.ip(),
+            _ => [0, 0, 0, 0].into(),
         },
         0,
     ))?;

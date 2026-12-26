@@ -10,8 +10,10 @@
 mod common;
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     time::Duration,
 };
 
@@ -20,7 +22,7 @@ use worldsim_bus::{
     Edge, Faults, MemoryNetwork, MemoryZoneBus, MustArrive, Place, ZoneBus, ZoneNews,
 };
 use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish, ZoneId};
-use worldsim_snapshots::{Lease, MemorySnapshots, MemoryStore, Question, Record, Store};
+use worldsim_snapshots::{Answer, Lease, MemorySnapshots, MemoryStore, Question, Record, Store};
 use worldsim_world_messages::Timestamp;
 use worldsim_zone_server::{Body, Border, Input, Kernel, OpenGround, Simulation, Traveller};
 use worldsim_zones::ZoneLayout;
@@ -442,6 +444,106 @@ impl Pair {
             }
         }
         panic!("nobody was handed over");
+    }
+}
+
+/// Says that the zone is loaded only once it may.
+struct Late {
+    store: MemoryStore,
+    may: Rc<Cell<bool>>,
+    done: bool,
+}
+
+impl Store for Late {
+    fn ask(&mut self, question: Question) {
+        self.store.ask(question);
+    }
+
+    fn answer(&mut self) -> Option<Answer> {
+        if self.done && self.may.get() {
+            self.done = false;
+            return Some(Answer::AllLoaded);
+        }
+        let answer = self.store.answer()?;
+        if answer == Answer::AllLoaded {
+            self.done = true;
+            return self.answer();
+        }
+        Some(answer)
+    }
+}
+
+/// While the store loads the zone, a player taken in as well would be loaded twice, and the answers mixed up.
+#[test]
+fn a_new_server_takes_nobody_before_its_own_players_are_back() {
+    let mut pair = Pair::new();
+    let mut middle = pair.zone(ZONES[1]);
+    let may = Rc::new(Cell::new(false));
+    let late = Late {
+        store: pair.snapshots.store(),
+        may: Rc::clone(&may),
+        done: false,
+    };
+    let bus = pair.bus.zone(Place::Zone(ZONES[2]));
+    let border = Border::new(ZONES[2], Box::new(Strips), Vec3::default(), bus, late);
+    let mut east = (border, open_ground(Tick(pair.now)));
+    let zone_of_it = |pair: &Pair| pair.snapshots.record(WALKER).map(|record| record.zone);
+    for tick in 0..200 {
+        may.set(tick >= 150);
+        pair.run(&mut [&mut middle], 1);
+        east.0.before(&mut east.1, Tick(pair.now), &mut Vec::new());
+        east.1.step(Tick(pair.now), &[]);
+        if tick == 149 {
+            assert!(!middle.1.has_player(WALKER), "it has not left yet");
+            assert_eq!(zone_of_it(&pair), Some(ZONES[1]));
+        }
+    }
+    assert_eq!(zone_of_it(&pair), Some(ZONES[2]));
+    assert!(east.1.has_player(WALKER));
+}
+
+/// A server that is late skips ticks, always the same ones if it is late by as much each time.
+#[test]
+fn a_late_server_still_saves_everyone_every_5_s() {
+    let snapshots = MemorySnapshots::default();
+    let bus = MemoryNetwork::new(1, Faults::NONE, Timestamp(0));
+    let bus = bus.zone(Place::Zone(ZONES[1]));
+    let mut border = Border::new(
+        ZONES[1],
+        Box::new(Strips),
+        Vec3::default(),
+        bus,
+        snapshots.store(),
+    );
+    let mut kernel = open_ground(Tick(1000));
+    let mut last = BTreeMap::new();
+    for number in 1..=300_u32 {
+        let now = 1000 + 2 * u64::from(number);
+        snapshots.advance(TICK * u32::try_from(now).expect("a short run"));
+        let mut inputs: Vec<Input> = (1..=10)
+            .map(|id| Input {
+                entity: EntityId(id),
+                connection: 1,
+                sequence: number,
+                seen: Tick(now - 1),
+                // Along the zone, so that there is always something new to save.
+                wish: Wish::new(0.0, 1.0).expect("a wish"),
+                shots: Shots::NONE,
+                board: None,
+                motion: None,
+            })
+            .collect();
+        border.before(&mut kernel, Tick(now), &mut inputs);
+        kernel.step(Tick(now), &inputs);
+        border.after(&mut kernel);
+        for id in 1..=10 {
+            let state = snapshots.record(EntityId(id)).map(|record| record.state);
+            let (since, was) = last.entry(id).or_insert((now, None));
+            if *was != state {
+                (*since, *was) = (now, state);
+            }
+            assert!(now - *since <= GOES_BACK, "player {id} at {now}");
+        }
     }
 }
 

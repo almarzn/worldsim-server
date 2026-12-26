@@ -436,6 +436,20 @@ fn zones_give_their_characters_and_rides_ids_of_their_own() {
     assert!(one.is_disjoint(&other));
 }
 
+/// Zone 1 is half a meter around a place, and zone 0 the rest.
+struct Around(Vec3);
+
+impl ZoneLayout for Around {
+    fn owner(&self, position: Vec3) -> ZoneId {
+        let away = (position.x - self.0.x).hypot(position.y - self.0.y);
+        ZoneId(u32::from(away < 0.5))
+    }
+
+    fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
+        vec![ZoneId(1 - zone.0.min(1))]
+    }
+}
+
 #[test]
 fn entities_appear_on_the_ground_of_their_own_zone() {
     let world = load_world("test", walker()).expect("the test world");
@@ -451,6 +465,13 @@ fn entities_appear_on_the_ground_of_their_own_zone() {
     let far = FixedGrid::new(-1200.0, -300.0, 900.0, two, NonZeroU16::MIN).expect("a grid");
     assert_eq!(world.start_in(&far, ZoneId(0)), None);
     assert_eq!(world.start_in(&far, ZoneId(1)), Some(start));
+    // A zone that has one end of a lane, and no middle of any.
+    let longest = world
+        .lanes
+        .iter()
+        .max_by(|a, b| a.length().total_cmp(&b.length()));
+    let end = longest.expect("a lane").at(0.0);
+    assert!(world.start_in(&Around(end), ZoneId(1)).is_some());
 }
 
 #[test]

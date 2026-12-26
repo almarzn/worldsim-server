@@ -19,7 +19,7 @@ use std::{
 
 use contract::{Bench, ask, record};
 use worldsim_core::{EntityId, ZoneId};
-use worldsim_snapshots::{Answer, NatsStore, NatsStoreOptions, Question, Store};
+use worldsim_snapshots::{Answer, NatsStore, NatsStoreError, NatsStoreOptions, Question, Store};
 
 const TICK: Duration = Duration::from_millis(10);
 
@@ -162,4 +162,14 @@ fn a_server_that_restarts_forgets_neither_a_record_nor_a_lease() {
     assert_eq!(loaded, Some(expected));
     let other = ask(&mut server, &mut second, hold(1), 1);
     assert_eq!(other, [Answer::NotHeld { number: 1 }]);
+}
+
+#[test]
+fn a_store_keeps_the_split_that_it_began_with() {
+    let mut server = Server::start("split");
+    let first = server.store();
+    first.check_split("two zones").expect("a new store");
+    server.store().check_split("two zones").expect("the same");
+    let other = server.store().check_split("four zones");
+    assert!(matches!(other, Err(NatsStoreError::OtherSplit(of)) if of == "two zones"));
 }

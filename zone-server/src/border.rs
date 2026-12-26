@@ -45,6 +45,8 @@ struct Entry {
     asked: Option<Asked>,
     /// Not before this tick.
     ask_again: Tick,
+    /// The next save. This very tick may be skipped.
+    save_at: Option<Tick>,
 }
 
 /// `role` and `epoch` of the model.
@@ -223,6 +225,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
 
     /// A handover. One that is not taken now comes again.
     fn receive(&mut self, payload: &[u8], delivery: Delivery) {
+        // The store is still loading this zone, so it would load the player a second time. The two answers could not be
+        // told apart.
+        if !self.ready {
+            return;
+        }
         let Some(handover) = Handover::decode(payload) else {
             return;
         };
@@ -379,9 +386,13 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 continue;
             }
             // An earlier connection must not come back after a crash.
-            let due = tick.0.wrapping_add(id.0).is_multiple_of(SAVE_EVERY)
-                || here.connection != connection;
-            if due && let Some(traveller) = kernel.traveller(id) {
+            let first = Tick(tick.0 + id.0 % SAVE_EVERY);
+            let save_at = entry.save_at.get_or_insert(first);
+            if *save_at > tick && here.connection == connection {
+                continue;
+            }
+            *save_at = Tick(tick.0 + SAVE_EVERY);
+            if let Some(traveller) = kernel.traveller(id) {
                 self.save(id, traveller);
             }
         }
