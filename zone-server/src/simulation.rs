@@ -1,22 +1,30 @@
 //! The players, the characters and the rides of one zone, one tick at a time.
 
-use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 use worldsim_core::{
-    EntityId, EntityState, Health, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic,
-    Universe, Vec3, Wish,
+    Board, EntityId, EntityState, Health, Motion, Obstacle, ShotNumber, Shots, StanceId,
+    TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, World,
+    Blow, Body, Harm, Judge, World,
+    crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants},
     notice::eyes,
     places::{Places, Taken},
     player::Player,
+    rides::Rides,
     shots::{Past, Ray},
+    slides::Slides,
     traffic::{FIRST_RIDE, Following},
 };
 
@@ -31,6 +39,12 @@ const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
+
+/// A ride harms whoever it runs into from this speed on, and takes a whole health from that one on, in meters per second.
+const HARMS_FROM: f32 = 3.0;
+const KILLS_FROM: f32 = 15.0;
+/// A ride this far above or below someone is on another level, in meters.
+const LEVEL: f32 = 2.0;
 
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
@@ -47,6 +61,10 @@ pub struct Input {
     pub seen: Tick,
     pub wish: Wish,
     pub shots: Shots,
+    /// Where the player wants to be. `None` changes nothing.
+    pub board: Option<Board>,
+    /// Where the player has driven that ride.
+    pub motion: Option<Motion>,
 }
 
 impl Input {
@@ -63,6 +81,8 @@ pub struct Controlled {
     pub sequence: u32,
     /// The last shot answered.
     pub shot: ShotNumber,
+    /// The tick at which the zone last decided where the ride of the player is, if it drives one.
+    pub placed: Option<Tick>,
 }
 
 /// An entity, and what controls it if it is a player.
@@ -135,6 +155,27 @@ fn neighborhood(position: Vec3) -> (i32, i32) {
     (along(position.y), along(position.x))
 }
 
+/// Whoever is up and not aboard a ride, and where.
+fn on_foot<'a>(
+    players: &'a BTreeMap<EntityId, Player>,
+    parked: &'a Rides,
+    inhabitants: Option<&'a Inhabitants>,
+) -> impl Iterator<Item = (EntityId, Vec3)> + 'a {
+    players
+        .iter()
+        .filter(|&(&id, player)| player.life.is_up() && parked.aboard(id).is_none())
+        .map(|(&id, player)| (id, player.pose.position))
+        .chain(inhabitants.into_iter().flat_map(Inhabitants::bodies))
+}
+
+/// A ride of the traffic, where everyone sees it.
+fn shown(traffic: &dyn Traffic, slides: &Slides, number: usize) -> Placed {
+    Placed {
+        ride: *traffic.ride(number),
+        state: *slides.shown(number, &traffic.states()[number]),
+    }
+}
+
 pub struct Simulation {
     world: Arc<World>,
     body: Body,
@@ -150,6 +191,13 @@ pub struct Simulation {
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
+    /// Those that a crash pushed off their lanes.
+    slides: Slides,
+    /// Those that stand until a player drives them.
+    parked: Rides,
+    crashes: Box<dyn Crashes>,
+    /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
+    run_over: BTreeSet<(EntityId, EntityId)>,
     harms: Vec<Harm>,
     /// Who was harmed, and by whom, still to be told before the characters think.
     pains: Vec<(EntityId, EntityId)>,
@@ -171,6 +219,10 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            slides: Slides::default(),
+            parked: Rides::default(),
+            crashes: Box::new(Boxes),
+            run_over: BTreeSet::new(),
             harms: Vec::new(),
             pains: Vec::new(),
             past: Past::default(),
@@ -225,6 +277,41 @@ impl Simulation {
         self
     }
 
+    /// Stands up to `rides` rides of the universe beside the lanes of the world, for players to drive. One for which
+    /// no place is found is left out. Call it after [`Self::inhabited`]: without a universe there is nothing to ride,
+    /// and the call does nothing.
+    #[must_use]
+    pub fn with_rides(mut self, rides: usize) -> Self {
+        let Some(inhabitants) = &self.inhabitants else {
+            return self;
+        };
+        let universe = inhabitants.universe.as_ref();
+        let judge = self.parked.judge;
+        self.parked = Rides::placed(universe, &self.world, rides);
+        self.parked.judge = judge;
+        self
+    }
+
+    /// Takes the motions that `judge` takes, instead of those within [`crate::Limits`]: what flies has no ground to
+    /// stay on.
+    #[must_use]
+    pub fn judged_by(mut self, judge: Box<dyn Judge>) -> Self {
+        self.parked.judge = judge;
+        self
+    }
+
+    /// Lets `crashes` say what happens to rides that meet, instead of [`Boxes`].
+    #[must_use]
+    pub fn crashing_by(mut self, crashes: Box<dyn Crashes>) -> Self {
+        self.crashes = crashes;
+        self
+    }
+
+    /// How many rides stand, or are driven by a player.
+    pub fn parked(&self) -> usize {
+        self.parked.len()
+    }
+
     /// How many rides go along the lanes.
     pub fn rides(&self) -> usize {
         self.traffic
@@ -242,8 +329,9 @@ impl Simulation {
         self.tick
     }
 
-    /// The players in the order of their IDs, then the characters, then the rides in the order of theirs. A character that takes
-    /// the place of another has a new ID, so theirs are in no order.
+    /// The players in the order of their IDs, then the characters, then the rides of the traffic and those that stand,
+    /// each in the order of theirs. A character that takes the place of another has a new ID, so theirs are in no
+    /// order.
     pub fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_ {
         let universe = self
             .inhabitants
@@ -252,9 +340,15 @@ impl Simulation {
         let players = self.players.iter().map(move |(&id, player)| {
             let mut state = player.state(id, universe);
             state.stance = player.firing(self.tick).unwrap_or(state.stance);
+            let aboard = self.parked.aboard(id);
+            state.aboard = aboard.as_ref().map(|aboard| aboard.ride);
+            let controlled = Controlled {
+                placed: aboard.map(|aboard| aboard.placed),
+                ..player.controlled()
+            };
             Walker {
                 state,
-                controlled: Some(player.controlled()),
+                controlled: Some(controlled),
             }
         });
         let characters = self
@@ -268,22 +362,28 @@ impl Simulation {
         let rides = self
             .traffic
             .iter()
-            .flat_map(|traffic| (FIRST_RIDE..).zip(traffic.states()))
+            .flat_map(|traffic| traffic.states().iter().enumerate())
+            .map(|(number, on_lane)| {
+                let id = EntityId(FIRST_RIDE + number as u64);
+                (id, *self.slides.shown(number, on_lane))
+            })
+            .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
-                    id: EntityId(id),
+                    id,
                     kind: ride.kind,
                     stance: StanceId::default(),
                     health: Health::FULL,
                     position: ride.position,
                     velocity: ride.velocity,
                     heading: ride.heading,
+                    aboard: None,
                 },
                 controlled: None,
             });
         Counted {
             items: players.chain(characters).chain(rides),
-            left: self.players.len() + self.characters() + self.rides(),
+            left: self.players.len() + self.characters() + self.rides() + self.parked(),
         }
     }
 
@@ -344,6 +444,12 @@ impl Simulation {
         } else {
             Vec::new()
         };
+        // Also as at the end of the last tick.
+        let in_the_way = if self.traffic.is_some() {
+            self.in_the_way(&seen)
+        } else {
+            Vec::new()
+        };
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
         self.harms.clear();
@@ -359,6 +465,8 @@ impl Simulation {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
+                    player.board = input.board.or(player.board);
+                    player.motion = input.motion;
                     player.take_shots(&input.shots);
                 }
             } else if let Some(&at) = waiting.get(&input.entity) {
@@ -382,13 +490,149 @@ impl Simulation {
             inhabitants.replace(&self.world, self.body, tick);
         }
         if let Some(traffic) = &mut self.traffic {
-            let on_foot = seen.iter().filter(|state| state.id.0 < FIRST_RIDE);
-            let on_foot: Vec<Vec3> = on_foot.map(|state| state.position).collect();
-            traffic.step(&on_foot);
+            traffic.step(&in_the_way);
         }
+        self.parked
+            .step(&self.world, self.body, &mut self.players, tick);
+        self.collide();
+        self.parked.carry(&self.world, &mut self.players, self.tick);
+        self.run_over();
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);
         self.remember();
+    }
+
+    /// What the traffic must not run into: whoever is on foot, and the rides that it does not drive.
+    fn in_the_way(&self, seen: &[EntityState]) -> Vec<Obstacle> {
+        let on_foot = seen
+            .iter()
+            .filter(|state| state.id.0 < FIRST_RIDE && state.aboard.is_none())
+            .map(|state| Obstacle {
+                at: state.position,
+                gives_way: true,
+            });
+        let boxes = self.parked.boxes().chain(self.slides.boxes());
+        let rides = boxes.flat_map(Placed::outline).map(|at| Obstacle {
+            at,
+            gives_way: false,
+        });
+        on_foot.chain(rides).collect()
+    }
+
+    /// Takes the rides of the traffic that were hit back to their lanes, then works out who hits whom now. Those that the
+    /// traffic drives keep out of each other's way, so each pair has another one in it.
+    fn collide(&mut self) {
+        let (world, crashes) = (self.world.as_ref(), self.crashes.as_ref());
+        let boxes: Vec<Placed> = self.parked.boxes().copied().collect();
+        if let Some(traffic) = self.traffic.as_deref_mut() {
+            let on_foot: Vec<Vec3> =
+                on_foot(&self.players, &self.parked, self.inhabitants.as_ref())
+                    .map(|(_, at)| at)
+                    .collect();
+            let radius = self.body.radius();
+            self.slides.step(world, traffic, |there| {
+                boxes.iter().all(|one| !there.touches(one))
+                    && on_foot.iter().all(|&at| there.away(at) > radius)
+            });
+        }
+        // From west to east, with the largest reach of all, so that each looks only at those near it.
+        let mut order: Vec<(f32, usize)> = boxes
+            .iter()
+            .enumerate()
+            .map(|(number, one)| (one.state.position.x, number))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let longest =
+            |(number, one): (usize, &Placed)| one.reach() + one.gone(self.parked.from(number));
+        let reach = boxes.iter().enumerate().map(longest).fold(0.0, f32::max);
+        for (at, &(x, one)) in order.iter().enumerate() {
+            let near = order[at + 1..].iter();
+            for &(_, other) in near.take_while(|&&(east, _)| east <= x + 2.0 * reach) {
+                if let Some([first, second]) = meet(
+                    crashes,
+                    &self.parked.at(one),
+                    self.parked.from(one),
+                    &self.parked.at(other),
+                    self.parked.from(other),
+                ) {
+                    self.parked.knock(world, one, first, self.tick);
+                    self.parked.knock(world, other, second, self.tick);
+                }
+            }
+        }
+        let Some(traffic) = self.traffic.as_deref_mut() else {
+            return;
+        };
+        let sliding: Vec<usize> = self.slides.numbers().collect();
+        for number in 0..traffic.states().len() {
+            let own = shown(traffic, &self.slides, number);
+            let (x, reach) = (own.state.position.x, reach + own.reach());
+            let first = order.partition_point(|&(west, _)| west < x - reach);
+            let near = order[first..].iter();
+            for &(_, one) in near.take_while(|&&(east, _)| east <= x + reach) {
+                let hit = shown(traffic, &self.slides, number);
+                if let Some([first, second]) = meet(
+                    crashes,
+                    &self.parked.at(one),
+                    self.parked.from(one),
+                    &hit,
+                    hit.state.position,
+                ) {
+                    self.parked.knock(world, one, first, self.tick);
+                    self.slides.knock(world, traffic, number, hit, second);
+                }
+            }
+            for &one in sliding.iter().filter(|&&one| one != number) {
+                let pushed = shown(traffic, &self.slides, one);
+                let hit = shown(traffic, &self.slides, number);
+                if let Some([first, second]) = crashes.crash(&pushed, &hit) {
+                    self.slides.knock(world, traffic, one, pushed, first);
+                    self.slides.knock(world, traffic, number, hit, second);
+                }
+            }
+        }
+    }
+
+    /// Harms whoever a driver runs into.
+    fn run_over(&mut self) {
+        let radius = self.body.radius();
+        let mut touching = BTreeSet::new();
+        let mut blows = Vec::new();
+        for (driver, placed, was) in self.parked.driven() {
+            let velocity = placed.state.velocity;
+            let speed = velocity.x.hypot(velocity.y);
+            let steps = steps(placed.gone(was));
+            for (target, at) in on_foot(&self.players, &self.parked, self.inhabitants.as_ref()) {
+                let hits = (1..=steps).any(|step| {
+                    let on = placed.on_the_way(was, share(step, steps));
+                    on.away(at) <= radius && (at.z - on.state.position.z).abs() <= LEVEL
+                });
+                if !hits {
+                    continue;
+                }
+                // Until it leaves them, whatever its speed becomes.
+                let again = self.run_over.contains(&(driver, target));
+                if again || speed >= HARMS_FROM {
+                    touching.insert((driver, target));
+                }
+                if !again && speed >= HARMS_FROM {
+                    let share = (speed - HARMS_FROM) / (KILLS_FROM - HARMS_FROM);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "from 1 to 100"
+                    )]
+                    let harm = (share * 100.0).clamp(1.0, 100.0) as u8;
+                    blows.push(Blow {
+                        by: driver,
+                        target,
+                        harm,
+                    });
+                }
+            }
+        }
+        self.run_over = touching;
+        self.strike(&blows);
     }
 
     /// Fires the next shot of each player that can. All of them are worked out before any harm is done.
@@ -399,6 +643,11 @@ impl Simulation {
         let universe = inhabitants.universe.as_ref();
         let mut blows = Vec::new();
         for (&id, player) in &mut self.players {
+            // At the wheel, the shots are answered and dropped.
+            if self.parked.aboard(id).is_some() {
+                player.drop_shots();
+                continue;
+            }
             let Some(shot) = player.next_shot(self.tick) else {
                 continue;
             };
@@ -470,9 +719,9 @@ impl Simulation {
         let stride = self.body.top_speed() / per_second;
         let mut walking: Vec<(&mut Pose, (f32, f32))> = self
             .players
-            .values_mut()
-            .filter(|player| player.life.is_up())
-            .map(|player| {
+            .iter_mut()
+            .filter(|&(&id, ref player)| player.life.is_up() && self.parked.aboard(id).is_none())
+            .map(|(_, player)| {
                 if self.tick.0 - player.heard.0 >= STOPS_AFTER {
                     // It holds itself as before.
                     player.wish = Wish::STAY.with_stance(player.wish.stance());

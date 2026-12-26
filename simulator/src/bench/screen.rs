@@ -13,6 +13,13 @@ const FADE_MS: f64 = 100.0;
 /// A gap longer than this, in meters, plus what the entity covers while it is guessed, is shown at once: the world has
 /// put it elsewhere.
 const SNAP_M: f64 = 4.0;
+/// A driver sees the others this far ahead of the newest state at most.
+const MOST_LEAD_MS: f64 = 200.0;
+/// The age of the newest state changes with each packet. This follows it with this time constant, or the others would
+/// speed up and slow down all the time.
+const LEAD_SETTLES_MS: f64 = 1000.0;
+/// How much of the time that passes this changes by at most, so that nobody jumps.
+const LEAD_CHANGES: f64 = 0.3;
 
 /// How many states of an entity it keeps.
 const KEPT: usize = 8;
@@ -85,15 +92,37 @@ impl Other {
 ///
 /// The player's own character is not here. The page guesses it from the keys and the walls, and that rule only exists
 /// there.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Screen {
+    /// How far from the newest state the others are drawn, in milliseconds.
+    leads: f64,
     newest: u64,
     /// The time of the world less the time here, in milliseconds.
     clock: Option<f64>,
     others: BTreeMap<EntityId, Other>,
 }
 
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            leads: -BEHIND_MS,
+            newest: 0,
+            clock: None,
+            others: BTreeMap::new(),
+        }
+    }
+}
+
 impl Screen {
+    /// `passed` more has gone by at the wheel. The screen comes to show the others where they are by the time that the
+    /// zone hears of this player, which is `age` after the newest state.
+    pub fn drive(&mut self, passed: Duration, age: Duration) {
+        let most = milliseconds(passed) * LEAD_CHANGES;
+        let goal = milliseconds(age).min(MOST_LEAD_MS);
+        let gently = (goal - self.leads) * milliseconds(passed) / LEAD_SETTLES_MS;
+        self.leads += gently.clamp(-most, most);
+    }
+
     /// Takes what the client knows now.
     pub fn hear(&mut self, now: Duration, view: &View) {
         let shown = self.shows(now);
@@ -137,7 +166,7 @@ impl Screen {
 
     /// The time of the world that a picture drawn now shows, in milliseconds. `None` before the first state.
     pub fn shows(&self, now: Duration) -> Option<f64> {
-        Some(milliseconds(now) + self.clock? - BEHIND_MS)
+        Some(milliseconds(now) + self.clock? + self.leads)
     }
 
     /// Where each other entity is in a picture drawn at `now`, that shows the time `at` of the world. Without those that

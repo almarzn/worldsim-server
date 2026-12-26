@@ -2,28 +2,35 @@
 //! sockets. The same inputs in the same order give the same states, on any number of threads.
 //! [`Server`] puts the messages of the gateways around [`Simulation`].
 
+mod crash;
 mod crew;
 mod figures;
 mod harm;
 mod inhabitants;
+mod judge;
 mod notice;
 mod pace;
 mod places;
 mod player;
 mod random;
+mod rides;
 mod room;
 mod server;
 mod shots;
 mod simulation;
+mod slides;
 mod steer;
 mod traffic;
 mod walk;
 mod world;
 
+pub use crash::{Boxes, Crashes, Ghosts, Placed};
 pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK};
+pub use judge::{Judge, Limits, Speeds};
 pub use pace::Pace;
+pub use rides::FIRST_PARKED;
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};
 pub use traffic::{Blocks, FIRST_RIDE, Following};

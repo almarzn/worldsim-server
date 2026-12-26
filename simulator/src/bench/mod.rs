@@ -6,6 +6,7 @@
 //! server through its gateways.
 
 mod crowd;
+mod drive;
 mod judge;
 mod link;
 mod pattern;
@@ -20,6 +21,7 @@ mod truth;
 mod zone;
 
 pub use crowd::{Attendance, Crowd, Watch};
+pub use drive::{Course, Drive, Driven, Refusal};
 pub use judge::{Judge, Limits, Movement, Pace, Report};
 pub use link::{Link, Quality};
 pub use pattern::{Pattern, probes};

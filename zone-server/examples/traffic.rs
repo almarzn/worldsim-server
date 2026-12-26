@@ -85,6 +85,8 @@ fn measure(rides: usize, ticks: u32) {
             seen: Tick(0),
             wish: Wish::STAY,
             shots: Shots::NONE,
+            board: None,
+            motion: None,
         })
         .collect();
     for (input, &at) in inputs.iter().zip(&beside) {

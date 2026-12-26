@@ -51,6 +51,8 @@ impl Server {
                 seen,
                 wish,
                 shots,
+                board,
+                motion,
             }) => {
                 if self.inputs.len() < MOST_INPUTS {
                     self.inputs.push(Input {
@@ -60,6 +62,8 @@ impl Server {
                         seen,
                         wish,
                         shots,
+                        board,
+                        motion,
                     });
                 }
             }
@@ -89,6 +93,7 @@ impl Server {
                         connection: ConnectionId(by.connection),
                         sequence: Sequence(by.sequence),
                         shot: by.shot,
+                        placed: by.placed,
                     }),
                 })
                 .collect(),

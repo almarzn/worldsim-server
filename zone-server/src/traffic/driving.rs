@@ -14,7 +14,7 @@ use super::{
 const HEADWAY: f32 = 1.2;
 /// The most speed lost in a second, in meters per second.
 const HARDEST: f32 = 8.0;
-/// Whoever stands in the way for longer is passed slowly, as nothing collides yet.
+/// Whoever stands in the way for longer is passed slowly. That does no harm.
 const PATIENCE: u32 = seconds(8);
 /// The speed for that, in meters per second.
 const CREEP: f32 = 1.0;
@@ -117,15 +117,21 @@ pub(super) fn decide(
     forks: &Forks,
     road: &Road,
     people: &People,
+    blocks: &People,
     riders: &[Rider],
     number: usize,
 ) -> Decision {
     let rider = &riders[number];
-    let person = people.ahead(
-        lanes,
-        rider,
-        horizon(rider).min(2.0 * wanted(rider, 0.0) + 5.0),
-    );
+    if rider.held {
+        return Decision {
+            speed: 0.0,
+            no_farther: rider.front,
+            held_up: 0,
+        };
+    }
+    let near = horizon(rider).min(2.0 * wanted(rider, 0.0) + 5.0);
+    let person = people.ahead(lanes, rider, near);
+    let block = blocks.ahead(lanes, rider, near);
     let held_up = match person {
         None => 0,
         Some(_) if rider.speed < STILL || rider.held_up > PATIENCE => rider.held_up + 1,
@@ -134,7 +140,7 @@ pub(super) fn decide(
     let creeps = held_up > PATIENCE;
 
     // Each obstacle: how far its near side is from the front, and how fast it goes.
-    let mut obstacles: [Option<(f32, f32)>; 3] = [None; 3];
+    let mut obstacles: [Option<(f32, f32)>; 4] = [None; 4];
     let mut no_farther = f32::INFINITY;
     if let Some((rear, speed)) = leader(lanes, forks, road, riders, number) {
         obstacles[0] = Some((rear - rider.front, speed));
@@ -147,6 +153,11 @@ pub(super) fn decide(
     }
     if !creeps {
         obstacles[2] = person.map(|away| (away, 0.0));
+    }
+    // What cannot step aside is never passed, however long the wait, and however hard the brakes have to be.
+    if let Some(away) = block {
+        obstacles[3] = Some((away, 0.0));
+        no_farther = no_farther.min(rider.front + away - TOUCHING);
     }
 
     let mut most = limit(lanes, rider);

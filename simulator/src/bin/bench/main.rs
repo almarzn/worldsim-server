@@ -17,7 +17,8 @@ use options::Options;
 use worldsim_core::Tick;
 use worldsim_simulator::{
     bench::{
-        Limits, Pattern, Quality, Recording, Report, Scene, Watch, open_ground, probes, replay_zone,
+        Course, Drive, Limits, Pattern, Quality, Recording, Report, Scene, Watch, open_ground,
+        probes, replay_zone,
     },
     wall::Wall,
 };
@@ -33,6 +34,9 @@ bench COMMAND [--OPTION VALUE]..., times in seconds
   netcode  look at the screens of simulated players, on a simulated clock and network
            [--recording FILE, or --speeds 0,4,30,100] [--scale 1] [--link all] [--watchers 20] [--seconds 30]
            [--seed 1] and LIMITS
+  drive    drive around with the physics engine of a game in each client, on a simulated clock and network
+           [--course all: flat, hills, bumps, jumps, swerves, walls or crashes] [--link all] [--drivers 8]
+           [--traffic 0] [--seconds 60] [--seed 1]
   zone     play a crowd to one zone server, as fast as it can, and time its ticks
            --recording FILE [--scale 1] [--world test] [--runs 5] [--threads, all cores]
   live     play a crowd to running gateways, in real time
@@ -119,6 +123,51 @@ fn pattern(mut options: Options) -> Outcome {
     Ok(true)
 }
 
+fn links(options: &mut Options) -> Result<Vec<(&'static str, Quality)>, Box<dyn Error>> {
+    let link: String = options.or("link", "all".to_owned())?;
+    let mut links = Quality::NAMED.to_vec();
+    links.retain(|(name, _)| link == "all" || link == *name);
+    if links.is_empty() {
+        return Err(format!("no link is called {link}").into());
+    }
+    Ok(links)
+}
+
+fn drive(mut options: Options) -> Outcome {
+    let name: String = options.or("course", "all".to_owned())?;
+    let mut courses = Course::NAMED.to_vec();
+    courses.retain(|(course, _)| name == "all" || name == *course);
+    if courses.is_empty() {
+        return Err(format!("no course is called {name}").into());
+    }
+    let links = links(&mut options)?;
+    let drivers = options.or("drivers", 8)?;
+    let traffic = options.or("traffic", 0)?;
+    let seconds = options.seconds("seconds", 60)?.as_secs();
+    let seed = options.or("seed", 1)?;
+    options.done()?;
+    let wall = Wall::start();
+    for (course, link) in courses
+        .iter()
+        .flat_map(|course| links.iter().map(move |link| (course, link)))
+    {
+        let drive = Drive {
+            course: course.1,
+            quality: link.1,
+            drivers,
+            traffic,
+            seconds,
+            seed,
+        };
+        let (driven, times) = drive.run(|| wall.now())?;
+        write!(io::stdout(), "{} on {}\n{driven}", course.0, link.0)?;
+        if let Some(times) = times {
+            writeln!(io::stdout(), "  ticks: {times}")?;
+        }
+    }
+    Ok(true)
+}
+
 fn netcode(mut options: Options) -> Outcome {
     let lasts = options.seconds("seconds", 30)?;
     let (recording, top_speed) = if options.has("recording") {
@@ -130,12 +179,7 @@ fn netcode(mut options: Options) -> Outcome {
         let speeds = speeds.repeat(5);
         (probes(&speeds, top_speed, 100.0, lasts)?, top_speed)
     };
-    let link: String = options.or("link", "all".to_owned())?;
-    let links: Vec<(&str, Quality)> = match Quality::named(&link) {
-        Some(quality) => vec![(link.as_str(), quality)],
-        None if link == "all" => Quality::NAMED.to_vec(),
-        None => return Err(format!("no link is called {link}").into()),
-    };
+    let links = links(&mut options)?;
     let limits = limits(&mut options)?;
     let watch = Watch {
         players: options.or("watchers", 20)?,
@@ -219,6 +263,7 @@ fn run() -> Outcome {
         "pattern" => pattern(options),
         "record" => live::record(options),
         "netcode" => netcode(options),
+        "drive" => drive(options),
         "zone" => zone(options),
         "live" => live::play(options),
         "bus" => bus::load(options),

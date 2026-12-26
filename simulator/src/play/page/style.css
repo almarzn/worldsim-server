@@ -153,6 +153,25 @@ body {
   cursor: pointer;
 }
 
+#ride {
+  left: 50%;
+  translate: -50% 0;
+  bottom: calc(100px + env(safe-area-inset-bottom));
+  min-width: 132px;
+  min-height: 52px;
+  border: 2px solid var(--own);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#ride[hidden] {
+  display: none;
+}
+
 #fire {
   display: none;
   right: 40px;

@@ -61,6 +61,8 @@ pub fn replay_zone(
                 seen: tick,
                 wish,
                 shots: Shots::NONE,
+                board: None,
+                motion: None,
             };
             server.receive(now, gateway, &input.encode());
         }

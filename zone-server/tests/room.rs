@@ -10,9 +10,10 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Block, geometry, walker, world};
-use worldsim_core::{EntityId, EntityState, Shots, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{Board, EntityId, EntityState, Shots, StanceId, Tick, Vec3, Wish};
+use worldsim_navigation::{Lanes, Way};
 use worldsim_urban_rules::{STANCES, Urban};
-use worldsim_zone_server::{Blow, Input, Simulation};
+use worldsim_zone_server::{Blow, FIRST_PARKED, Input, Simulation};
 
 const LOADED: Tick = Tick(1000);
 const ROOM: usize = 150;
@@ -46,6 +47,8 @@ fn input(entity: u64, sequence: u32, stance: &str) -> Input {
         seen: LOADED,
         wish: Wish::STAY.with_stance(StanceId(u16::try_from(stance).expect("small"))),
         shots: Shots::NONE,
+        board: None,
+        motion: None,
     }
 }
 
@@ -273,4 +276,47 @@ fn characters_come_back_among_players_who_are_everywhere() {
     let up = characters.values().filter(|c| c.health.percent() > 0);
     let back = up.count();
     assert!(back > 120, "{back}");
+}
+
+#[test]
+fn characters_make_way_for_a_player_who_drives() {
+    let mut world = world(&geometry(&[[-170.0, -170.0, 170.0, 170.0]], &[]), walker());
+    world.lanes = Lanes::along(&[Way {
+        line: vec![Vec3::new(-100.0, 0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)],
+        ends: [1, 2],
+        speed: 14.0,
+        both_ways: true,
+    }])
+    .expect("a road");
+    let urban = Urban::new().expect("a universe");
+    // A single player fills the room.
+    let mut simulation = Simulation::new(world, walker(), LOADED)
+        .inhabited(Box::new(urban), CHARACTERS)
+        .with_rides(1)
+        .with_room(1);
+    let ride = EntityId(FIRST_PARKED);
+    let at = characters(&simulation)[&ride].position;
+    let near = |simulation: &Simulation| {
+        characters(simulation)
+            .iter()
+            .filter(|&(&id, state)| id != ride && flat(state.position, at) < 40.0)
+            .count()
+    };
+    let before = near(&simulation);
+    simulation.enter(&input(1, 0, "usual"), Vec3::new(at.x, at.y - 2.0, at.z));
+    for _ in 0..1200 {
+        let now = Tick(simulation.tick().0 + 1);
+        let sequence = u32::try_from(now.0).expect("small");
+        let input = Input {
+            board: Some(Board::In(ride)),
+            ..input(1, sequence, "usual")
+        };
+        simulation.step(now, &[input]);
+    }
+    let driver = simulation
+        .walkers()
+        .find(|walker| walker.controlled.is_some());
+    assert_eq!(driver.expect("there").state.aboard, Some(ride));
+    let after = near(&simulation);
+    assert!(before > 15 && after < 4, "{before}, then {after}");
 }

@@ -156,6 +156,7 @@ impl Resident {
             position: self.pose.position,
             velocity: self.pose.velocity,
             heading: self.pose.heading,
+            aboard: None,
         }
     }
 }

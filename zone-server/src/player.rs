@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use worldsim_core::{
-    Ability, EntityId, EntityState, KindId, Shot, ShotNumber, Shots, StanceId, TICKS_PER_SECOND,
-    Tick, Universe, Vec3, Wish,
+    Ability, Board, EntityId, EntityState, KindId, Motion, Shot, ShotNumber, Shots, StanceId,
+    TICKS_PER_SECOND, Tick, Universe, Vec3, Wish,
 };
 
 use crate::{
@@ -30,12 +30,17 @@ struct Fired {
 pub(crate) struct Player {
     pub(crate) pose: Pose,
     pub(crate) wish: Wish,
+    /// Where it wants to be. `None` if no device ever said.
+    pub(crate) board: Option<Board>,
+    /// From the newest packet, until the next tick takes it.
+    pub(crate) motion: Option<Motion>,
     /// Of the last packet taken: connection, then sequence.
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
     pub(crate) life: Life,
-    /// The tick at which it appeared or last got up. What it aimed at before, it aimed at from somewhere else.
-    up_since: Tick,
+    /// The tick at which it appeared, last got up or got out of a ride. What it aimed at before, it aimed at from
+    /// somewhere else.
+    pub(crate) up_since: Tick,
     /// The last shot answered.
     answered: ShotNumber,
     /// Accepted, and still to fire.
@@ -50,6 +55,8 @@ impl Player {
         Self {
             pose,
             wish: input.wish,
+            board: input.board,
+            motion: None,
             number: input.number(),
             heard: now,
             life: Life::FULL,
@@ -131,6 +138,7 @@ impl Player {
             position: self.pose.position,
             velocity: self.pose.velocity,
             heading: self.pose.heading,
+            aboard: None,
         }
     }
 
@@ -139,6 +147,7 @@ impl Player {
             connection: self.number.0,
             sequence: self.number.1,
             shot: self.answered,
+            placed: None,
         }
     }
 }

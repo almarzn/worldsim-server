@@ -7,7 +7,9 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, Shot, ShotNumber, Tick, Vec3, Wish};
+use worldsim_core::{
+    Board, EntityId, EntityState, Health, KindId, Motion, Shot, ShotNumber, Tick, Vec3, Wish,
+};
 use worldsim_network::{Datagrams, FromClient, Sequence, Session, ToClient};
 
 pub const TOP_SPEED: f32 = 5.0;
@@ -23,6 +25,8 @@ struct Player {
     /// The last shot answered, and all of them.
     shot: ShotNumber,
     fired: Vec<Shot>,
+    board: Option<Board>,
+    motion: Option<Motion>,
 }
 
 pub struct Server<D> {
@@ -30,6 +34,8 @@ pub struct Server<D> {
     players: BTreeMap<u64, Player>,
     /// Entities with no player, told to everyone as they are.
     pub passers: Vec<EntityState>,
+    /// A ride, and the `placed` of those who are at its wheel. It is told as one of the passers-by.
+    pub wheel: Option<(EntityId, Tick)>,
     /// The height of the ground where a new player appears.
     pub ground: f32,
     tick: Tick,
@@ -42,6 +48,7 @@ impl<D: Datagrams> Server<D> {
             net,
             players: BTreeMap::new(),
             passers: Vec::new(),
+            wheel: None,
             ground: 0.0,
             tick: Tick(1),
             next_tick: Duration::ZERO,
@@ -62,6 +69,14 @@ impl<D: Datagrams> Server<D> {
             .map(|player| player.wish)
     }
 
+    /// The ride that the player of `entity` wishes to be in, and its last motion.
+    pub fn rides_of(&self, entity: EntityId) -> Option<(Option<Board>, Option<Motion>)> {
+        self.players
+            .values()
+            .find(|player| player.entity == entity && !player.replaced)
+            .map(|player| (player.board, player.motion))
+    }
+
     pub fn fired_by(&self, entity: EntityId) -> &[Shot] {
         self.players
             .values()
@@ -74,7 +89,7 @@ impl<D: Datagrams> Server<D> {
             let Ok(message) = FromClient::decode(&bytes) else {
                 continue;
             };
-            self.hear(from, message);
+            self.hear(from, &message);
         }
         if now >= self.next_tick {
             self.next_tick = now + TICK;
@@ -88,8 +103,8 @@ impl<D: Datagrams> Server<D> {
         }
     }
 
-    fn hear(&mut self, from: SocketAddr, message: FromClient) {
-        match message {
+    fn hear(&mut self, from: SocketAddr, message: &FromClient) {
+        match *message {
             FromClient::Hello {
                 nonce,
                 entity,
@@ -119,6 +134,8 @@ impl<D: Datagrams> Server<D> {
                         wish: Wish::STAY,
                         shot: ShotNumber(0),
                         fired: Vec::new(),
+                        board: None,
+                        motion: None,
                         applied: None,
                         replaced: false,
                     };
@@ -132,6 +149,8 @@ impl<D: Datagrams> Server<D> {
                 sequence,
                 wish,
                 shots,
+                board,
+                motion,
                 ..
             } => match self.players.get_mut(&session.0) {
                 Some(player) if player.replaced => {
@@ -140,6 +159,7 @@ impl<D: Datagrams> Server<D> {
                 Some(player) => {
                     if Some(sequence) > player.applied {
                         player.wish = wish;
+                        (player.board, player.motion) = (board, motion);
                         player.applied = Some(sequence);
                         for &shot in shots.as_slice() {
                             if shot.number > player.shot {
@@ -180,6 +200,7 @@ impl<D: Datagrams> Server<D> {
                     0.0,
                 ),
                 heading: player.wish.north().atan2(player.wish.east()),
+                aboard: self.wheel.map(|(ride, _)| ride),
             })
             .chain(self.passers.iter().copied())
             .collect();
@@ -193,6 +214,7 @@ impl<D: Datagrams> Server<D> {
                     applied: player.applied,
                     shot: player.shot,
                     entities: states.clone(),
+                    placed: self.wheel.map(|(_, placed)| placed),
                 };
                 (player.address, state)
             })

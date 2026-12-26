@@ -7,6 +7,12 @@ publish.workspace = true
 [dependencies]
 geo = { version = "0.34.0", default-features = false, features = ["earcut"] }
 osmpbf = "0.3.8"
+rapier3d = { version = "0.36.1", default-features = false, features = [
+  "dim3",
+  "f32",
+  "std",
+  "enhanced-determinism",
+] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tungstenite = { version = "0.30.0", default-features = false, features = [

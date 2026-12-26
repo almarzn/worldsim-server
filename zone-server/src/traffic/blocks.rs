@@ -7,7 +7,7 @@
 
 use std::{cmp::Reverse, iter};
 
-use worldsim_core::{RideState, Traffic, Universe, Vec3};
+use worldsim_core::{Obstacle, Ride, RideState, Traffic, Universe, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{STANDSTILL, TICK, people::People, place, rider::Rider, seconds};
@@ -95,6 +95,10 @@ impl Blocks {
     }
 
     fn drive(&mut self, number: usize, people: &People) {
+        if self.riders[number].held {
+            self.states[number].velocity = Vec3::default();
+            return;
+        }
         let rider = &self.riders[number];
         if rider.start_of(&self.lanes, rider.clear) - rider.front < AHEAD {
             let took = self.take(number);
@@ -138,13 +142,22 @@ impl Traffic for Blocks {
         &self.states
     }
 
-    fn step(&mut self, on_foot: &[Vec3]) {
-        let people = People::new(on_foot.iter().copied());
+    fn step(&mut self, in_the_way: &[Obstacle]) {
+        // Whatever it is, a ride stops for it and waits.
+        let people = People::new(in_the_way.iter().map(|obstacle| obstacle.at));
         // The longest wait first.
         let mut order: Vec<usize> = (0..self.riders.len()).collect();
         order.sort_by_key(|&number| Reverse(self.riders[number].waited));
         for number in order {
             self.drive(number, &people);
         }
+    }
+
+    fn ride(&self, number: usize) -> &Ride {
+        &self.riders[number].ride
+    }
+
+    fn hold(&mut self, number: usize, held: bool) {
+        self.riders[number].held = held;
     }
 }

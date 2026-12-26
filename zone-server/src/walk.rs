@@ -85,13 +85,23 @@ fn raise(point: Vec3, by: f32) -> Vec3 {
 }
 
 fn on_ground(world: &dyn Collisions, feet: Vec3) -> Option<Vec3> {
+    on_ground_within(world, feet, STEP, STEP).map(|z| Vec3::new(feet.x, feet.y, z))
+}
+
+/// The height of the ground under or over a point, at most `up` above it and `down` below it.
+pub(crate) fn on_ground_within(
+    world: &dyn Collisions,
+    point: Vec3,
+    up: f32,
+    down: f32,
+) -> Option<f32> {
     // A ray can slip between two triangles that share an edge. A second one next to it does not.
     [(0.0, 0.0), (1.3e-3, 0.7e-3)]
         .iter()
         .find_map(|&(east, north)| {
-            let point = Vec3::new(feet.x + east, feet.y + north, feet.z);
-            let hit = world.first_hit(raise(point, STEP), raise(point, -STEP))?;
-            (hit.normal.z.abs() >= FLATTEST).then(|| Vec3::new(feet.x, feet.y, hit.point.z))
+            let beside = Vec3::new(point.x + east, point.y + north, point.z);
+            let hit = world.first_hit(raise(beside, up), raise(beside, -down))?;
+            (hit.normal.z.abs() >= FLATTEST).then_some(hit.point.z)
         })
 }
 

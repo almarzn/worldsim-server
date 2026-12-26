@@ -17,6 +17,7 @@ use crate::inhabitants::FIRST_CHARACTER;
 
 pub use blocks::Blocks;
 pub use following::Following;
+pub(crate) use place::makes_sense;
 
 /// The first ID of a ride, and the others follow. No player can have these, and JavaScript holds them exactly.
 pub const FIRST_RIDE: u64 = FIRST_CHARACTER + (1 << 51);

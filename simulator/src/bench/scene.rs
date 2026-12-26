@@ -105,7 +105,7 @@ pub fn open_ground() -> World {
     }
 }
 
-struct OpenGround;
+pub(crate) struct OpenGround;
 
 impl Collisions for OpenGround {
     fn first_hit(&self, from: Vec3, to: Vec3) -> Option<Hit> {
