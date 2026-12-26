@@ -72,7 +72,7 @@ struct Seat {
 
 struct Parked {
     at: Placed,
-    /// Where others see it. Nothing is decided from it.
+    /// Where others see it. Shots and characters go by it, motions and crashes do not.
     shown: RideState,
     /// A crash pushed it, and its driver has not moved it since.
     slides: bool,
@@ -289,7 +289,7 @@ impl Rides {
         self.all.len()
     }
 
-    /// Every ride as others see it at `tick`. One whose motions are late goes on for a moment, on their screens only.
+    /// Every ride as others see it at `tick`. One whose motions are late goes on for a moment.
     pub(crate) fn states(&self) -> impl Iterator<Item = (EntityId, RideState)> {
         self.all
             .iter()
