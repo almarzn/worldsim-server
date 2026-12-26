@@ -497,7 +497,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, by design and not written yet, the tick of its last push and the push that waits for an answer | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone. Designed, not written yet, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
@@ -623,7 +623,7 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 **Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. A ride whose driver says nothing for 500 ms stands, and may then go on as fast as before. These are starting values.
 
-**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground and up to the next wall. This is for screens only: motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
+**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
 
 **The ground may drop.** A ride goes off a ledge of up to 3 m, and past ground that is too steep to stand on, as long as it goes down. The zone puts it on the ground there, so others do not see a jump yet. While a corner of the ride still stands on the top, the zone keeps it up there. On the ground below, a part of it would be inside the ledge, and the physics engine of the client would push it out again and again. What it falls faster does not count as a gain of its engine, as long as gravity can do it.
 
