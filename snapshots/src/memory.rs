@@ -104,9 +104,10 @@ impl Snapshots {
         match question {
             Question::Hold { zone, number } => {
                 let now = self.now;
-                let free = self.leases.get(&zone).is_none_or(|&(by, at)| {
-                    by == desk || now.saturating_sub(at) >= LEASE_LASTS
-                });
+                let free = self
+                    .leases
+                    .get(&zone)
+                    .is_none_or(|&(by, at)| by == desk || now.saturating_sub(at) >= LEASE_LASTS);
                 if free {
                     self.leases.insert(zone, (desk, now));
                 }

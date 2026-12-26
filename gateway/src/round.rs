@@ -1,6 +1,9 @@
 //! One round: what each player gets of the states that came since the round before.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+};
 
 use worldsim_core::{EntityId, EntityState, ShotNumber, Tick};
 use worldsim_network::{ConnectionId, EncodedEntity, MAX_DATAGRAM, ZoneEntity, encode_state};
@@ -22,6 +25,8 @@ const FORGOTTEN: u64 = 20;
 struct Heard {
     entity: ZoneEntity,
     tick: Tick,
+    /// The zone server that said so.
+    from: SocketAddr,
     /// The first tick heard with the same connection in control.
     controlled_since: Tick,
     /// Came since the last round.
@@ -43,6 +48,7 @@ impl Heards {
     /// entity in the state before.
     pub(crate) fn hear(
         &mut self,
+        from: SocketAddr,
         tick: Tick,
         states: Vec<ZoneEntity>,
         mut taken: impl FnMut(EntityId, ConnectionId),
@@ -74,6 +80,7 @@ impl Heards {
                 Heard {
                     entity,
                     tick,
+                    from,
                     controlled_since,
                     fresh: true,
                 },
@@ -126,6 +133,11 @@ impl Heards {
         let heard = self.own(id)?;
         let connection = heard.entity.controlled?.connection;
         Some((connection, heard.controlled_since))
+    }
+
+    /// The zone server that sent its newest state.
+    pub(crate) fn zone_of(&self, id: EntityId) -> Option<SocketAddr> {
+        self.own(id).map(|heard| heard.from)
     }
 
     fn own(&self, id: EntityId) -> Option<&Heard> {

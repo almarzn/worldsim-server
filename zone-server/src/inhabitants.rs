@@ -117,10 +117,10 @@ enum Presence {
 }
 
 impl Resident {
-    /// The `number` gives it its ID, and `seed` its mind and its ways.
-    fn new(universe: &dyn Universe, number: u64, seed: u64, position: Vec3, heading: f32) -> Self {
+    /// The `seed` gives it its mind and its ways.
+    fn new(universe: &dyn Universe, id: u64, seed: u64, position: Vec3, heading: f32) -> Self {
         Self {
-            id: EntityId(FIRST_CHARACTER + number),
+            id: EntityId(id),
             life: Life::FULL,
             mind: universe.character(Random::new(MIND, seed).next()),
             order: Order {
@@ -200,6 +200,8 @@ pub(crate) struct Inhabitants {
     /// Where the next ones appear, and the number of the next one.
     spots: Random,
     next: u64,
+    /// The ID of its first character.
+    first: u64,
     /// Ticks lived through. The numbers of the ticks skip some when the server is late, so they
     /// cannot say whose turn it is to look, nor who has been stuck for a while.
     lived: u64,
@@ -226,6 +228,7 @@ fn place(world: &World, body: Body, anchor: Vec3, random: &mut Random) -> Option
 impl Inhabitants {
     pub(crate) fn new(
         universe: Box<dyn Universe>,
+        first: u64,
         count: usize,
         world: &World,
         body: Body,
@@ -245,7 +248,7 @@ impl Inhabitants {
                 let number = residents.len() as u64;
                 residents.push(Resident::new(
                     universe.as_ref(),
-                    number,
+                    first + number,
                     index,
                     position,
                     heading,
@@ -269,6 +272,7 @@ impl Inhabitants {
             spots: Random::new(NEW_PLACE, 0),
             // Past every number that has served, so that no ID nor seed comes twice.
             next: count as u64,
+            first,
             lived: 0,
             said: Vec::new(),
         }
@@ -471,7 +475,13 @@ impl Inhabitants {
             .between(-std::f32::consts::PI, std::f32::consts::PI);
         let number = self.next;
         self.next += 1;
-        let newcomer = Resident::new(self.universe.as_ref(), number, number, position, heading);
+        let newcomer = Resident::new(
+            self.universe.as_ref(),
+            self.first + number,
+            number,
+            position,
+            heading,
+        );
         self.queue.retain(|&waiting| waiting != slot);
         self.slots.remove(&self.residents[slot].id);
         self.slots.insert(newcomer.id, slot);

@@ -2,11 +2,12 @@
 
 use std::{fmt, fs, io, path::Path};
 
-use worldsim_core::Vec3;
+use worldsim_core::{Vec3, ZoneId};
 use worldsim_navigation::{
     Agent, Collisions, Geometry, Lanes, Mesh, Navmesh, Paths, RapierCollisions, ReadError, Solid,
     Way, World as Prepared,
 };
+use worldsim_zones::ZoneLayout;
 
 use crate::Body;
 
@@ -19,6 +20,24 @@ pub struct World {
     pub lanes: Lanes,
     /// Entities appear near here.
     pub start: Vec3,
+}
+
+impl World {
+    /// Where entities appear in `zone`: near the start if it owns it, or else on its lane nearest to there. `None` if it
+    /// has no lane, and then nobody appears.
+    #[must_use]
+    pub fn start_in(&self, layout: &dyn ZoneLayout, zone: ZoneId) -> Option<Vec3> {
+        let start = self.start;
+        if layout.owner(start) == zone {
+            return Some(start);
+        }
+        let away = |at: &Vec3| (at.x - start.x).hypot(at.y - start.y);
+        self.lanes
+            .iter()
+            .map(|lane| lane.at(lane.length() / 2.0))
+            .filter(|&middle| layout.owner(middle) == zone)
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
 }
 
 #[derive(Debug)]

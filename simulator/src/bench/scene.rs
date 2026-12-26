@@ -43,7 +43,7 @@ impl Scene<'_> {
         let mut random = Random(self.seed);
         let mut gateway = Gateway::new(
             Config {
-                zone: zone_at,
+                zones: vec![zone_at],
                 most_players: usize::MAX,
                 threads: 1,
             },

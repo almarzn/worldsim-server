@@ -91,7 +91,9 @@ impl Player {
             up_since: traveller.up_since,
             answered: traveller.answered,
             waiting: traveller.waiting.into(),
-            fired: traveller.fired.map(|(until, stance)| Fired { until, stance }),
+            fired: traveller
+                .fired
+                .map(|(until, stance)| Fired { until, stance }),
         }
     }
 

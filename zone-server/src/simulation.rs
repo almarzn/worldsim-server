@@ -9,7 +9,7 @@ use std::{
 
 use worldsim_core::{
     Board, Driving, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots,
-    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish, ZoneId,
 };
 use worldsim_navigation::Lanes;
 
@@ -22,7 +22,7 @@ use crate::{
     notice::eyes,
     places::{Places, Taken},
     player::Player,
-    rides::Rides,
+    rides::{FIRST_PARKED, Rides},
     shots::{Past, Ray},
     slides::Slides,
     traffic::{FIRST_RIDE, Following},
@@ -40,6 +40,8 @@ const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
 
+/// How far apart the IDs of the characters of two zones start, and so those of their rides.
+const IDS_PER_ZONE: u64 = 1 << 32;
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
 
@@ -191,6 +193,8 @@ pub struct Simulation {
     slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
+    /// What its characters and rides have more in their IDs than those of zone 0.
+    numbers: u64,
     crashes: Box<dyn Crashes>,
     /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
     run_over: BTreeSet<(EntityId, EntityId)>,
@@ -261,6 +265,7 @@ impl Kernel for Simulation {
 impl Simulation {
     pub fn new(world: World, body: Body, loaded: Tick) -> Self {
         Self {
+            numbers: 0,
             world: Arc::new(world),
             body,
             crew: Crew::default(),
@@ -283,13 +288,22 @@ impl Simulation {
         }
     }
 
+    /// Numbers its characters and rides so that no other zone has the same IDs. Call it before the calls that make them.
+    #[must_use]
+    pub fn numbered_for(mut self, zone: ZoneId) -> Self {
+        self.numbers = u64::from(zone.0) * IDS_PER_ZONE;
+        self.parked.first = FIRST_PARKED + self.numbers;
+        self
+    }
+
     /// Makes `universe` say what the players are, and fills the world around its start with up to
     /// `characters` characters. One for which no place is found is left out.
     #[must_use]
     pub fn inhabited(mut self, universe: Box<dyn Universe>, characters: usize) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
-        let inhabitants = Inhabitants::new(universe, characters, &self.world, self.body);
+        let first = FIRST_CHARACTER + self.numbers;
+        let inhabitants = Inhabitants::new(universe, first, characters, &self.world, self.body);
         self.inhabitants = Some(inhabitants);
         self
     }
@@ -368,9 +382,10 @@ impl Simulation {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        let judge = self.parked.judge;
+        let Rides { judge, first, .. } = self.parked;
         self.parked = Rides::placed(universe, &self.world, rides);
         self.parked.judge = judge;
+        self.parked.first = first;
         self
     }
 
@@ -443,7 +458,7 @@ impl Simulation {
             .iter()
             .flat_map(|traffic| traffic.states().iter().enumerate())
             .map(|(number, on_lane)| {
-                let id = EntityId(FIRST_RIDE + number as u64);
+                let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
                 (id, *self.slides.shown(number, on_lane))
             })
             .chain(self.parked.states())

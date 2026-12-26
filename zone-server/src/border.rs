@@ -356,12 +356,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             .filter_map(|walker| {
                 let connection = walker.controlled?.connection;
                 let state = walker.state;
-                Some((
-                    state.id,
-                    state.position,
-                    connection,
-                    state.aboard.is_some(),
-                ))
+                Some((state.id, state.position, connection, state.aboard.is_some()))
             })
             .collect();
         for (id, position, connection, aboard) in players {
