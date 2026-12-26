@@ -530,19 +530,37 @@ fn an_officer_goes_after_who_fires_or_hits_it() {
 }
 
 #[test]
-fn who_hurts_an_officer_without_a_weapon_is_told_of_as_an_offender_once() {
+fn who_hurts_an_officer_without_a_weapon_is_told_of_at_once_and_once() {
     let world = world();
     let mut officer = world.character(0);
-    let driver = body(1, "player", "usual", 2.0);
-    officer.notice(Tick(0), &me(0.0), &driver, Sense::Pain);
-    let told = |words: &[Word], name| words.iter().any(|word| is(word, name));
-    let (_, words) = think(&mut *officer, 0, 0.0);
-    assert!(told(&words, "officer_hurt"));
-    assert!(!told(&words, "suspect_seen"));
-    show(&mut *officer, 3 * SECOND, &driver);
-    let (_, words) = think(&mut *officer, 3 * SECOND, 0.0);
-    assert!(told(&words, "suspect_seen"));
-    assert!(!told(&words, "officer_hurt"));
+    let mut told = Vec::new();
+    for tick in 0..=10 * SECOND {
+        let armed = tick < SECOND;
+        let stance = if armed { "armed" } else { "usual" };
+        let suspect = body(1, "player", stance, 20.0);
+        show(&mut *officer, tick, &suspect);
+        if tick == 2 * SECOND {
+            officer.notice(Tick(tick), &me(0.0), &suspect, Sense::Pain);
+        }
+        let (_, words) = think(&mut *officer, tick, 0.0);
+        told.extend(words.iter().filter_map(|word| match word {
+            Word::News {
+                topic,
+                sight: Some(sight),
+            } => Some((world.topics()[usize::from(topic.0)], tick, sight.at.0)),
+            Word::News { .. } | Word::Ended { .. } => None,
+        }));
+    }
+    let now = |name, tick| (name, tick, tick);
+    assert_eq!(
+        told,
+        [
+            now("weapon_seen", 0),
+            now("officer_hurt", 2 * SECOND),
+            now("suspect_seen", 5 * SECOND),
+            now("suspect_seen", 8 * SECOND),
+        ]
+    );
 }
 
 #[test]
