@@ -134,8 +134,8 @@ fn a_server_that_restarts_forgets_neither_a_record_nor_a_lease() {
     let (mut first, mut second) = (server.store(), server.store());
     let zone = ZoneId(0);
     let hold = |number| Question::Hold { zone, number };
-    let held = ask(&mut server, &mut first, hold(1), 1);
-    assert!(matches!(held[..], [Answer::Held { .. }]), "{held:?}");
+    let leased = ask(&mut server, &mut first, hold(1), 1);
+    assert!(matches!(leased[..], [Answer::Held { .. }]), "{leased:?}");
     let entity = EntityId(7);
     let take = Question::Take {
         entity,

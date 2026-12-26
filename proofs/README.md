@@ -10,7 +10,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 
 | Model | In plain words | Explored |
 |---|---|---|
-| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store | 3 zones, 2 handovers, 2 failures |
+| `handover/` | An entity moving between zones is never duplicated, never lost and never stuck, even when messages are lost, repeated or reordered. When a server crashes or gets cut off, another one brings the entity back from the store. A player who enters is not made twice | 3 zones, 2 handovers, 2 failures |
+| `lease/` | Two servers never run one zone, even when messages to the store come late, never, or in another order | 2 servers, 2 questions or answers on their way for each, 6 steps of time |
 | `group/` | Two servers never simulate members of one group. Nobody is duplicated, lost or stuck, while entities join and leave groups, messages arrive late or twice, and a server crashes in the middle | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
 | `hit/` | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. A shot counts, unless a crash takes it back or the target is gone for good. No hit is sent for ever | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal |
 | `state-tree/` | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. The same tree with four conditions, while nothing changes. 11 sets of closed states, one event or condition at a time |
@@ -41,6 +42,11 @@ Each variant removes one precaution:
 | `broken-no-stop` | A server that is cut off stops by itself | The old and the new server both simulate |
 | `broken-load-only-missing` | A server also loads over an older, frozen copy | One lost answer freezes the entity for good |
 | `broken-no-marker` | A removed entity leaves a marker in the store | A late handover brings it back |
+| `broken-enter-unasked` | The zone where players enter asks the store first | A player who is already in another zone comes twice |
+| `broken-take-held` | The store gives a lease only when nobody has it | Two servers run the zone |
+| `broken-no-stop`, in `lease/` | A server whose lease is not renewed stops by itself | Two servers run the zone |
+| `broken-count-from-answer` | The time left counts from when the server asked | A slow answer makes the server go on too long |
+| `broken-too-short` | The lease lasts longer than the server goes on without it | The old server still runs when the new one starts |
 | `broken-zone-per-entity` | The zone is written once, in the record of the group | A crash splits the group between two servers |
 | `broken-join-from-afar` | A server only joins groups that it simulates itself | Two zones simulate the entity |
 | `broken-leave-too-early` | A group leaves once every write about its members is answered | Two zones simulate the entity |

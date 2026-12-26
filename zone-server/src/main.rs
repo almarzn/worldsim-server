@@ -186,39 +186,88 @@ fn clock(since_epoch: Duration) -> Timestamp {
     Timestamp(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The zone that this server has, among several.
+/// A zone that this server has, before the first tick.
+struct Held<'a> {
+    zone: ZoneId,
+    layout: &'a Layout,
+    lease: Lease,
+    store: NatsStore,
+}
+
+impl<'a> Held<'a> {
+    /// Waits until a zone has no server. Gives how far the clock of the store was into the Unix epoch when `clock` was 0.
+    fn wait(
+        layout: &'a Layout,
+        address: &str,
+        clock: impl Fn() -> Duration,
+    ) -> Result<(Self, Duration), Box<dyn Error + Send + Sync>> {
+        let mut held = Self {
+            zone: ZoneId(0),
+            layout,
+            lease: Lease::new(layout.zones.clone()),
+            store: NatsStore::connect(&[address], STORE)?,
+        };
+        report("waits for a zone without a server");
+        loop {
+            let now = clock();
+            if let Some(time) = held.renew(now)
+                && let Some(zone) = held.lease.zone(now)
+            {
+                report(&format!("has zone {}", zone.0));
+                return Ok((Self { zone, ..held }, time.saturating_sub(now)));
+            }
+            pause();
+        }
+    }
+
+    /// Hears what the store says of the lease, and asks for what is due. Gives how far the clock of the store is into
+    /// the Unix epoch at `now`, if it says so.
+    fn renew(&mut self, now: Duration) -> Option<Duration> {
+        let mut time = None;
+        while let Some(answer) = self.store.answer() {
+            time = self.lease.hear(now, &answer).map(|(time, _)| time).or(time);
+        }
+        if let Some(question) = self.lease.question(now) {
+            self.store.ask(question);
+        }
+        time
+    }
+
+    /// New players appear at `door`.
+    fn open(self, nats: &Nats, door: Vec3) -> Post {
+        let layout = Box::new(self.layout.grid.clone());
+        let bus = nats.zone(Place::Zone(self.zone));
+        Post {
+            lease: self.lease,
+            border: Border::new(self.zone, layout, door, bus, self.store),
+        }
+    }
+}
+
+/// A zone that this server has, among several.
 struct Post {
     lease: Lease,
     border: Border<NatsZoneBus, NatsStore>,
 }
 
-/// Hears what the store says of the lease, and asks for what is due. Only before there is a border: that one takes the
-/// answers about players. Gives how far the clock of the store is into the Unix epoch at `now`, if it says so.
-fn renew(lease: &mut Lease, store: &mut impl Store, now: Duration) -> Option<Duration> {
-    let mut time = None;
-    while let Some(answer) = store.answer() {
-        time = lease.hear(now, &answer).map(|(time, _)| time).or(time);
-    }
-    if let Some(question) = lease.question(now) {
-        store.ask(question);
-    }
-    time
-}
-
-/// Waits until a zone has no server. Gives how far the clock of the store was into the Unix epoch when `clock` was 0.
-fn wait_for_a_zone(
-    lease: &mut Lease,
-    store: &mut impl Store,
-    clock: impl Fn() -> Duration,
-) -> (ZoneId, Duration) {
-    loop {
-        let now = clock();
-        if let Some(time) = renew(lease, store, now)
-            && let Some(zone) = lease.zone(now)
-        {
-            return (zone, time.saturating_sub(now));
+impl Post {
+    /// Before each tick. `false` once another server may have the zone.
+    fn before(
+        &mut self,
+        server: &mut Server<Simulation>,
+        pace: &mut Pace,
+        (now, tick): (Duration, Tick),
+    ) -> bool {
+        let (simulation, inputs) = server.parts_mut();
+        for answer in self.border.before(simulation, tick, inputs) {
+            if let Some((time, wrong)) = self.lease.hear(now, &answer) {
+                pace.follow(now, time, wrong);
+            }
         }
-        pause();
+        if let Some(question) = self.lease.question(now) {
+            self.border.store().ask(question);
+        }
+        self.lease.zone(now).is_some()
     }
 }
 
@@ -263,7 +312,28 @@ fn populate(
     Ok(simulation.on_threads(options.threads)?)
 }
 
-/// Waits for the NATS server: at start-up only.
+/// [`populate`], while the lease is renewed: a large crowd takes longer than a lease.
+fn populate_and_hold(
+    options: &Options,
+    world: World,
+    body: Body,
+    loaded: Tick,
+    held: &mut Option<Held>,
+    clock: impl Fn() -> Duration,
+) -> Result<Simulation, Box<dyn Error + Send + Sync>> {
+    thread::scope(|scope| {
+        let zone = held.as_ref().map(|held| (held.zone, held.layout));
+        let making = scope.spawn(move || populate(options, world, body, loaded, zone));
+        while let Some(held) = held
+            && !making.is_finished()
+        {
+            held.renew(clock());
+            pause();
+        }
+        making.join().map_err(|_| "the world cannot be filled")?
+    })
+}
+
 fn link(
     nats: &Nats,
     modules: Vec<Name>,
@@ -302,35 +372,19 @@ fn run(options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
         .saturating_sub(start.elapsed());
     let door: Vec3 = world.start;
     let mut held = None;
-    if let (Some(layout), Some(address), Some(nats)) = (&options.layout, &options.nats, &nats) {
-        let mut store = NatsStore::connect(&[address], STORE)?;
-        let mut lease = Lease::new(layout.zones.clone());
-        report("waits for a zone without a server");
+    if let (Some(layout), Some(address)) = (&options.layout, &options.nats) {
+        let (zone, shared) = Held::wait(layout, address, || start.elapsed())?;
+        held = Some(zone);
         // The number of a tick must mean the same in every zone, so all go by the clock of the store.
-        let (zone, shared) = wait_for_a_zone(&mut lease, &mut store, || start.elapsed());
         epoch = shared;
-        report(&format!("has zone {}", zone.0));
-        held = Some((nats, layout, zone, lease, store));
     }
     let mut pace = Pace::new(epoch);
-    let simulation = thread::scope(|scope| {
-        let zone = held.as_ref().map(|&(_, layout, zone, ..)| (zone, layout));
-        let loaded = pace.tick(start.elapsed());
-        let making = scope.spawn(move || populate(options, world, body, loaded, zone));
-        // A large crowd takes longer than a lease.
-        while let Some((.., lease, store)) = &mut held
-            && !making.is_finished()
-        {
-            renew(lease, store, start.elapsed());
-            pause();
-        }
-        making.join().map_err(|_| "the world cannot be filled")?
-    })?;
-    let mut post = held.map(|(nats, layout, zone, lease, store)| {
-        let bus = nats.zone(Place::Zone(zone));
-        let border = Border::new(zone, Box::new(layout.grid.clone()), door, bus, store);
-        Post { lease, border }
-    });
+    let loaded = pace.tick(start.elapsed());
+    let simulation =
+        populate_and_hold(options, world, body, loaded, &mut held, || start.elapsed())?;
+    let mut post = held
+        .zip(nats.as_ref())
+        .map(|(held, nats)| held.open(nats, door));
     let mut server = Server::new(simulation);
     let mut link = match &nats {
         Some(nats) => Some(link(
@@ -366,20 +420,10 @@ fn run(options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
             link.before(server.simulation_mut(), clock(now));
         }
         let tick = pace.tick(began);
-        if let Some(post) = &mut post {
-            let (simulation, inputs) = server.parts_mut();
-            let answers = post.border.before(simulation, tick, inputs);
-            for answer in &answers {
-                if let Some((time, wrong)) = post.lease.hear(began, answer) {
-                    pace.follow(began, time, wrong);
-                }
-            }
-            if let Some(question) = post.lease.question(began) {
-                post.border.store().ask(question);
-            }
-            if post.lease.zone(start.elapsed()).is_none() {
-                return Err("another server may have the zone by now".into());
-            }
+        if let Some(post) = &mut post
+            && !post.before(&mut server, &mut pace, (began, tick))
+        {
+            return Err("another server may have the zone by now".into());
         }
         server.tick(began, tick, &mut socket);
         if let Some(link) = &mut link {
@@ -393,17 +437,21 @@ fn run(options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
         if figures.count() >= REPORT_EVERY
             && let Some(times) = figures.take()
         {
-            let entities = server.simulation().walkers().len();
-            let characters = server.simulation().characters();
-            let rides = server.simulation().rides();
-            let parked = server.simulation().parked();
-            let turned_away = server.simulation().turned_away();
-            report(&format!(
-                "{times}, {entities} entities, {characters} of them characters, {rides} rides \
-                 in the traffic and {parked} for players, {turned_away} turned away"
-            ));
+            report(&format!("{times}, {}", census(server.simulation())));
         }
     }
+}
+
+fn census(simulation: &Simulation) -> String {
+    let entities = simulation.walkers().len();
+    let characters = simulation.characters();
+    let rides = simulation.rides();
+    let parked = simulation.parked();
+    let turned_away = simulation.turned_away();
+    format!(
+        "{entities} entities, {characters} of them characters, {rides} rides in the traffic and {parked} for players, \
+         {turned_away} turned away"
+    )
 }
 
 #[expect(clippy::print_stderr, reason = "the figures of the program")]

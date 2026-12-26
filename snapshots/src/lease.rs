@@ -83,7 +83,14 @@ impl Lease {
                 }
                 None
             }
-            _ => None,
+            Answer::Held { .. }
+            | Answer::NotHeld { .. }
+            | Answer::Taken { .. }
+            | Answer::Refused { .. }
+            | Answer::Saved { .. }
+            | Answer::Loaded { .. }
+            | Answer::NotLoaded { .. }
+            | Answer::AllLoaded => None,
         }
     }
 

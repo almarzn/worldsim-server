@@ -388,8 +388,9 @@ fn a_late_tick_is_followed_by_one_tick_and_then_the_normal_pace() {
 fn servers_that_follow_one_clock_agree_on_the_tick() {
     let ms = Duration::from_millis;
     let real = ms(1_700_000_000_123);
+    let start = real + ms(1000);
     // One is early and one is late, and each answer about the time is up to 3 ms wrong.
-    let mut paces = [Pace::new(real + ms(180)), Pace::new(real - ms(130))];
+    let mut paces = [Pace::new(start + ms(180)), Pace::new(real + ms(870))];
     let mut now = [ms(0); 2];
     let mut last = [Tick(0); 2];
     for tick in 0..2000_u64 {
@@ -398,15 +399,15 @@ fn servers_that_follow_one_clock_agree_on_the_tick() {
             assert!(pace.tick(*now) > *last || tick == 0);
             *last = pace.tick(*now);
             if tick % 10 == 0 {
-                pace.follow(*now, real + *now + ms(tick % 7) - ms(3), ms(3));
+                pace.follow(*now, real + *now + ms(997 + tick % 7), ms(3));
             }
         }
     }
     for pace in paces {
         for at in [ms(100_000), ms(100_020), ms(100_040)] {
             let tick = pace.tick(at).0;
-            let [early, late] = [at - ms(6), at + ms(6)]
-                .map(|at| u64::try_from((real + at).as_millis() / 50).expect("small"));
+            let [early, late] = [994, 1006]
+                .map(|off| u64::try_from((real + at + ms(off)).as_millis() / 50).expect("small"));
             assert!((early..=late).contains(&tick), "{tick} at {at:?}");
         }
     }

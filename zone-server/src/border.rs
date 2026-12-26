@@ -376,13 +376,13 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 if let Some(traveller) = kernel.release(id) {
                     self.hand_over(to, id, epoch, tick, traveller);
                 }
-            } else if (tick.0.wrapping_add(id.0)).is_multiple_of(SAVE_EVERY)
-                // An earlier connection must not come back after a crash.
-                || here.connection != connection
-            {
-                if let Some(traveller) = kernel.traveller(id) {
-                    self.save(id, traveller);
-                }
+                continue;
+            }
+            // An earlier connection must not come back after a crash.
+            let due = tick.0.wrapping_add(id.0).is_multiple_of(SAVE_EVERY)
+                || here.connection != connection;
+            if due && let Some(traveller) = kernel.traveller(id) {
+                self.save(id, traveller);
             }
         }
         self.save_the_sleepers(tick);

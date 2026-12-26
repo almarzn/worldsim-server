@@ -139,9 +139,12 @@ pub fn a_new_server_loads_its_zone_and_no_other(bench: &mut impl Bench) {
     let mut new = bench.store();
     let mut loaded = ask(bench, &mut new, Question::LoadAll { zone: WEST }, 101);
     assert_eq!(loaded.pop(), Some(Answer::AllLoaded));
-    loaded.sort_by_key(|answer| match answer {
-        Answer::Loaded { entity, .. } => entity.0,
-        _ => u64::MAX,
+    loaded.sort_by_key(|answer| {
+        if let Answer::Loaded { entity, .. } = answer {
+            entity.0
+        } else {
+            u64::MAX
+        }
     });
     let expected: Vec<Answer> = (0..300)
         .step_by(3)

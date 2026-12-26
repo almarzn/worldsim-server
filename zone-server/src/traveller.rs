@@ -5,7 +5,6 @@ use worldsim_core::{EntityId, Health, Shot, ShotNumber, StanceId, Tick, Vec3, Wi
 use worldsim_snapshots::Epoch;
 
 /// The generated protobuf types.
-#[expect(clippy::pedantic, reason = "generated code")]
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.zone.v1.rs"));
 }
