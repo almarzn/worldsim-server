@@ -94,10 +94,10 @@ pub(crate) struct Driver<D> {
     age: Duration,
     /// Where its ride went, since the last correction.
     way: VecDeque<(Duration, Vec3)>,
-    /// Crashes that it felt.
-    pub(crate) crashes: u64,
-    /// Those that the zone did not decide in time.
-    pub(crate) unanswered: u64,
+    /// When it felt each crash.
+    pub(crate) crashes: Vec<Duration>,
+    /// When it felt each of those that the zone did not decide in time.
+    pub(crate) unanswered: Vec<Duration>,
 }
 
 /// Notes when each input leaves.
@@ -146,8 +146,8 @@ impl<D: Datagrams> Driver<D> {
             applied: None,
             age: Duration::ZERO,
             way: VecDeque::new(),
-            crashes: 0,
-            unanswered: 0,
+            crashes: Vec::new(),
+            unanswered: Vec::new(),
         }
     }
 
@@ -248,7 +248,7 @@ impl<D: Datagrams> Driver<D> {
         // While it waits for the zone, the crash goes on by the physics alone.
         let waits = wheel.crashed.is_some_and(|at| now < at + age + WAITS);
         if !waits {
-            self.unanswered += u64::from(wheel.crashed.take().is_some());
+            self.unanswered.extend(wheel.crashed.take());
             see(wheel, &self.screen, &self.client, self.ride, now);
         }
         let speeds: Vec<(EntityId, Vec3)> = wheel.vehicle.speeds().collect();
@@ -264,7 +264,7 @@ impl<D: Datagrams> Driver<D> {
             .filter(|_| !waits && pushed > SCRAPES);
         wheel.touches = touches;
         if let Some(&(_, other)) = hit {
-            self.crashes += 1;
+            self.crashes.push(now);
             wheel.crashed = Some(now);
             let (was, moves) = (before.position, before.velocity);
             let closing = far(moves, other).max(SCRAPES);

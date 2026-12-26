@@ -88,10 +88,10 @@ pub struct Driven {
     /// Motions that the zone did not take, by why.
     pub refusals: BTreeMap<Refusal, u64>,
     /// Crashes that a client felt, and those that the zone decided for the ride of a driver.
-    pub felt: u64,
+    pub felt: usize,
     pub crashes: u64,
     /// Crashes that a client felt and the zone never saw, and those that only the zone saw.
-    pub unanswered: u64,
+    pub unanswered: usize,
     pub unfelt: u64,
     /// From when a client feels a crash to when it has the decision of the zone, in milliseconds.
     pub answers: Spread,
@@ -242,8 +242,10 @@ struct Run {
     server: Server,
     drivers: Vec<Driver<MemorySocket>>,
     refused: Refused,
-    /// The last decision of the zone about each driver, and whether it was a crash.
-    decisions: BTreeMap<EntityId, (Tick, bool)>,
+    /// The last decision of the zone about each driver.
+    placed: BTreeMap<EntityId, Tick>,
+    /// Every decision that counts, and whether it was a crash. A driver can hear of one after the next one is made.
+    decisions: BTreeMap<(EntityId, Tick), bool>,
     truth: Truth,
     judge: Judge,
     /// For each driver, where the rides of the others were on its screen in the last picture, and where they really were.
@@ -298,6 +300,7 @@ impl Drive {
             server: Server::new(simulation),
             drivers,
             refused,
+            placed: BTreeMap::new(),
             decisions: BTreeMap::new(),
             truth: Truth::default(),
             judge: Judge::new(crate::bench::Limits::default().visible),
@@ -312,7 +315,8 @@ impl Drive {
             while let Some((from, payload)) = zone_socket.receive() {
                 run.server.receive(now, from, &payload);
             }
-            let settled = step > SETTLES * STEPS_PER_SECOND;
+            let settled =
+                step > SETTLES * STEPS_PER_SECOND && step < self.seconds * STEPS_PER_SECOND;
             if step > 0 && step.is_multiple_of(STEPS_PER_TICK) {
                 let before = clock();
                 run.server.tick(now, pace.tick(since), &mut zone_socket);
@@ -328,15 +332,17 @@ impl Drive {
                     driver.step(now);
                 }
             }
-            if settled
-                && step.is_multiple_of(STEPS_PER_PICTURE)
-                && step < self.seconds * STEPS_PER_SECOND
-            {
+            if settled && step.is_multiple_of(STEPS_PER_PICTURE) {
                 run.draw(now);
             }
         }
-        run.driven.felt = run.drivers.iter().map(|driver| driver.crashes).sum();
-        run.driven.unanswered = run.drivers.iter().map(|driver| driver.unanswered).sum();
+        let measured =
+            EPOCH + Duration::from_secs(SETTLES)..EPOCH + Duration::from_secs(self.seconds);
+        for driver in &run.drivers {
+            let count = |felt: &[Duration]| felt.iter().filter(|&at| measured.contains(at)).count();
+            run.driven.felt += count(&driver.crashes);
+            run.driven.unanswered += count(&driver.unanswered);
+        }
         run.driven.screens = run.judge.report(&run.truth);
         Ok((run.driven, figures.take()))
     }
@@ -417,8 +423,9 @@ impl Run {
                 self.judge
                     .state(now, driver.ride, world_time(driver.newest().0));
             }
-            if let Some(correction) = correction.filter(|_| settled) {
-                let crash = self.decisions.get(&driver.id) == Some(&(correction.placed, true));
+            if let Some(correction) = correction
+                && let Some(&crash) = self.decisions.get(&(driver.id, correction.placed))
+            {
                 let moved = f64::from(correction.moved);
                 if crash {
                     self.driven.crashed_by.add(moved);
@@ -451,7 +458,7 @@ impl Run {
             self.truth.note(tick, &ride.state);
             let at = ride.state.position;
             if let Some(placed) = player.controlled.and_then(|controlled| controlled.placed)
-                && let last = self.decisions.get(&driver.id).map(|&(last, _)| last)
+                && let last = self.placed.insert(driver.id, placed)
                 && last != Some(placed)
             {
                 let refusal = refused.iter().find(|(from, _)| *from == at);
@@ -461,9 +468,9 @@ impl Run {
                         Some(&(_, why)) => *self.driven.refusals.entry(why).or_default() += 1,
                         None => self.driven.crashes += 1,
                     }
+                    self.decisions
+                        .insert((driver.id, placed), refusal.is_none());
                 }
-                self.decisions
-                    .insert(driver.id, (placed, refusal.is_none()));
             }
             let moves = ride.state.velocity;
             if settled && moves.x.hypot(moves.y) > MOVES {

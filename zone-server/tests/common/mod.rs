@@ -59,7 +59,11 @@ impl Block {
     }
 
     pub fn solid(&self) -> Solid {
-        let vertices = [-0.5, 9.0]
+        self.up_to(9.0)
+    }
+
+    pub fn up_to(&self, top: f32) -> Solid {
+        let vertices = [-0.5, top]
             .into_iter()
             .flat_map(|z| self.0.map(|(x, y)| Vec3::new(x, y, z)))
             .collect();

@@ -846,13 +846,13 @@ fn a_ride_climbs_no_sheer_wall() {
     assert!(game.refuses_leap(Vec3::new(54.0, 10.0, 9.0), north));
 }
 
-/// The road goes up a ramp of 12 m, 1.2 m high, that ends in a sheer drop at 62 m.
-fn ramp() -> World {
+/// The road goes up a ramp of 12 m, `top` high, and from 62 m down again within `drop` meters.
+fn ramp(top: f32, drop: f32) -> World {
     let rows = [
         (-420.0, 0.0),
         (50.0, 0.0),
-        (62.0, 1.2),
-        (62.25, 0.0),
+        (62.0, top),
+        (62.0 + drop, 0.0),
         (420.0, 0.0),
     ];
     let vertices = rows
@@ -874,21 +874,31 @@ fn ramp() -> World {
 
 #[test]
 fn a_ride_drops_off_a_ledge_however_slowly_and_does_not_climb_it() {
-    let mut game = Game::within(ramp(), Box::new(Roads), 1);
+    let mut game = Game::within(ramp(1.2, 0.25), Box::new(Roads), 1);
     game.board(DRIVER, RIDE);
     game.take_to(RIDE, Vec3::new(61.9, 10.0, 1.19), 0.0);
     assert!(game.state(RIDE).position.z > 1.1);
     // Onto the face of the drop, where nobody stands.
-    game.take_to(RIDE, Vec3::new(62.1, 10.0, 1.0), 0.0);
+    let face = Vec3::new(62.1, 10.0, 1.0);
+    game.take_to(RIDE, face, 0.0);
+    // Its back wheels still stand on the top.
+    game.take_to(RIDE, Vec3::new(61.5, 10.0, 1.15), 0.0);
+    game.take_to(RIDE, face, 0.0);
+    // So it hangs there until they are over the edge, too.
+    game.take_to(RIDE, Vec3::new(63.0, 10.0, 0.7), 0.0);
+    assert!(game.state(RIDE).position.z > 1.0);
+    game.take_to(RIDE, Vec3::new(61.5, 10.0, 1.15), 0.0);
     game.take_to(RIDE, Vec3::new(66.0, 10.0, 0.0), 0.0);
     assert!(game.state(RIDE).position.z.abs() < 0.01);
+    // Its front reaches over the top from below.
+    game.take_to(RIDE, Vec3::new(62.5, 10.0, 0.0), 0.0);
+    assert!(game.state(RIDE).position.z.abs() < 0.01);
     assert!(game.refuses_leap(Vec3::new(61.5, 10.0, 1.15), 0.0));
-    assert!(game.refuses_leap(Vec3::new(62.1, 10.0, 0.7), 0.0));
 }
 
 #[test]
 fn a_late_motion_that_goes_over_the_top_of_a_ramp_is_fine() {
-    let mut game = Game::within(ramp(), Box::new(Roads), 1);
+    let mut game = Game::within(ramp(1.2, 0.25), Box::new(Roads), 1);
     game.board(DRIVER, RIDE);
     game.take_to(RIDE, Vec3::new(56.0, 10.0, 0.6), 0.0);
     assert!(!game.refuses_leap(Vec3::new(66.0, 10.0, 0.4), 0.0));
@@ -941,4 +951,83 @@ fn two_abandoned_rides_that_stand_in_each_others_places_go_back() {
     game.wait(None, 2 * SECOND);
     let now = (game.state(RIDE).position, game.state(two).position);
     assert_eq!(now, homes);
+}
+
+#[test]
+fn a_ride_gets_down_steep_ground_and_ledges_at_the_pace_of_gravity() {
+    const TOP: f32 = 2.9;
+    // Sheer, then 70, 60, 50 and 46 degrees.
+    for drop in [0.02_f32, 1.06, 1.67, 2.43, 2.8] {
+        for speed in [2.0_f32, 5.0, 10.0, 20.0] {
+            let mut game = Game::within(ramp(TOP, drop), Box::new(Roads), 1);
+            game.board(DRIVER, RIDE);
+            let start = 62.0 - speed * speed / 10.0 - 1.0;
+            game.take_to(RIDE, Vec3::new(start.max(0.0), 10.0, 0.0), 0.0);
+            game.wait(Some(RIDE), 10);
+            let placed = game.placed(DRIVER);
+            let ground = |x: f32| {
+                let up = (x - 50.0) / 12.0;
+                TOP * up.min(1.0 - (x - 62.0) / drop).clamp(0.0, 1.0)
+            };
+            let at = game.state(RIDE).position;
+            let (mut x, mut z, mut goes, mut falls) = (at.x, at.z, 0.0_f32, 0.0_f32);
+            while x < 72.0 {
+                goes = (goes + 5.0 * TICK).min(speed);
+                falls += 9.81 * TICK;
+                x += goes * TICK;
+                z -= falls * TICK;
+                if z <= ground(x) {
+                    (z, falls) = (ground(x), 0.0);
+                }
+                let velocity = Vec3::new(goes, 0.0, -falls);
+                game.say(RIDE, Vec3::new(x, 10.0, z), velocity, 0.0);
+                assert_eq!(game.placed(DRIVER), placed, "{drop} {speed} at {x} {z}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_leap_goes_over_no_low_wall() {
+    for high in [0.6, 0.85, 0.95] {
+        for start in [52.0_f32, 52.1, 52.2, 52.3, 52.4] {
+            let mut ground = geometry(&[[-420.0, -30.0, 420.0, 30.0]], &[]);
+            let wall = Block::new((55.0, 0.0), (0.1, 30.0), 0.0);
+            ground.obstacles = vec![wall.up_to(high)];
+            let mut world = world(&ground, walker());
+            world.lanes = road();
+            let mut game = Game::within(world, Box::new(Roads), 1);
+            game.board(DRIVER, RIDE);
+            game.take_to(RIDE, Vec3::new(start, 10.0, 0.0), 0.0);
+            let refused = game.refuses_leap(Vec3::new(start + 5.0, 10.0, 0.0), 0.0);
+            assert!(refused, "{high} m high from {start}");
+        }
+    }
+}
+
+#[test]
+fn a_late_ride_is_shown_in_no_wall_and_not_under_the_ground() {
+    let mut game = Game::new(1);
+    game.board(DRIVER, RIDE);
+    let y = game.state(RIDE).position.y;
+    game.take_to(RIDE, Vec3::new(270.0, y, 0.0), 0.0);
+    game.wait(Some(RIDE), 10);
+    game.speed_up(RIDE, 28.0, 6.0);
+    let half = length_of(game.state(RIDE).kind) / 2.0;
+    while game.state(RIDE).position.x + 1.4 + half < WALL_X - 1.0 {
+        let state = game.state(RIDE);
+        // It says that it falls, too.
+        let falls = Vec3 {
+            z: -10.0,
+            ..state.velocity
+        };
+        game.say(RIDE, ahead(&state, 1.4), falls, 0.0);
+    }
+    for _ in 0..8 {
+        game.idle(Some(RIDE));
+        let (ride, driver) = (game.state(RIDE), game.player(DRIVER).position);
+        assert!(ride.position.x + half <= WALL_X - 1.0 + 0.06, "{ride:?}");
+        assert!(ride.position.z.abs() < 0.01, "{ride:?}");
+        assert_eq!(driver, ride.position);
+    }
 }

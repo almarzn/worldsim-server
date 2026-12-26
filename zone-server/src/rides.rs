@@ -10,7 +10,7 @@ use worldsim_navigation::Lane;
 
 use crate::{
     Body, Judge, Limits, World,
-    crash::{Placed, knock, slide},
+    crash::{Placed, knock, slide, stands},
     judge::clear,
     player::Player,
     random::Random,
@@ -31,7 +31,7 @@ const LEAVES_BELOW: f32 = 3.0;
 const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without a motion for up to this many ticks, others see a ride go on as it went. Motions leave at an even pace, but
 /// some ticks get none and others two: shown as they come, the ride would shake. Past that, it stands on screen.
-const GOES_ON: u16 = 4;
+const GOES_ON: u64 = 4;
 /// The most ticks that a driver can have in the bank.
 const MOST_BANKED: f32 = 10.0;
 /// A ride with nobody aboard for this long goes back to its place: 2 min.
@@ -72,6 +72,8 @@ struct Seat {
 
 struct Parked {
     at: Placed,
+    /// Where others see it. Nothing is decided from it.
+    shown: RideState,
     /// A crash pushed it, and its driver has not moved it since.
     slides: bool,
     /// Where it was before the motion of this tick, if it made one.
@@ -92,20 +94,35 @@ impl Parked {
 }
 
 impl Parked {
-    fn shown(&self, tick: Tick) -> RideState {
-        let mut state = self.at.state;
-        let Some(seat) = self.seat.as_ref().filter(|_| !self.slides) else {
-            return state;
-        };
-        let late = u16::try_from(tick.0.saturating_sub(seat.heard.0)).unwrap_or(u16::MAX);
-        let ahead = f32::from(late.min(GOES_ON)) * TICK;
-        state.position.x += state.velocity.x * ahead;
-        state.position.y += state.velocity.y * ahead;
-        state.position.z += state.velocity.z * ahead;
-        if late > GOES_ON {
-            state.velocity = Vec3::default();
+    /// Shows the ride where it is, or where it gets to while the motions of its driver are late. It goes on along the
+    /// ground, up to the next wall.
+    fn go_on(&mut self, world: &World, tick: Tick) {
+        let late = self
+            .seat
+            .as_ref()
+            .filter(|_| !self.slides)
+            .map_or(0, |seat| tick.0.saturating_sub(seat.heard.0));
+        let velocity = self.at.state.velocity;
+        if late == 0 || velocity == Vec3::default() {
+            self.shown = self.at.state;
+            return;
         }
-        state
+        let at = self.shown.position;
+        let next = Vec3 {
+            x: at.x + velocity.x * TICK,
+            y: at.y + velocity.y * TICK,
+            ..at
+        };
+        let mut shown = Placed {
+            state: self.shown,
+            ..self.at
+        };
+        self.shown.velocity = velocity;
+        if late <= GOES_ON && stands(world, &mut shown, next) {
+            self.shown.position = shown.state.position;
+        } else {
+            self.shown.velocity = Vec3::default();
+        }
     }
 }
 
@@ -196,6 +213,7 @@ impl Rides {
             if let Some(state) = found {
                 rides.all.push(Parked {
                     at: Placed { ride, state },
+                    shown: state,
                     slides: false,
                     from: None,
                     home: state,
@@ -272,11 +290,11 @@ impl Rides {
     }
 
     /// Every ride as others see it at `tick`. One whose motions are late goes on for a moment, on their screens only.
-    pub(crate) fn states(&self, tick: Tick) -> impl Iterator<Item = (EntityId, RideState)> {
+    pub(crate) fn states(&self) -> impl Iterator<Item = (EntityId, RideState)> {
         self.all
             .iter()
             .enumerate()
-            .map(move |(number, parked)| (id(number), parked.shown(tick)))
+            .map(|(number, parked)| (id(number), parked.shown))
     }
 
     pub(crate) fn aboard(&self, player: EntityId) -> Option<Aboard> {
@@ -327,11 +345,19 @@ impl Rides {
         }
     }
 
-    /// Takes the drivers along.
-    pub(crate) fn carry(&self, players: &mut BTreeMap<EntityId, Player>, tick: Tick) {
+    /// Settles where others see each ride at the end of a tick, and takes the drivers along.
+    pub(crate) fn carry(
+        &mut self,
+        world: &World,
+        players: &mut BTreeMap<EntityId, Player>,
+        tick: Tick,
+    ) {
+        for parked in &mut self.all {
+            parked.go_on(world, tick);
+        }
         for (driver, number) in &self.drivers {
             if let Some(player) = players.get_mut(driver) {
-                let state = self.all[*number].shown(tick);
+                let state = self.all[*number].shown;
                 player.pose = Pose {
                     position: state.position,
                     velocity: state.velocity,

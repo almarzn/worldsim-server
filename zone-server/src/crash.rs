@@ -3,7 +3,11 @@
 
 use worldsim_core::{Ride, RideState, TICKS_PER_SECOND, Vec3};
 
-use crate::{World, judge::clear, walk::on_ground_within};
+use crate::{
+    World,
+    judge::{clear, hangs},
+    walk::on_ground_within,
+};
 
 /// How much of the speed at which they meet two rides keep to part again.
 const BOUNCE: f32 = 0.2;
@@ -11,9 +15,9 @@ const BOUNCE: f32 = 0.2;
 const BRUSH: f32 = 0.1;
 /// Two rides that close in on each other slower than this only touch, in meters per second.
 const GENTLE: f32 = 1.5;
-/// Two rides that only touch are left to their drivers up to this overlap, in meters, and what they cover in a tick: the
-/// motions of two drivers did not leave at the same instant. So those who drive bumper to bumper are not corrected at
-/// every tick.
+/// Two rides that only touch are left to their drivers up to this overlap, in meters, and what the slower one covers in a
+/// tick toward the other: the motions of two drivers did not leave at the same instant. So those who drive bumper to
+/// bumper are not corrected at every tick.
 const STUCK: f32 = 0.3;
 /// Two rides this far above each other are on different levels, in meters.
 const LEVEL: f32 = 2.0;
@@ -138,7 +142,8 @@ pub(crate) fn crash(one: &Placed, other: &Placed) -> Option<[RideState; 2]> {
     let ((x, y), depth) = one.overlap(other)?;
     let (was, its) = (one.state.velocity, other.state.velocity);
     let closing = (was.x - its.x) * x + (was.y - its.y) * y;
-    let slower = was.x.hypot(was.y).min(its.x.hypot(its.y));
+    let toward = |velocity: Vec3| (velocity.x * x + velocity.y * y).abs();
+    let slower = toward(was).min(toward(its));
     if depth <= BRUSH || (closing <= GENTLE && depth <= STUCK + slower * TICK) {
         return None;
     }
@@ -220,12 +225,21 @@ pub(crate) fn slide(world: &World, placed: &mut Placed) -> bool {
 }
 
 /// Puts a ride at `position`, on the ground there, if it can stand there.
-fn stands(world: &World, placed: &mut Placed, position: Vec3) -> bool {
+pub(crate) fn stands(world: &World, placed: &mut Placed, position: Vec3) -> bool {
     let Some(z) = on_ground_within(world.collisions.as_ref(), position, STEP, STEP) else {
         return false;
     };
+    let ground = Vec3 { z, ..position };
+    let (heading, was) = (placed.state.heading, placed.state.position.z);
+    let z = hangs(
+        world.collisions.as_ref(),
+        &placed.ride,
+        ground,
+        heading,
+        was,
+    );
     let position = Vec3 { z, ..position };
-    let free = clear(world, &placed.ride, position, placed.state.heading);
+    let free = clear(world, &placed.ride, position, heading);
     if free {
         placed.state.position = position;
     }

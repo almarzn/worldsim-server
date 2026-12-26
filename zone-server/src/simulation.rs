@@ -348,7 +348,7 @@ impl Simulation {
                 let id = EntityId(FIRST_RIDE + number as u64);
                 (id, *self.slides.shown(number, on_lane))
             })
-            .chain(self.parked.states(self.tick))
+            .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
                     id,
@@ -475,7 +475,7 @@ impl Simulation {
         self.parked
             .step(&self.world, self.body, &mut self.players, tick);
         self.collide();
-        self.parked.carry(&mut self.players, self.tick);
+        self.parked.carry(&self.world, &mut self.players, self.tick);
         self.run_over();
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
         self.appear(&new);

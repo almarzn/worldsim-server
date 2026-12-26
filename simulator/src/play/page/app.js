@@ -496,7 +496,8 @@ const LETS_GO_MS = 700;
 // the page shows. Its answer comes within WAITS_MS, or there was none.
 const BRUSH_M = 0.15;
 const BOUNCE = 0.2;
-// Slower than this, two cars only touch, up to an overlap of STUCK_M and what they cover in a tick.
+// Slower than this, two cars only touch, up to an overlap of STUCK_M and what the slower one covers in a tick
+// toward the other.
 const GENTLE = 1.5; // meters per second
 const STUCK_M = 0.3;
 const SLIDES = 6; // meters per second, per second
@@ -620,7 +621,10 @@ function bump(now) {
     if (!touch || touch.depth <= BRUSH_M) continue;
     const { east, north } = goesTo();
     const closing = (east - car.east) * touch.x + (north - car.north) * touch.y;
-    const slower = Math.min(Math.hypot(east, north), Math.hypot(car.east, car.north));
+    const slower = Math.min(
+      Math.abs(east * touch.x + north * touch.y),
+      Math.abs(car.east * touch.x + car.north * touch.y),
+    );
     const stuck = touch.depth > STUCK_M + (slower * TICK_MS) / 1000;
     if (closing <= (stuck ? 0 : GENTLE)) continue;
     tellMotion();
