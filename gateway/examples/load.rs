@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{EntityId, EntityState, Health, KindId, Shots, StanceId, Tick, Vec3, Wish};
 use worldsim_gateway::{Config, Gateway};
 use worldsim_network::{
     Datagrams, FromClient, FromZone, Sequence, Session, ToClient, Udp, VERSION, ZoneEntity,
@@ -244,6 +244,7 @@ fn measure(count: u32, threads: usize, layout: &str, side: f32, real: bool) {
                     sequence: Sequence(u32::try_from(tick).unwrap() + 1),
                     seen: Tick(tick),
                     wish: Wish::STAY,
+                    shots: Shots::NONE,
                 }
                 .encode()
             })
@@ -308,6 +309,7 @@ fn burst() {
         sequence: Sequence(1000),
         seen: Tick(1_000_000_000),
         wish: Wish::STAY,
+        shots: Shots::NONE,
     }
     .encode();
     for (what, payloads) in [("states", datagrams), ("inputs", vec![input; 2000])] {

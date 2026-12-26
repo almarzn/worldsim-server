@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick};
+use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick};
 use worldsim_network::{ConnectionId, Datagrams, Sequence, ToZone};
 use worldsim_zone_server::{Figures, Report, Server, Simulation};
 
@@ -60,6 +60,7 @@ pub fn replay_zone(
                 sequence: Sequence(*sequence),
                 seen: tick,
                 wish,
+                shots: Shots::NONE,
             };
             server.receive(now, gateway, &input.encode());
         }

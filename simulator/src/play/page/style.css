@@ -10,6 +10,7 @@
   --running: #a87700;
   --confronting: #a3238e;
   --ring: #ffffff;
+  --flash: #ffd21f;
   --card: rgb(255 255 255 / 0.9);
   --ink: #1d2126;
   --muted: #5b626b;
@@ -63,6 +64,10 @@ body {
   width: 100%;
   height: 100%;
   touch-action: none;
+}
+
+#view.aim {
+  cursor: crosshair;
 }
 
 .card {
@@ -126,6 +131,7 @@ body {
 #hint {
   bottom: calc(10px + env(safe-area-inset-bottom));
   left: 10px;
+  max-width: calc(100% - 170px);
   color: var(--muted);
 }
 
@@ -143,13 +149,36 @@ body {
   cursor: pointer;
 }
 
+#fire {
+  display: none;
+  right: 40px;
+  bottom: calc(94px + env(safe-area-inset-bottom));
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#fire:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
 #arm.out {
   border-color: var(--ink);
   background: var(--ink);
   color: var(--ground);
 }
 
-#arm:disabled {
+#arm:disabled,
+#fire:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -201,7 +230,8 @@ body {
 }
 
 @media (pointer: coarse) {
-  #stick {
+  #stick,
+  #fire {
     display: block;
   }
 

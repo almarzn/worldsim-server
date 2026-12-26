@@ -262,6 +262,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                 sequence,
                 seen,
                 wish,
+                shots,
             } => {
                 let answer = |answer, players: &mut _| {
                     answer_within(bytes.len(), from, &answer, players);
@@ -309,6 +310,7 @@ impl<R: FnMut() -> u64> Gateway<R> {
                     sequence,
                     seen,
                     wish,
+                    shots,
                 };
                 zone.send(self.config.zone, &input.encode());
             }

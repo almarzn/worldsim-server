@@ -10,7 +10,7 @@ mod common;
 use std::{num::NonZeroUsize, time::Duration};
 
 use common::{Block, Random, geometry, walker, world};
-use worldsim_core::{EntityId, Tick, Wish};
+use worldsim_core::{EntityId, Shots, Tick, Wish};
 use worldsim_navigation::{Agent, Navmesh, World as Prepared};
 use worldsim_zone_server::{Input, LoadError, Pace, Simulation, Walker, World, load_world};
 
@@ -32,6 +32,7 @@ fn input(entity: u64, connection: u64, sequence: u32, wish: Wish) -> Input {
         sequence,
         seen: LOADED,
         wish,
+        shots: Shots::NONE,
     }
 }
 

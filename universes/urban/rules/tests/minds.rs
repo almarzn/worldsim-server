@@ -6,7 +6,7 @@
 )]
 
 use worldsim_core::{
-    Character, EntityId, EntityState, Go, Health, KindId, Order, Sense, Signs, StanceId,
+    Ability, Character, EntityId, EntityState, Go, Health, KindId, Order, Sense, Signs, StanceId,
     TICKS_PER_SECOND, Tick, Universe, Vec3,
 };
 use worldsim_urban_rules::{KINDS, STANCES, Urban};
@@ -271,6 +271,11 @@ fn only_a_weapon_and_a_scream_are_noticed() {
     };
     assert_eq!(signs("armed"), seen);
     assert_eq!(signs("fleeing"), heard);
+    let fired = Signs {
+        seen: 40.0,
+        heard: 60.0,
+    };
+    assert_eq!(signs("firing"), fired);
     for name in ["usual", "hurrying", "confronting"] {
         assert_eq!(signs(name), Signs::default(), "{name}");
     }
@@ -295,4 +300,55 @@ fn a_player_can_only_be_usual_or_armed() {
         assert_eq!(got, stance(expected), "{name}");
     }
     assert_eq!(world.player_stance(StanceId(999)), stance("usual"));
+}
+
+#[test]
+fn only_one_who_is_armed_can_fire() {
+    let world = world();
+    for name in STANCES {
+        let ability = world.ability(&body(1, 0.0, stance(name)));
+        let expected = (name == "armed").then(|| Ability {
+            range: 60.0,
+            harm: 34,
+            cooldown: 5,
+            stance: stance("firing"),
+        });
+        assert_eq!(ability, expected, "{name}");
+    }
+}
+
+#[test]
+fn whoever_is_down_draws_no_attention() {
+    let world = world();
+    for name in STANCES {
+        let down = EntityState {
+            health: Health::new(0).unwrap(),
+            ..body(1, 0.0, stance(name))
+        };
+        assert_eq!(world.signs(&down), Signs::default(), "{name}");
+    }
+}
+
+#[test]
+fn a_shot_that_is_seen_or_heard_is_a_threat_like_a_weapon_in_sight() {
+    let world = world();
+    let fired = body(1, 10.0, stance("firing"));
+    for seed in 0..200 {
+        let seen = show(&mut *world.character(seed), 0, &armed(10.0), Sense::Sight);
+        for sense in [Sense::Sight, Sense::Hearing] {
+            let order = show(&mut *world.character(seed), 0, &fired, sense);
+            assert_eq!(order, seen, "seed {seed}, {sense:?}");
+        }
+    }
+}
+
+#[test]
+fn pain_is_a_threat_like_a_weapon_in_sight_whatever_the_other_holds() {
+    let world = world();
+    let quiet = body(1, 10.0, stance("usual"));
+    for seed in 0..200 {
+        let seen = show(&mut *world.character(seed), 0, &armed(10.0), Sense::Sight);
+        let hurt = show(&mut *world.character(seed), 0, &quiet, Sense::Pain);
+        assert_eq!(hurt, seen, "seed {seed}");
+    }
 }

@@ -4,10 +4,18 @@ use std::collections::BTreeMap;
 
 use worldsim_core::Vec3;
 
-use crate::{Body, World};
+use crate::{Body, World, random::Random};
 
 /// How far from the start an entity can appear, in meters.
 const REACH: f32 = 100.0;
+/// How far from where it fell a player gets up, in meters, if there is a place.
+const FAR: f32 = 50.0;
+/// How many places are tried for that.
+const FAR_TRIES: usize = 256;
+/// How many of them can be new ones: each can take a search for a way, about 0.1 ms.
+const FAR_LOOKS: usize = 16;
+/// What the random numbers are for.
+const FAR_PLACE: u64 = 5 << 32;
 
 #[derive(Clone, Copy)]
 enum Spot {
@@ -25,6 +33,7 @@ pub(crate) struct Places {
     known: Vec<Spot>,
     /// The first place found. The others can be walked to from it.
     anchor: Option<Vec3>,
+    random: Random,
 }
 
 impl Places {
@@ -47,6 +56,46 @@ impl Places {
             offsets,
             spacing,
             anchor: None,
+            random: Random::new(FAR_PLACE, 0),
+        }
+    }
+
+    /// A place picked at random, at least [`FAR`] from `fell` so that nobody gets up in front of whoever put it down. The
+    /// farthest one tried if none is, and any free one if all those tried are taken.
+    pub(crate) fn far_from(
+        &mut self,
+        fell: Vec3,
+        world: &World,
+        body: Body,
+        taken: &mut Taken,
+    ) -> Option<Vec3> {
+        let count = self.offsets.len() as u64;
+        let mut farthest: Option<(f32, Vec3)> = None;
+        let mut looks = 0;
+        for _ in 0..FAR_TRIES {
+            #[expect(clippy::cast_possible_truncation, reason = "below the length")]
+            let number = (self.random.next() % count) as usize;
+            if let Spot::Untried = self.known[number] {
+                if looks == FAR_LOOKS {
+                    continue;
+                }
+                looks += 1;
+            }
+            if let Some(place) = self.place(number, world, body)
+                && !taken.covers(place)
+            {
+                let away = (place.x - fell.x).hypot(place.y - fell.y);
+                if away >= FAR {
+                    return Some(place);
+                }
+                if farthest.is_none_or(|(most, _)| away > most) {
+                    farthest = Some((away, place));
+                }
+            }
+        }
+        match farthest {
+            Some((_, place)) => Some(place),
+            None => self.free(world, body, taken),
         }
     }
 
@@ -56,11 +105,7 @@ impl Places {
     pub(crate) fn free(&mut self, world: &World, body: Body, taken: &mut Taken) -> Option<Vec3> {
         for number in taken.searched..self.offsets.len() {
             taken.searched = number;
-            if let Spot::Untried = self.known[number] {
-                let spot = self.look(world, body, self.offsets[number]);
-                self.known[number] = spot.map_or(Spot::Unusable, Spot::Free);
-            }
-            if let Spot::Free(place) = self.known[number]
+            if let Some(place) = self.place(number, world, body)
                 && !taken.covers(place)
             {
                 return Some(place);
@@ -68,6 +113,18 @@ impl Places {
         }
         taken.searched = self.offsets.len();
         None
+    }
+
+    /// The place of this number, looked at once.
+    fn place(&mut self, number: usize, world: &World, body: Body) -> Option<Vec3> {
+        if let Spot::Untried = self.known[number] {
+            let spot = self.look(world, body, self.offsets[number]);
+            self.known[number] = spot.map_or(Spot::Unusable, Spot::Free);
+        }
+        match self.known[number] {
+            Spot::Free(place) => Some(place),
+            Spot::Untried | Spot::Unusable => None,
+        }
     }
 
     /// The place at this offset, if the body fits there and can walk from the other places.
