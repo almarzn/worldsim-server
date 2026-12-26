@@ -63,6 +63,8 @@ struct Seat {
     velocity: Vec3,
     /// How fast the ride really goes, over the last few ticks, by where its motions led.
     pace: Vec3,
+    /// How many ticks went by since the last motion that `pace` counts. The next one covers them all.
+    quiet: u16,
     /// The tick of its last motion, or else of boarding.
     heard: Tick,
     leap: Leap,
@@ -70,20 +72,66 @@ struct Seat {
 
 struct Parked {
     at: Placed,
+    /// What the universe made it from.
+    seed: u64,
     /// Where others see it. Shots and characters go by it, motions and crashes do not.
     shown: RideState,
     /// A crash pushed it or it was left in the air, and its driver has not moved it since.
     slides: bool,
     /// Where it was before the motion of this tick, if it made one.
     from: Option<Vec3>,
-    /// Where it was at the start.
-    home: RideState,
+    /// Where it was at the start. `None` for one that has no place in this zone.
+    home: Option<RideState>,
     /// Since when nobody is aboard.
     left: Tick,
     seat: Option<Seat>,
 }
 
+/// A ride that changes zone with its driver, and all that the next zone must know of it.
+#[derive(Clone, Debug)]
+pub struct Drives {
+    pub(crate) id: EntityId,
+    /// Every zone has the same universe, which makes the same ride from it.
+    pub(crate) seed: u64,
+    pub(crate) state: RideState,
+    pub(crate) slides: bool,
+    /// The last tick of the zone before.
+    pub(crate) at: Tick,
+    /// Its driver wants to get out, once it is slow enough.
+    pub(crate) leaves: bool,
+    pub(crate) placed: Tick,
+    pub(crate) bank: f32,
+    pub(crate) velocity: Vec3,
+    pub(crate) pace: Vec3,
+    pub(crate) quiet: u16,
+    pub(crate) leap: Leap,
+    /// Whoever it harmed and still touches.
+    pub(crate) touches: Vec<EntityId>,
+}
+
+/// A place whose ride went to another zone.
+struct Empty {
+    left: EntityId,
+    since: Tick,
+    seed: u64,
+    ride: Ride,
+    home: RideState,
+}
+
 impl Parked {
+    fn standing(ride: Ride, seed: u64, home: RideState) -> Self {
+        Self {
+            at: Placed { ride, state: home },
+            seed,
+            shown: home,
+            slides: false,
+            from: None,
+            home: Some(home),
+            left: Tick(0),
+            seat: None,
+        }
+    }
+
     /// Whether a ride of `length` with its middle at `at` could touch this one, whichever way they point.
     fn near(&self, at: Vec3, length: f32) -> bool {
         let own = self.at.state.position;
@@ -143,21 +191,24 @@ pub(crate) struct Aboard {
 }
 
 pub(crate) struct Rides {
-    all: Vec<Parked>,
-    /// The number of the ride of each player aboard.
-    drivers: BTreeMap<EntityId, usize>,
+    all: BTreeMap<EntityId, Parked>,
+    /// The ride of each player aboard.
+    drivers: BTreeMap<EntityId, EntityId>,
+    /// The places to fill again.
+    empty: Vec<Empty>,
     pub(crate) judge: Box<dyn Judge>,
-    /// The ID of its first ride.
-    pub(crate) first: u64,
+    /// The ID of its next ride. No ID is given twice: a ride can still be in another zone.
+    pub(crate) next: u64,
 }
 
 impl Default for Rides {
     fn default() -> Self {
         Self {
-            all: Vec::new(),
+            all: BTreeMap::new(),
             drivers: BTreeMap::new(),
+            empty: Vec::new(),
             judge: Box::new(Limits),
-            first: FIRST_PARKED,
+            next: FIRST_PARKED,
         }
     }
 }
@@ -166,11 +217,15 @@ fn flat_speed(state: &RideState) -> f32 {
     state.velocity.x.hypot(state.velocity.y)
 }
 
-fn toward(pace: Vec3, went: Vec3) -> Vec3 {
+/// The pace after a tick, from the last one. `went` is the velocity over the last `ticks`: those before this one counted as
+/// standing until now.
+fn toward(pace: Vec3, went: Vec3, ticks: u16) -> Vec3 {
+    let share = 1.0 - (1.0 - PACE).powi(ticks.into());
+    let mix = |pace: f32, went: f32| pace * (1.0 - PACE) + went * share;
     Vec3::new(
-        pace.x + (went.x - pace.x) * PACE,
-        pace.y + (went.y - pace.y) * PACE,
-        pace.z + (went.z - pace.z) * PACE,
+        mix(pace.x, went.x),
+        mix(pace.y, went.y),
+        mix(pace.z, went.z),
     )
 }
 
@@ -189,7 +244,7 @@ fn believed(claimed: Vec3, pace: Vec3, top: f32) -> Vec3 {
 impl Rides {
     /// Up to `count` rides of `universe`, beside the lanes nearest the start, on the ground, clear of the walls and out
     /// of the way of every lane. One for which no place is found is left out.
-    pub(crate) fn placed(universe: &dyn Universe, world: &World, count: usize) -> Self {
+    pub(crate) fn place(&mut self, universe: &dyn Universe, world: &World, count: usize) {
         let start = world.start;
         let mut lanes: Vec<&Lane> = world.lanes.iter().filter(|lane| !lane.is_turn()).collect();
         // Stable: lanes as near stay in the order of their IDs.
@@ -210,28 +265,24 @@ impl Rides {
                 .iter()
                 .flat_map(move |&lane| [-1.0, 1.0].map(|side| (lane, share * lane.length(), side)))
         });
-        let mut rides = Self::default();
         for number in 0..count as u64 {
-            let ride = universe.ride(Random::new(PARKED, number).next());
+            let seed = Random::new(PARKED, number).next();
+            let ride = universe.ride(seed);
             let Some(ride) = ride.filter(makes_sense) else {
                 continue;
             };
             let found = spots.find_map(|(lane, along, side)| {
-                rides.park(world, &segments, &ride, lane, along, side)
+                self.park(world, &segments, &ride, lane, along, side)
             });
             if let Some(state) = found {
-                rides.all.push(Parked {
-                    at: Placed { ride, state },
-                    shown: state,
-                    slides: false,
-                    from: None,
-                    home: state,
-                    left: Tick(0),
-                    seat: None,
-                });
+                self.add(Parked::standing(ride, seed, state));
             }
         }
-        rides
+    }
+
+    fn add(&mut self, parked: Parked) {
+        self.all.insert(EntityId(self.next), parked);
+        self.next += 1;
     }
 
     /// The state of `ride` standing on one side of `lane`, `along` meters from its start, if it can stand there.
@@ -266,7 +317,7 @@ impl Rides {
         };
         let crowded = self
             .all
-            .iter()
+            .values()
             .any(|other| other.near(position, ride.length));
         if crowded || !clear(world, ride, position, heading) {
             return None;
@@ -299,47 +350,48 @@ impl Rides {
         self.all.len()
     }
 
+    pub(crate) fn has(&self, ride: EntityId) -> bool {
+        self.all.contains_key(&ride)
+    }
+
     /// Every ride as others see it at `tick`. One whose motions are late goes on for a moment.
     pub(crate) fn states(&self) -> impl Iterator<Item = (EntityId, RideState)> {
-        self.all
-            .iter()
-            .enumerate()
-            .map(|(number, parked)| (EntityId(self.first + number as u64), parked.shown))
+        self.all.iter().map(|(&id, parked)| (id, parked.shown))
     }
 
     pub(crate) fn aboard(&self, player: EntityId) -> Option<Aboard> {
-        let &number = self.drivers.get(&player)?;
-        let parked = &self.all[number];
+        let &ride = self.drivers.get(&player)?;
+        let parked = &self.all[&ride];
         parked.seat.as_ref().map(|seat| Aboard {
-            ride: EntityId(self.first + number as u64),
+            ride,
             placed: seat.placed,
             height: parked.at.ride.height,
         })
     }
 
     /// Where a ride was before the motion of this tick.
-    pub(crate) fn from(&self, number: usize) -> Vec3 {
-        let parked = &self.all[number];
+    pub(crate) fn from(&self, ride: EntityId) -> Vec3 {
+        let parked = &self.all[&ride];
         parked.from.unwrap_or(parked.at.state.position)
     }
 
-    /// Each ride where it is, in the order of the numbers that [`Self::knock`] takes.
-    pub(crate) fn boxes(&self) -> impl Iterator<Item = &Placed> {
-        self.all.iter().map(|parked| &parked.at)
+    /// Each ride where it is, in the order of the IDs.
+    pub(crate) fn boxes(&self) -> impl Iterator<Item = (EntityId, &Placed)> {
+        self.all.iter().map(|(&id, parked)| (id, &parked.at))
     }
 
-    pub(crate) fn at(&self, number: usize) -> Placed {
-        self.all[number].at
+    pub(crate) fn at(&self, ride: EntityId) -> Placed {
+        self.all[&ride].at
     }
 
     /// Those with someone at the wheel, where each was before the motion of this tick, and how fast it runs into
     /// someone, in meters per second. That is what its driver claims, but no more than what the ride really did.
     pub(crate) fn driven(&self) -> impl Iterator<Item = (EntityId, Placed, Vec3, f32)> {
-        self.drivers.iter().map(|(&driver, &number)| {
-            let (placed, was) = (self.at(number), self.from(number));
+        self.drivers.iter().map(|(&driver, &ride)| {
+            let (placed, was) = (self.at(ride), self.from(ride));
             let now = placed.state.position;
             let went = (now.x - was.x).hypot(now.y - was.y) / TICK;
-            let pace = self.all[number]
+            let pace = self.all[&ride]
                 .seat
                 .as_ref()
                 .map_or(0.0, |seat| seat.pace.x.hypot(seat.pace.y));
@@ -349,10 +401,12 @@ impl Rides {
     }
 
     /// What a crash did to a ride. Its driver starts again from there, as after a correction.
-    pub(crate) fn knock(&mut self, world: &World, number: usize, after: RideState, tick: Tick) {
-        let parked = &mut self.all[number];
+    pub(crate) fn knock(&mut self, world: &World, ride: EntityId, after: RideState, tick: Tick) {
+        let Some(parked) = self.all.get_mut(&ride) else {
+            return;
+        };
         // One that was left already goes home when it was due, however often it is pushed.
-        if parked.at.state == parked.home {
+        if Some(parked.at.state) == parked.home {
             parked.left = tick;
         }
         knock(world, &mut parked.at, after);
@@ -362,6 +416,7 @@ impl Rides {
             seat.placed = tick;
             seat.velocity = after.velocity;
             seat.pace = after.velocity;
+            seat.quiet = 0;
             // In the air it has nothing to push off from, or two rides could throw each other up without end.
             if flies(world.collisions.as_ref(), &parked.at) {
                 seat.leap.crashes();
@@ -378,12 +433,12 @@ impl Rides {
         players: &mut BTreeMap<EntityId, Player>,
         tick: Tick,
     ) {
-        for parked in &mut self.all {
+        for parked in self.all.values_mut() {
             parked.go_on(world, tick);
         }
-        for (driver, number) in &self.drivers {
+        for (driver, ride) in &self.drivers {
             if let Some(player) = players.get_mut(driver) {
-                let state = self.all[*number].shown;
+                let state = self.all[ride].shown;
                 player.pose = Pose {
                     position: state.position,
                     velocity: state.velocity,
@@ -401,35 +456,31 @@ impl Rides {
         players: &mut BTreeMap<EntityId, Player>,
         tick: Tick,
     ) {
-        let drivers: Vec<(EntityId, usize)> = self
-            .drivers
-            .iter()
-            .map(|(&player, &number)| (player, number))
-            .collect();
-        for (driver, number) in drivers {
+        for (driver, ride) in self.drivers.clone() {
             let Some(player) = players.get_mut(&driver) else {
                 // It left the zone.
-                self.release(number, tick);
+                self.release(ride, tick);
                 continue;
             };
             if !player.life.is_up() {
-                self.get_out(world, body, number, player, tick);
+                self.get_out(world, body, ride, player, tick);
                 continue;
             }
-            self.drive(world, number, player.motion.take(), tick);
-            let parked = &self.all[number];
-            if player.board != Some(Board::In(EntityId(self.first + number as u64)))
+            self.drive(world, ride, player.motion.take(), tick);
+            let parked = &self.all[&ride];
+            if player.board != Some(Board::In(ride))
                 && flat_speed(&parked.at.state) < parked.at.ride.driving.leaves_below
                 && !flies(world.collisions.as_ref(), &parked.at)
             {
-                self.get_out(world, body, number, player, tick);
+                self.get_out(world, body, ride, player, tick);
             }
         }
-        for parked in self.all.iter_mut().filter(|parked| parked.slides) {
+        for parked in self.all.values_mut().filter(|parked| parked.slides) {
             parked.slides = slide(world, &mut parked.at);
             if let Some(seat) = &mut parked.seat {
                 seat.velocity = parked.at.state.velocity;
                 seat.pace = seat.velocity;
+                seat.quiet = 0;
             }
         }
         // In the order of their IDs: the lowest one gets a ride that two ask for.
@@ -441,11 +492,7 @@ impl Rides {
             let Some(Board::In(wanted)) = player.board else {
                 continue;
             };
-            let number = wanted.0.checked_sub(self.first);
-            let Some(number) = number.and_then(|number| usize::try_from(number).ok()) else {
-                continue;
-            };
-            let Some(parked) = self.all.get_mut(number) else {
+            let Some(parked) = self.all.get_mut(&wanted) else {
                 continue;
             };
             let at = player.pose.position;
@@ -464,11 +511,12 @@ impl Rides {
                     bank: 0.0,
                     velocity: Vec3::default(),
                     pace: Vec3::default(),
+                    quiet: 0,
                     heard: tick,
                     leap: Leap::new(&parked.at.state),
                 });
                 parked.at.state.velocity = Vec3::default();
-                self.drivers.insert(player_id, number);
+                self.drivers.insert(player_id, wanted);
                 player.pose = Pose::new(parked.at.state.position, parked.at.state.heading);
                 player.aims_anew(tick);
             }
@@ -476,17 +524,104 @@ impl Rides {
         self.go_home(tick);
     }
 
+    /// The ride of `driver` leaves the zone with it.
+    pub(crate) fn leave(&mut self, driver: EntityId, leaves: bool, tick: Tick) -> Option<Drives> {
+        let id = self.drivers.remove(&driver)?;
+        let parked = self.all.remove(&id)?;
+        if let Some(home) = parked.home {
+            self.empty.push(Empty {
+                left: id,
+                since: tick,
+                seed: parked.seed,
+                ride: parked.at.ride,
+                home,
+            });
+        }
+        let seat = parked.seat?;
+        Some(Drives {
+            id,
+            seed: parked.seed,
+            state: parked.at.state,
+            slides: parked.slides,
+            at: tick,
+            leaves,
+            placed: seat.placed,
+            bank: seat.bank,
+            velocity: seat.velocity,
+            pace: seat.pace,
+            quiet: seat.quiet,
+            leap: seat.leap,
+            touches: Vec::new(),
+        })
+    }
+
+    /// A ride comes from another zone with its driver, after the tick `last` of this one. The time on the way counts as
+    /// driving time, but not as silence. One that comes back before its place is filled again has it again. If the universe knows no such ride, the driver is on foot.
+    pub(crate) fn come(
+        &mut self,
+        universe: &dyn Universe,
+        player: EntityId,
+        drives: &Drives,
+        last: Tick,
+    ) -> bool {
+        let Some(ride) = universe.ride(drives.seed).filter(makes_sense) else {
+            return false;
+        };
+        let ticks = u16::try_from(last.0.saturating_sub(drives.at.0)).unwrap_or(u16::MAX);
+        let away = f32::from(ticks);
+        // As in each tick without a motion.
+        let slower = (1.0 - PACE).powf(away);
+        let pace = Vec3::new(
+            drives.pace.x * slower,
+            drives.pace.y * slower,
+            drives.pace.z * slower,
+        );
+        let own = self.empty.iter().position(|empty| empty.left == drives.id);
+        let home = own.map(|at| self.empty.remove(at).home);
+        let mut leap = drives.leap;
+        leap.lasts(away * TICK);
+        let state = RideState {
+            kind: ride.kind,
+            ..drives.state
+        };
+        let parked = Parked {
+            at: Placed { ride, state },
+            seed: drives.seed,
+            shown: state,
+            slides: drives.slides,
+            from: None,
+            home,
+            left: last,
+            seat: Some(Seat {
+                driver: player,
+                placed: drives.placed,
+                bank: (drives.bank + away).min(MOST_BANKED),
+                velocity: drives.velocity,
+                pace,
+                quiet: drives.quiet.saturating_add(ticks),
+                heard: last,
+                leap,
+            }),
+        };
+        self.all.insert(drives.id, parked);
+        self.drivers.insert(player, drives.id);
+        true
+    }
+
     /// Takes the motion of the driver, or keeps the ride where it was and says so with a new `placed`.
-    fn drive(&mut self, world: &World, number: usize, motion: Option<Motion>, tick: Tick) {
-        let parked = &mut self.all[number];
+    fn drive(&mut self, world: &World, ride: EntityId, motion: Option<Motion>, tick: Tick) {
+        let Some(parked) = self.all.get_mut(&ride) else {
+            return;
+        };
         let Some(seat) = &mut parked.seat else {
             return;
         };
         seat.bank = (seat.bank + 1.0).min(MOST_BANKED);
         seat.leap.lasts(TICK);
         parked.from = None;
+        seat.quiet = seat.quiet.saturating_add(1);
         let Some(mut motion) = motion.filter(|motion| motion.placed == seat.placed) else {
-            seat.pace = toward(seat.pace, Vec3::default());
+            seat.pace = toward(seat.pace, Vec3::default(), 1);
             if tick.0 - seat.heard.0 >= STOPS_AFTER && !parked.slides {
                 parked.at.state.velocity = Vec3::default();
             }
@@ -528,7 +663,10 @@ impl Rides {
                 (to.y - was.y) / TICK,
                 (to.z - was.z) / TICK,
             );
-            seat.pace = toward(seat.pace, went);
+            let over = f32::from(seat.quiet);
+            let average = Vec3::new(went.x / over, went.y / over, went.z / over);
+            seat.pace = toward(seat.pace, average, seat.quiet);
+            seat.quiet = 0;
             parked.at.state.position = to;
             parked.at.state.velocity =
                 believed(motion.velocity, seat.pace, parked.at.ride.top_speed);
@@ -552,13 +690,16 @@ impl Rides {
             }
             seat.velocity = parked.at.state.velocity;
             seat.pace = Vec3::default();
+            seat.quiet = 0;
             seat.placed = tick;
         }
     }
 
     /// The ride stands, with nobody aboard.
-    fn release(&mut self, number: usize, tick: Tick) {
-        let parked = &mut self.all[number];
+    fn release(&mut self, ride: EntityId, tick: Tick) {
+        let Some(parked) = self.all.get_mut(&ride) else {
+            return;
+        };
         parked.at.state.velocity = Vec3::default();
         parked.left = tick;
         // It falls, or comes to rest on its springs.
@@ -573,12 +714,12 @@ impl Rides {
         &mut self,
         world: &World,
         body: Body,
-        number: usize,
+        ride: EntityId,
         player: &mut Player,
         tick: Tick,
     ) {
-        self.release(number, tick);
-        let parked = &self.all[number];
+        self.release(ride, tick);
+        let parked = &self.all[&ride];
         let aside = parked.at.ride.width / 2.0 + body.radius() + BESIDE;
         let past = parked.at.ride.length / 2.0 + body.radius() + BESIDE;
         // Who is out in the air does not fall with the ride.
@@ -599,34 +740,53 @@ impl Rides {
     }
 
     /// Takes the rides that were left long ago back to their places, once nothing that stays stands there. Those that
-    /// stand in each other's places go together.
+    /// stand in each other's places go together. One from another zone is no more, and a new one stands where one went to
+    /// another zone long ago.
     fn go_home(&mut self, tick: Tick) {
-        let mut going: Vec<usize> = (0..self.all.len())
-            .filter(|&number| {
-                let parked = &self.all[number];
-                parked.seat.is_none()
-                    && tick.0 - parked.left.0 >= GOES_HOME_AFTER
-                    && parked.at.state != parked.home
-            })
+        let long_ago = |since: Tick| tick.0 - since.0 >= GOES_HOME_AFTER;
+        self.all.retain(|_, parked| {
+            parked.home.is_some() || parked.seat.is_some() || !long_ago(parked.left)
+        });
+        let mut going: BTreeMap<EntityId, RideState> = self
+            .all
+            .iter()
+            .filter(|(_, parked)| parked.seat.is_none() && long_ago(parked.left))
+            .filter_map(|(&id, parked)| Some((id, parked.home?)))
+            .filter(|(id, home)| self.all[id].at.state != *home)
             .collect();
         loop {
-            let free = |&number: &usize| {
-                let (home, length) = (
-                    self.all[number].home.position,
-                    self.all[number].at.ride.length,
-                );
-                (0..self.all.len())
-                    .filter(|other| !going.contains(other))
-                    .all(|other| !self.all[other].near(home, length))
+            let stays = |home: &RideState, length: f32| {
+                let mut others = self.all.iter().filter(|(id, _)| !going.contains_key(id));
+                others.all(|(_, other)| !other.near(home.position, length))
             };
-            let still: Vec<usize> = going.iter().copied().filter(free).collect();
+            let free = |(id, home): (&EntityId, &RideState)| {
+                stays(home, self.all[id].at.ride.length).then_some((*id, *home))
+            };
+            let still: BTreeMap<EntityId, RideState> = going.iter().filter_map(free).collect();
             if still.len() == going.len() {
                 break;
             }
             going = still;
         }
-        for number in going {
-            self.all[number].at.state = self.all[number].home;
+        for (id, home) in going {
+            if let Some(parked) = self.all.get_mut(&id) {
+                parked.at.state = home;
+            }
+        }
+        let free = |all: &BTreeMap<EntityId, Parked>, empty: &Empty| {
+            let mut all = all.values();
+            all.all(|other| !other.near(empty.home.position, empty.ride.length))
+        };
+        let mut at = 0;
+        while at < self.empty.len() {
+            if long_ago(self.empty[at].since) && free(&self.all, &self.empty[at]) {
+                let Empty {
+                    ride, seed, home, ..
+                } = self.empty.remove(at);
+                self.add(Parked::standing(ride, seed, home));
+            } else {
+                at += 1;
+            }
         }
     }
 }

@@ -36,6 +36,11 @@ impl Others {
             .filter_map(|states| states.last().map(|&(_, state)| state))
     }
 
+    /// One, as last shown.
+    pub(crate) fn get(&self, id: EntityId) -> Option<EntityState> {
+        self.0.get(&id)?.last().map(|&(_, state)| state)
+    }
+
     /// Where each body stood at `seen`.
     pub(crate) fn at(&self, seen: Tick) -> impl Iterator<Item = (EntityId, Vec3)> + '_ {
         self.0

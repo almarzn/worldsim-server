@@ -2,7 +2,15 @@
 
 use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
 
-use crate::{Blow, Input, Said, Traveller, Walker};
+use crate::{Blow, Drives, Input, Said, Traveller, Walker};
+
+/// A ride that a player on foot wants to get in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    Here,
+    /// Another zone has it.
+    Elsewhere(EntityId),
+}
 
 /// The entities of a zone, one tick at a time. [`crate::Server`] tells the gateways about them, and [`crate::Link`] the
 /// slow modules. The same calls give the same answers (rule 23).
@@ -34,14 +42,18 @@ pub trait Kernel {
     /// Whether this player is in the world of this kernel now.
     fn has_player(&self, player: EntityId) -> bool;
 
-    /// All that it knows of a player on foot, to save it. `None` for one that is not here.
+    /// All that it knows of a player, to save it: one that comes back from its record is on foot. `None` for one that is
+    /// not here.
     fn traveller(&self, player: EntityId) -> Option<Traveller>;
 
-    /// Takes a player out, to hand it to another zone. `None` if it is not here, or if it is aboard a ride: rides stay.
-    fn release(&mut self, player: EntityId) -> Option<Traveller>;
+    /// Takes a player out, to hand it to another zone, together with the ride that it drives. `None` if it is not here.
+    fn release(&mut self, player: EntityId) -> Option<(Traveller, Option<Drives>)>;
 
-    /// Puts a player where it was, from the next tick on.
-    fn admit(&mut self, player: EntityId, traveller: Traveller);
+    /// Puts a player where it was, from the next tick on, at the wheel of what it drove.
+    fn admit(&mut self, player: EntityId, traveller: Traveller, drives: Option<Drives>);
+
+    /// The ride that this player wants to get in, and is beside.
+    fn wants(&self, player: EntityId) -> Option<Wanted>;
 
     /// Those that left in the last tick because they said nothing, each as it was. The next tick drops what nobody took.
     fn take_left(&mut self) -> Vec<(EntityId, Traveller)>;

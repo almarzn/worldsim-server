@@ -338,7 +338,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees and hears nothing, so it never knows what happened around it at that moment. A hit is not lost, see below.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
-**Written so far: players on foot, each one alone in its group.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. A player sees both sides, because the gateway listens to both zones, and shots cross the line, see below. Nobody can take a ride of the other zone. A player who drives stays with its zone wherever it goes, and crosses once it is on foot.
+**Written so far: players, each one alone in its group, with the ride that they drive.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. A player sees both sides, because the gateway listens to both zones, and shots cross the line, see below.
 
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
@@ -356,9 +356,19 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 What ghosts do not do yet:
 
-- **Rides go through the rides of the other zone**, those of players as well as those of the traffic. Nobody can take a ride of the other zone.
-- **A player who drives more than 150 m past the line cannot hit those of the other zone there.** The driver stays with its own zone, which hears nothing from that far away. This ends when rides cross as well.
+- **Rides go through the rides of the other zone**, those of players as well as those of the traffic. A driver does run over those on foot, and the harm goes there as a hit.
 - **A player who sends nothing for 10 s leaves the world.** A hit that arrives after that takes no health, as for any target that is gone.
+
+**A ride crosses with its driver**, in the same handover. It keeps its ID, the `placed` of its last decision and the bank of its driver, so the driver feels nothing. The handover says which seed the universe made the ride from, since every zone has the same universe.
+
+- **The store never hears of a ride.** A driver who comes back after a crash is on foot. Its last save can be older than the moment when it got out, and someone else may have driven the ride away since: it would be there twice.
+- **A new server gives its rides new IDs.** Those of the server before it can still be in another zone.
+- **To get in a ride of the other zone, a player goes to that zone first.** Its own zone hands it over once it is within 8 m of the ride. From there on, that zone decides, as for any ride. As long as the player wants to get in and is that near, it stays with the zone of the ride, even 75 m past the line.
+- **A ride that is left in another zone disappears after 2 min.** At home, a ride goes back to its place then. When a ride leaves for another zone, a new one stands at its place after the same time, unless it came back before.
+- **Who was run over is hit once.** The handover says whom the ride still touches. And someone of the other zone whose pictures are lost still counts as touched for 1 s.
+- **A lost answer of the store puts the driver on foot**, and the ride is gone. The zone cannot tell whether it or the server before it took the handover, so it loads the record.
+
+The model is `proofs/ride`.
 
 **In one zone, today**, a shot is applied at once, so there is no such message yet:
 
@@ -723,7 +733,7 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 **Which ride a player wants to be in is a wish**, like a walk. A device that has not said it changes nothing, so a player who changes device stays at the wheel. A client that sees the zone put its player out stops asking.
 
-The model is `proofs/driving`. Rides do not change zone yet.
+The model is `proofs/driving`. How a ride changes zone is in [Crossing a border](#crossing-a-border).
 
 ### Crashes
 
@@ -735,7 +745,7 @@ Two clients each see the other ride a little late. If each worked out the crash 
 2. A driver gets a new `placed`, as after a correction, so what it sent before the crash moves nothing.
 3. A ride that was hit slides, slower and slower, up to the next wall, or until its driver moves it again.
 4. A ride of the traffic keeps its place on its lane, so that nobody else takes it. It slides, stands for 3 s, goes back the way it came at 2 m/s and drives on. It waits for its way to be free, but for 20 s at most: two of them could wait for each other for ever.
-5. A driver says how fast it goes. The zone only believes it if that fits where its last motions led, and otherwise takes the speed that they give. So nobody makes up a crash, or hides one.
+5. A driver says how fast it goes. The zone only believes it if that fits where its last motions led, and otherwise takes the speed that they give. The first motion after a silence counts for all of that time, not for one tick. So nobody makes up a crash, or hides one.
 
 **The client of a driver shows the crash at once.** It works out the same thing for its own ride, sends the motion that led there, and waits for the answer of the zone for 400 ms at most. While its player drives, it draws the other rides where they should be by now instead of 100 ms ago. Otherwise the player would run into what it does not see yet.
 

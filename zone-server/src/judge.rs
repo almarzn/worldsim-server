@@ -48,17 +48,17 @@ const DROPS: f32 = 1000.0;
 /// How high a ride can be: thrown up from where it last touched the ground, and pulled down by gravity since.
 #[derive(Clone, Copy, Debug)]
 pub struct Leap {
-    from: f32,
+    pub(crate) from: f32,
     /// Meters per second.
-    up: f32,
+    pub(crate) up: f32,
     /// Seconds.
-    since: f32,
+    pub(crate) since: f32,
     /// How fast the ride really goes, by how far its motions led, in meters per second.
-    pace: f32,
+    pub(crate) pace: f32,
     /// Seconds since its last motion.
-    quiet: f32,
+    pub(crate) quiet: f32,
     /// Seconds left in which a crash can still throw it up.
-    thrown: f32,
+    pub(crate) thrown: f32,
 }
 
 impl Leap {

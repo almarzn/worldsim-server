@@ -1,17 +1,19 @@
 //! What goes with a player from one zone to another, and into the store.
 
 use prost::Message;
-use worldsim_core::{EntityId, Health, Shot, ShotNumber, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, Health, KindId, Lean, RideState, Shot, ShotNumber, StanceId, Tick, Vec3, Wish,
+};
 use worldsim_snapshots::Epoch;
 
-use crate::hits::Taken;
+use crate::{Drives, Leap, hits::Taken};
 
 /// The generated protobuf types.
 pub(crate) mod proto {
     include!(concat!(env!("OUT_DIR"), "/worldsim.zone.v1.rs"));
 }
 
-/// All that a zone knows of a player on foot (`CarryInput` and `CarryLoad` of `proofs/gateway`).
+/// All that a zone knows of a player, but for what it drives (`CarryInput` and `CarryLoad` of `proofs/gateway`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Traveller {
     pub position: Vec3,
@@ -173,13 +175,14 @@ impl Traveller {
 }
 
 /// A player on its way to another zone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Handover {
     pub(crate) entity: EntityId,
     pub(crate) epoch: Epoch,
     /// The last tick at which the zone before showed it.
     pub(crate) frozen_at: Tick,
     pub(crate) traveller: Traveller,
+    pub(crate) drives: Option<Drives>,
 }
 
 impl Handover {
@@ -189,6 +192,7 @@ impl Handover {
             epoch: self.epoch.0,
             frozen_at: self.frozen_at.0,
             traveller: Some(self.traveller.to_proto()),
+            drives: self.drives.as_ref().map(drives_to_proto),
         }
         .encode_to_vec()
     }
@@ -200,8 +204,93 @@ impl Handover {
             epoch: Epoch(from.epoch),
             frozen_at: Tick(from.frozen_at),
             traveller: Traveller::from_proto(from.traveller?)?,
+            drives: match from.drives {
+                Some(drives) => Some(drives_from_proto(&drives)?),
+                None => None,
+            },
         })
     }
+}
+
+fn drives_to_proto(drives: &Drives) -> proto::Drives {
+    let Drives { state, leap, .. } = drives;
+    proto::Drives {
+        id: drives.id.0,
+        seed: drives.seed,
+        position: Some(to_point(state.position)),
+        velocity: Some(to_point(state.velocity)),
+        heading: state.heading,
+        pitch: state.lean.pitch,
+        roll: state.lean.roll,
+        slides: drives.slides,
+        at: drives.at.0,
+        leaves: drives.leaves,
+        placed: drives.placed.0,
+        bank: drives.bank,
+        last_velocity: Some(to_point(drives.velocity)),
+        pace: Some(to_point(drives.pace)),
+        quiet: drives.quiet.into(),
+        leap: Some(proto::Leap {
+            from: leap.from,
+            up: leap.up,
+            since: leap.since,
+            pace: leap.pace,
+            quiet: leap.quiet,
+            thrown: leap.thrown,
+        }),
+        touches: drives.touches.iter().map(|id| id.0).collect(),
+    }
+}
+
+fn drives_from_proto(from: &proto::Drives) -> Option<Drives> {
+    let leap = from.leap?;
+    let numbers = [
+        from.heading,
+        from.pitch,
+        from.roll,
+        from.bank,
+        leap.from,
+        leap.up,
+        leap.since,
+        leap.pace,
+        leap.quiet,
+        leap.thrown,
+    ];
+    if !numbers.iter().all(|number| number.is_finite()) {
+        return None;
+    }
+    Some(Drives {
+        id: EntityId(from.id),
+        seed: from.seed,
+        state: RideState {
+            // The universe says it, from the seed.
+            kind: KindId::default(),
+            position: from_point(from.position)?,
+            velocity: from_point(from.velocity)?,
+            heading: from.heading,
+            lean: Lean {
+                pitch: from.pitch,
+                roll: from.roll,
+            },
+        },
+        slides: from.slides,
+        at: Tick(from.at),
+        leaves: from.leaves,
+        placed: Tick(from.placed),
+        bank: from.bank,
+        velocity: from_point(from.last_velocity)?,
+        pace: from_point(from.pace)?,
+        quiet: from.quiet.try_into().ok()?,
+        leap: Leap {
+            from: leap.from,
+            up: leap.up,
+            since: leap.since,
+            pace: leap.pace,
+            quiet: leap.quiet,
+            thrown: leap.thrown,
+        },
+        touches: from.touches.iter().copied().map(EntityId).collect(),
+    })
 }
 
 fn to_point(at: Vec3) -> proto::Point {

@@ -14,7 +14,7 @@ use worldsim_world_messages::{Delivery, Ticket};
 use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
 
 use crate::{
-    Input, Kernel, Taken, Traveller,
+    Drives, Input, Kernel, Taken, Traveller, Wanted,
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
     traveller::Handover,
@@ -89,9 +89,15 @@ struct Here {
 enum Outside {
     /// The store has let it in. Its next input makes it appear.
     New,
-    /// Its neighbor still showed it at this tick, so it appears after it.
-    Arriving(Traveller, Tick),
+    Arriving(Box<Arriving>),
     Asleep(Traveller),
+}
+
+struct Arriving {
+    traveller: Traveller,
+    /// Its neighbor still showed it at this tick, so it appears after it.
+    shown: Tick,
+    drives: Option<Drives>,
 }
 
 enum Asked {
@@ -161,11 +167,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             let Copy::Here(here) = &mut entry.copy else {
                 continue;
             };
-            if let Some(Outside::Arriving(_, shown)) = here.outside
-                && shown < next
-                && let Some(Outside::Arriving(traveller, _)) = here.outside.take()
+            if let Some(Outside::Arriving(arriving)) = &here.outside
+                && arriving.shown < next
+                && let Some(Outside::Arriving(arriving)) = here.outside.take()
             {
-                kernel.admit(id, traveller);
+                kernel.admit(id, arriving.traveller, arriving.drives);
             }
         }
         let mut asked = 0;
@@ -195,7 +201,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         .asleep_since
                         .is_none_or(|since| input.seen >= since);
                     if back && let Some(Outside::Asleep(traveller)) = here.outside.take() {
-                        kernel.admit(id, traveller.awake(next));
+                        kernel.admit(id, traveller.awake(next), None);
                     }
                     back
                 }
@@ -344,7 +350,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     Some(Asked::Arrive(handover, delivery)) => {
                         let traveller = handover.traveller;
                         let (saved, connection) = (traveller.encode(), traveller.connection);
-                        let outside = Outside::Arriving(traveller, handover.frozen_at);
+                        let outside = Outside::Arriving(Box::new(Arriving {
+                            traveller,
+                            shown: handover.frozen_at,
+                            drives: handover.drives,
+                        }));
                         self.put(
                             entity,
                             Here::new(handover.epoch, saved, connection, outside),
@@ -379,11 +389,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     if traveller.asleep_since.is_some() {
                         Outside::Asleep(traveller)
                     } else {
-                        Outside::Arriving(traveller, Tick(0))
+                        Outside::Arriving(Box::new(Arriving {
+                            traveller,
+                            shown: Tick(0),
+                            drives: None,
+                        }))
                     }
                 };
                 let connection = match &outside {
-                    Outside::Arriving(traveller, _) => traveller.connection,
+                    Outside::Arriving(arriving) => arriving.traveller.connection,
                     Outside::New | Outside::Asleep(_) => 0,
                 };
                 kernel.release(entity);
@@ -512,15 +526,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 here.outside = Some(Outside::Asleep(traveller.asleep(tick)));
             }
         }
-        let players: Vec<(EntityId, Vec3, u64, bool)> = kernel
+        let players: Vec<(EntityId, Vec3, u64)> = kernel
             .walkers()
             .filter_map(|walker| {
                 let connection = walker.controlled?.connection;
                 let state = walker.state;
-                Some((state.id, state.position, connection, state.aboard.is_some()))
+                Some((state.id, state.position, connection))
             })
             .collect();
-        for (id, position, connection, aboard) in players {
+        for (id, position, connection) in players {
             let Some(entry) = self.entries.get_mut(&id) else {
                 continue;
             };
@@ -531,12 +545,25 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             if entry.asked.is_some() {
                 continue;
             }
-            let crosses = crosses_to(self.layout.as_ref(), self.zone, position);
-            if let Some(to) = crosses.filter(|_| !aboard) {
+            let layout = self.layout.as_ref();
+            // To get in a ride, it goes to the zone that has the ride, or stays with it.
+            let crosses = match kernel.wants(id) {
+                Some(Wanted::Here) => None,
+                Some(Wanted::Elsewhere(ride)) => self.shown_by.get(&ride).map(|&(_, zone)| zone),
+                None => crosses_to(layout, self.zone, position),
+            };
+            if let Some(to) = crosses {
                 let epoch = here.epoch.next();
-                if let Some(mut traveller) = kernel.release(id) {
+                if let Some((mut traveller, drives)) = kernel.release(id) {
                     traveller.taken = std::mem::take(&mut here.taken);
-                    self.hand_over(to, id, epoch, tick, traveller);
+                    let handover = Handover {
+                        entity: id,
+                        epoch,
+                        frozen_at: tick,
+                        traveller,
+                        drives,
+                    };
+                    self.hand_over(to, &handover);
                 }
                 continue;
             }
@@ -554,27 +581,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         self.save_the_sleepers(tick);
     }
 
-    fn hand_over(
-        &mut self,
-        to: ZoneId,
-        entity: EntityId,
-        epoch: Epoch,
-        frozen_at: Tick,
-        traveller: Traveller,
-    ) {
-        let handover = Handover {
-            entity,
-            epoch,
-            frozen_at,
-            traveller,
-        };
+    fn hand_over(&mut self, to: ZoneId, handover: &Handover) {
         let message = MustArrive::Handover(Edge {
             from: self.zone,
             to,
             payload: handover.encode(),
         });
-        // Only a message too large for any bus is refused, and a player is a few hundred bytes.
+        // Only a message too large for any bus is refused, and a player is under a kilobyte.
         if let Ok(ticket) = self.bus.send_until_acknowledged(message) {
+            let Handover { entity, epoch, .. } = *handover;
             self.leaving.insert(ticket, entity);
             self.entries.entry(entity).or_default().copy = Copy::Frozen { epoch, ticket };
         }
@@ -645,9 +660,8 @@ impl Here {
     fn new(epoch: Epoch, saved: Vec<u8>, connection: u64, mut outside: Outside) -> Self {
         let taken = match &mut outside {
             Outside::New => Taken::default(),
-            Outside::Arriving(traveller, _) | Outside::Asleep(traveller) => {
-                std::mem::take(&mut traveller.taken)
-            }
+            Outside::Arriving(arriving) => std::mem::take(&mut arriving.traveller.taken),
+            Outside::Asleep(traveller) => std::mem::take(&mut traveller.taken),
         };
         Self {
             taken,

@@ -23,6 +23,7 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
 | `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of the deciding server breaks this in two ways that the design accepts | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
+| `ride/` | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost until a server crashes | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
 | `case-level/` | How bad a case is outlives the module that decided it, even when the cause is too old to be read again | A new instance reads 4 steps back, notes every 2 steps, an outage of 2 steps, 3 restarts, 14 steps |
@@ -173,6 +174,11 @@ Each variant removes one precaution:
 | `broken-no-note` | A module without a database notes in the stream how bad a case is | A new instance takes it for a lesser one |
 | `broken-noted-once` | It notes it again from time to time | The same, later |
 | `broken-noted-too-late` | The time between two notes, plus an outage, is less than what a new instance reads again | The same |
+| `broken-left-behind` | A ride leaves the world of its zone together with its driver | The driver of a ride is in another zone |
+| `broken-driver-alone` | The handover says that the player was at the wheel | The ride is gone |
+| `broken-takes-again` | A zone ignores a handover that the store already knows | A repeated message brings the ride back a second time |
+| `broken-record-has-ride` | The store never hears of a ride | A driver comes back at the wheel of a ride that someone else has |
+| `broken-same-ids` | A new server gives its rides new IDs | Two zones have a ride with the same ID |
 | `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
 | `broken-old-state` | After the answer, only states of the other ride as new as the answer count | An older state shows a crash that is over, and it counts again |
 | `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
