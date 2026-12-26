@@ -32,12 +32,14 @@ const LEAP_SLACK: f32 = 0.3;
 const LATE: f32 = 0.5;
 /// A slope throws a ride up if it is this long, in meters. The ground this far back tells, so a kerb throws little.
 const RUN_UP: [f32; 2] = [1.0, 2.0];
+/// How long a ride must go at a speed until it counts whole, in seconds.
+const PACE_OVER: f32 = 0.2;
 /// How fast a ride can lose speed, in meters per second, per second: one whose motion is late did not stop.
 const SLOWS: f32 = 10.0;
 /// The overlap with a wall that still counts as touching, in meters: what is on the wire is rounded.
 const SCRAPE: f32 = 0.05;
 /// How much higher or lower than its middle a corner of a ride can stand at the top of a ledge, in meters.
-const CREST: f32 = 0.25;
+pub(crate) const CREST: f32 = 0.25;
 /// How far the ground may go up and down from one place on the way to the next, in meters. They are a quarter of the
 /// width of the ride apart, so it climbs any ground flat enough to stand on, but not onto a low wall.
 pub(crate) const CLIMBS: f32 = 0.5;
@@ -64,7 +66,7 @@ impl Leap {
     pub fn new(state: &RideState) -> Self {
         Self {
             from: state.position.z,
-            up: state.velocity.z.max(0.0) + SPRINGS,
+            up: SPRINGS,
             since: 0.0,
             pace: 0.0,
             quiet: 0.0,
@@ -93,20 +95,25 @@ impl Leap {
         self.thrown = (self.thrown - time).max(0.0);
     }
 
-    /// Notes a motion that leads `far`, and claims a speed.
+    /// Notes a motion that leads `far`, and claims a speed. One long motion does not make a ride fast.
     fn goes(&mut self, far: f32, claims: f32) {
-        let real = far / self.quiet.max(TICK);
+        let time = self.quiet.max(TICK);
+        let share = (time / PACE_OVER).min(1.0);
+        let real = self.pace + (far / time - self.pace) * share;
         self.pace = real.max(self.pace - SLOWS * self.quiet).min(claims);
         self.quiet = 0.0;
     }
 
     /// It is on ground at the height `at`, which goes up by `slope` meters for each meter on. What threw it up before
     /// still does, less what gravity took: it does not stop at the top of a ramp.
-    fn touches(&mut self, at: f32, slope: f32) {
+    fn touches(&mut self, at: f32, slope: f32, quiet: f32) {
         let throws = if self.thrown > 0.0 { THROWS } else { 0.0 };
         let still = self.up - GRAVITY * self.since;
         self.up = still.max(slope * self.pace + SPRINGS + throws);
-        self.from = at;
+        // The way between two motions is a straight line, and a ride that flew was over it by this much at most. On flat
+        // ground it did not fly.
+        let sags = GRAVITY / 8.0 * quiet * quiet;
+        self.from = at + sags.min((self.up - SPRINGS).max(0.0));
         self.since = 0.0;
     }
 
@@ -232,7 +239,10 @@ fn leads_to(
         .map(|velocity| velocity.x.hypot(velocity.y))
         .into_iter()
         .fold(0.0, f32::max);
+    // The time since the last motion went by on the way, not before it.
+    let quiet = leap.quiet;
     leap.goes(far, claims);
+    leap.since -= quiet;
     let slope = |at: Vec3| {
         if far > 0.0 {
             slope(collisions, at, (east / far, north / far))
@@ -256,6 +266,7 @@ fn leads_to(
     let mut step = 1.0;
     while step <= steps {
         let share = step / steps;
+        leap.since += quiet / steps;
         let next = Vec3::new(was.x + east * share, was.y + north * share, last.z);
         // Over a ledge, it can go back up onto the edge.
         let over_a_ledge =
@@ -269,7 +280,7 @@ fn leads_to(
         let z = if flies {
             says
         } else {
-            leap.touches(stands, slope(Vec3 { z: stands, ..next }));
+            leap.touches(stands, slope(Vec3 { z: stands, ..next }), quiet);
             stands
         };
         // Along the ground, not straight from start to end: a ride goes over the top of a ramp, not through it.
@@ -278,8 +289,22 @@ fn leads_to(
         if collisions.first_hit(over(last), over(next)).is_some() {
             return None;
         }
+        // Nor does it go up through what is over it.
+        let top = |at: Vec3, z: f32| Vec3 {
+            z: z + ride.height,
+            ..at
+        };
+        let rises = says.max(z);
+        if flies
+            && rises > high
+            && collisions
+                .first_hit(top(last, high), top(next, rises))
+                .is_some()
+        {
+            return None;
+        }
         last = Vec3 { z, ..next };
-        high = says.max(z);
+        high = rises;
         if !clear(world, &thin, last, motion.heading) {
             return None;
         }

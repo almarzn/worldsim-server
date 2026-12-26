@@ -7,7 +7,7 @@ use worldsim_core::{Lean, Ride, RideState, TICKS_PER_SECOND, Vec3};
 
 use crate::{
     World,
-    judge::{CLIMBS, GRAVITY, clear, ends, flies, hangs},
+    judge::{CLIMBS, CREST, GRAVITY, clear, ends, flies, hangs},
     walk::on_ground_within,
 };
 
@@ -280,11 +280,24 @@ pub(crate) fn falls(world: &World, placed: &mut Placed) {
         ..over
     };
     let ground = collisions.first_hit(over, next).map(|hit| hit.point.z);
-    let edge = || ends(collisions, ride, next, state.heading);
+    // All the way down: a fast fall must not miss the top of what its corners land on.
+    let edge = || {
+        let mut z = at.z;
+        loop {
+            z = (z - 2.0 * CREST).max(next.z);
+            let found = ends(collisions, ride, Vec3 { z, ..next }, state.heading);
+            if found.is_some() || z <= next.z {
+                return found;
+            }
+        }
+    };
+    let lands = if velocity.z <= 0.0 {
+        [ground, edge()].into_iter().flatten().reduce(f32::max)
+    } else {
+        None
+    };
     state.position = next;
-    if velocity.z <= 0.0
-        && let Some(z) = ground.or_else(edge)
-    {
+    if let Some(z) = lands {
         state.position.z = z;
         velocity.z = 0.0;
         state.lean = Lean::default();

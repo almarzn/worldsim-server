@@ -217,26 +217,6 @@ fn a_ride_hit_in_the_air_falls_beside_the_other() {
     assert_eq!(speed(&ride), 0.0);
 }
 
-/// Ground that goes up and down from west to east, by the points that `rows` gives, with blocks `tall` meters high.
-fn uneven(rows: &[(f32, f32)], blocks: &[Block], tall: f32) -> World {
-    let vertices = rows
-        .iter()
-        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
-        .collect();
-    let last = u32::try_from(rows.len()).expect("a few rows") - 1;
-    let triangles = (0..last)
-        .map(|row| row * 2)
-        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
-        .collect();
-    let ground = Geometry {
-        ground: Mesh::new(vertices, triangles).expect("a mesh"),
-        obstacles: blocks.iter().map(|block| block.up_to(tall)).collect(),
-    };
-    let mut world = world(&ground, walker());
-    world.lanes = road();
-    world
-}
-
 /// The height of the ground at `x`, and its slope.
 fn under(rows: &[(f32, f32)], x: f32) -> (f32, f32) {
     let ends = rows
@@ -250,7 +230,7 @@ fn under(rows: &[(f32, f32)], x: f32) -> (f32, f32) {
 /// A point that gains speed up to `top`, follows the ground, and flies as soon as it drops away. Gives where the zone
 /// refuses it, if it does before `until`.
 fn honest(rows: &[(f32, f32)], top: f32, until: f32) -> Option<Vec3> {
-    let mut game = Game::within(uneven(rows, &[], 1.0), Box::new(Roads), 1);
+    let mut game = Game::within(uneven(rows, Vec::new()), Box::new(Roads), 1);
     fly(&mut game, rows, top, until)
 }
 
@@ -379,15 +359,6 @@ fn a_ride_that_only_claims_to_be_fast_does_not_leap() {
 
 #[test]
 fn a_ride_that_falls_onto_an_edge_can_drive_away() {
-    let rows = |top: f32| {
-        [
-            (-420.0, 0.0),
-            (50.0, 0.0),
-            (LIP, top),
-            (LIP + 0.02, 0.0),
-            (420.0, 0.0),
-        ]
-    };
     // A thin wall across, then a block under one side.
     let across = Block::new((70.0, 10.0), (0.1, 3.0), 0.0);
     let beside = Block::new((80.0, 13.4), (8.0, 3.0), 0.0);
@@ -397,8 +368,8 @@ fn a_ride_that_falls_onto_an_edge_can_drive_away() {
         (beside, 1.6, 4.2, 28.0, 82.0),
         (beside, 2.2, 4.2, 28.0, 82.0),
     ] {
-        let rows = rows(top);
-        let mut game = Game::within(uneven(&rows, &[block], tall), Box::new(Roads), 1);
+        let rows = ramp_rows(top, 0.02);
+        let mut game = Game::within(uneven(&rows, vec![block.up_to(tall)]), Box::new(Roads), 1);
         assert_eq!(fly(&mut game, &rows, speed, silent), None);
         assert!(game.state(RIDE).position.z > tall);
         game.wait(Some(RIDE), 3 * SECOND);
@@ -434,5 +405,171 @@ fn a_correction_on_the_ground_puts_a_ride_on_its_wheels() {
         let input = game.input(DRIVER, Some(RIDE), motion);
         game.step(&[input]);
         assert_eq!(game.state(RIDE).lean, leans);
+    }
+}
+
+#[test]
+fn crashes_do_not_lift_a_ride_that_says_it_goes_up() {
+    let mut game = Game::new(2);
+    let other = EntityId(FIRST_PARKED + 1);
+    game.board(DRIVER, RIDE);
+    let target = game.state(other).position;
+    let gap = f32::midpoint(
+        length_of(game.state(RIDE).kind),
+        length_of(game.state(other).kind),
+    );
+    let y = game.state(RIDE).position.y;
+    game.take_to(RIDE, Vec3::new(-20.0, y, 0.0), 0.0);
+    game.take_to(RIDE, Vec3::new(-20.0, target.y, 0.0), 0.0);
+    let behind = Vec3::new(target.x - gap - 0.5, target.y, 0.0);
+    game.take_to(RIDE, behind, 0.0);
+    game.wait(Some(RIDE), 10);
+    let up = Vec3::new(0.0, 0.0, 100.0);
+    let mut crashes = 0;
+    for _ in 0..20 {
+        let (at, its) = (game.state(RIDE).position, game.state(other).position);
+        let placed = game.placed(DRIVER);
+        let x = (at.x + 0.6).min(its.x - gap + 0.6);
+        game.say(RIDE, Vec3 { x, ..at }, up, 0.0);
+        crashes += u32::from(game.placed(DRIVER) != placed);
+    }
+    assert!(crashes > 3, "{crashes}");
+    let (at, placed) = (game.state(RIDE).position, game.placed(DRIVER));
+    let mut highest = at.z;
+    loop {
+        let higher = Vec3 {
+            z: highest + 0.5,
+            ..at
+        };
+        game.say(RIDE, higher, up, 0.0);
+        if game.placed(DRIVER) != placed {
+            break;
+        }
+        highest += 0.5;
+        assert!(highest < 3.0, "it climbs without end");
+    }
+}
+
+#[test]
+fn a_ride_that_stood_does_not_leap_after_one_long_motion() {
+    let mut game = ramp_with(1);
+    game.board(DRIVER, RIDE);
+    game.take_to(RIDE, Vec3::new(60.0, 10.0, 0.0), 0.0);
+    let at = game.state(RIDE).position;
+    let mut claims = Vec3::default();
+    for _ in 0..120 {
+        claims.x = (claims.x + 0.25).min(TOP_SPEED);
+        game.say(RIDE, at, claims, 0.0);
+    }
+    let placed = game.placed(DRIVER);
+    game.say(RIDE, Vec3::new(61.5, 10.0, TOP * 11.5 / 12.0), claims, 0.0);
+    assert_eq!(game.placed(DRIVER), placed);
+    game.say(RIDE, Vec3::new(62.3, 10.0, 3.9), claims, 0.0);
+    assert_ne!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn a_late_ride_goes_over_a_crest() {
+    let rows = [
+        (-420.0, 0.0),
+        (42.0, 0.0),
+        (62.0, 3.0),
+        (82.0, 0.0),
+        (420.0, 0.0),
+    ];
+    // The way itself, tick by tick.
+    for speed in [14.0_f32, 22.0, 26.0] {
+        let mut game = Game::within(uneven(&rows, Vec::new()), Box::new(Roads), 1);
+        assert_eq!(fly(&mut game, &rows, speed, 40.0), None);
+        for late in [3_u8, 4, 6] {
+            for first in 0_u8..5 {
+                let mut game = Game::within(uneven(&rows, Vec::new()), Box::new(Roads), 1);
+                assert_eq!(fly(&mut game, &rows, speed, 61.0 - f32::from(first)), None);
+                let start = game.state(RIDE);
+                // It takes off at the crest, and packets stop on the way there.
+                let to_crest = (62.0 - start.position.x) / start.velocity.x;
+                let up = start.velocity.x * 0.15;
+                let placed = game.placed(DRIVER);
+                game.wait(Some(RIDE), late.into());
+                for tick in late + 1..=late + 4 {
+                    let since = f32::from(tick) * TICK - to_crest;
+                    let x = 62.0 + start.velocity.x * since;
+                    let flat = under(&rows, x).0;
+                    let thrown = 3.0 + up * since - GRAVITY / 2.0 * since * since;
+                    let z = if since > 0.0 { thrown.max(flat) } else { flat };
+                    let goes = Vec3::new(start.velocity.x, 0.0, up - GRAVITY * since.max(0.0));
+                    game.say(RIDE, Vec3::new(x, 10.0, z), goes, 0.0);
+                    assert_eq!(game.placed(DRIVER), placed, "{speed} {late} at {x} {z}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ride_does_not_go_up_through_a_deck() {
+    let corners = [(55.0, 0.0), (80.0, 0.0), (80.0, 20.0), (55.0, 20.0)];
+    let vertices = [3.7_f32, 3.85]
+        .into_iter()
+        .flat_map(|z| corners.map(|(x, y)| Vec3::new(x, y, z)))
+        .collect();
+    let faces = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let triangles = faces
+        .iter()
+        .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+        .collect();
+    let deck = Mesh::new(vertices, triangles).expect("a mesh");
+    let deck = Solid::new(deck).expect("closed");
+    let world = uneven(&ramp_rows(TOP, 0.02), vec![deck]);
+    let mut game = Game::within(world, Box::new(Roads), 1);
+    game.board(DRIVER, RIDE);
+    let start = at_the_lip(&mut game, 10.0, 28.0);
+    let placed = game.placed(DRIVER);
+    let above = Vec3 {
+        z: 3.98,
+        ..start.position
+    };
+    game.say(RIDE, above, start.velocity, 0.0);
+    assert_ne!(game.placed(DRIVER), placed);
+}
+
+#[test]
+fn a_ride_whose_driver_is_silent_just_above_the_ground_comes_to_rest_on_it() {
+    let mut game = ramp_with(1);
+    game.board(DRIVER, RIDE);
+    let start = at_the_lip(&mut game, 10.0, 20.0);
+    for tick in 1_u8.. {
+        let (at, velocity) = thrown(&start, f32::from(tick) * TICK);
+        game.say(RIDE, at, velocity, 0.0);
+        if at.z < 0.55 {
+            break;
+        }
+    }
+    let low = game.state(RIDE).position.z;
+    assert!(low > 0.05, "{low}");
+    game.wait(Some(RIDE), 20);
+    assert!(game.state(RIDE).position.z.abs() < 0.01);
+}
+
+#[test]
+fn a_ride_that_falls_on_a_gap_too_narrow_for_it_rests_on_top() {
+    let rows = ramp_rows(8.0, 0.02);
+    for tall in [1.0_f32, 1.6] {
+        let blocks = [-1.0, 1.0]
+            .map(|side| Block::new((80.0, 10.0 + side * 3.7), (15.0, 3.0), 0.0).up_to(tall));
+        for silent in [74.0, 78.0, 82.0] {
+            let mut game = Game::within(uneven(&rows, blocks.to_vec()), Box::new(Roads), 1);
+            assert_eq!(fly(&mut game, &rows, 20.0, silent), None);
+            game.wait(Some(RIDE), 80);
+            let rests = game.state(RIDE).position;
+            assert!((rests.z - tall).abs() < 0.01, "{tall} {rests:?}");
+        }
     }
 }

@@ -32,6 +32,8 @@ const STOPS_AFTER: u64 = TICKS_PER_SECOND / 2;
 /// Without a motion for up to this many ticks, others see a ride go on as it went. Motions leave at an even pace, but
 /// some ticks get none and others two: shown as they come, the ride would shake. Past that, it stands on screen.
 const GOES_ON: u64 = 4;
+/// A silent ride this far above the ground comes down onto it, in meters.
+const OFF_ITS_SPRINGS: f32 = 0.01;
 /// The most ticks that a driver can have in the bank.
 const MOST_BANKED: f32 = 10.0;
 /// A ride with nobody aboard for this long goes back to its place: 2 min.
@@ -480,7 +482,17 @@ impl Rides {
             seat.pace = toward(seat.pace, Vec3::default());
             if tick.0 - seat.heard.0 >= STOPS_AFTER && !parked.slides {
                 parked.at.state.velocity = Vec3::default();
-                parked.slides = flies(world.collisions.as_ref(), &parked.at);
+            }
+            if tick.0 - seat.heard.0 == STOPS_AFTER {
+                let mut rests = parked.at;
+                let at = rests.state.position;
+                if flies(world.collisions.as_ref(), &rests) {
+                    parked.slides = true;
+                } else if stands(world, &mut rests, at)
+                    && rests.state.position.z < at.z - OFF_ITS_SPRINGS
+                {
+                    parked.at = rests;
+                }
             }
             return;
         };

@@ -20,7 +20,7 @@ use worldsim_core::{
     Board, EntityId, EntityState, Lean, Motion, Ride, RideState, Shot, ShotNumber, Shots, StanceId,
     Tick, Traffic, Universe, Vec3, Wish,
 };
-use worldsim_navigation::{Geometry, Lanes, Mesh, Way};
+use worldsim_navigation::{Geometry, Lanes, Mesh, Solid, Way};
 use worldsim_urban_rules::{STANCES, Urban};
 use worldsim_zone_server::{
     Blocks, Blow, FIRST_PARKED, FIRST_RIDE, Following, Input, Judge, Leap, Limits, Simulation,
@@ -878,30 +878,43 @@ fn a_ride_climbs_no_sheer_wall() {
     assert!(game.refuses_leap(Vec3::new(54.0, 10.0, 9.0), north));
 }
 
+/// Ground that goes up and down from west to east, by the points that `rows` gives.
+fn relief(rows: &[(f32, f32)]) -> Mesh {
+    let vertices = rows
+        .iter()
+        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
+        .collect();
+    let last = u32::try_from(rows.len()).expect("a few rows") - 1;
+    let triangles = (0..last)
+        .map(|row| row * 2)
+        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
+        .collect();
+    Mesh::new(vertices, triangles).expect("a mesh")
+}
+
+fn uneven(rows: &[(f32, f32)], obstacles: Vec<Solid>) -> World {
+    let ground = Geometry {
+        ground: relief(rows),
+        obstacles,
+    };
+    let mut world = world(&ground, walker());
+    world.lanes = road();
+    world
+}
+
 /// The road goes up a ramp of 12 m, `top` high, and from 62 m down again within `drop` meters.
 fn ramp(top: f32, drop: f32) -> World {
-    let rows = [
+    uneven(&ramp_rows(top, drop), Vec::new())
+}
+
+fn ramp_rows(top: f32, drop: f32) -> [(f32, f32); 5] {
+    [
         (-420.0, 0.0),
         (50.0, 0.0),
         (62.0, top),
         (62.0 + drop, 0.0),
         (420.0, 0.0),
-    ];
-    let vertices = rows
-        .iter()
-        .flat_map(|&(x, z)| [Vec3::new(x, -30.0, z), Vec3::new(x, 30.0, z)])
-        .collect();
-    let triangles = (0..4)
-        .map(|row| row * 2)
-        .flat_map(|south| [[south, south + 2, south + 3], [south, south + 3, south + 1]])
-        .collect();
-    let ground = Geometry {
-        ground: Mesh::new(vertices, triangles).expect("a mesh"),
-        obstacles: Vec::new(),
-    };
-    let mut world = world(&ground, walker());
-    world.lanes = road();
-    world
+    ]
 }
 
 #[test]

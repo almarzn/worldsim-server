@@ -843,10 +843,10 @@ The first test is players at a constant speed: they must be seen at that same sp
 
 | Connection | The zone is late | Others see a ride away from where it is | On the jumps, they see it too high or low, and lean wrong, 99% below | It shakes on their screens | A crash moves the client’s own ride | Crashes felt that the zone does not decide | Put back, per minute |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `perfect` | 50 / 50 ms | 0.17 / 0.30 m | 0.14 m, 5° | 0.1 / 4.7 m/s | 0.7 / 1.2 m | 6% | 0.09 |
-| `fiber` | 50 / 50 ms | 0.13 / 0.38 m | 0.19 m, 6° | 0.1 / 4.1 m/s | 0.8 / 1.4 m | 5% | 0.10 |
+| `perfect` | 50 / 50 ms | 0.17 / 0.30 m | 0.14 m, 5° | 0.1 / 4.7 m/s | 0.7 / 1.2 m | 6% | 0.08 |
+| `fiber` | 50 / 50 ms | 0.13 / 0.37 m | 0.19 m, 6° | 0.1 / 3.7 m/s | 0.8 / 1.4 m | 4% | 0.09 |
 | `wifi` | 59 / 93 ms | 0.23 / 0.94 m | 0.38 m, 9° | 0.5 / 8.8 m/s | 0.6 / 1.9 m | 4% | 0.08 |
-| `mobile` | 101 / 144 ms | 0.34 / 0.98 m | 0.61 m, 11° | 0.8 / 9.4 m/s | 0.5 / 2.3 m | 5% | 0.08 |
+| `mobile` | 101 / 144 ms | 0.34 / 0.98 m | 0.61 m, 11° | 0.8 / 9.4 m/s | 0.5 / 2.5 m | 5% | 0.07 |
 | `poor` | 169 / 251 ms | 1.92 / 4.16 m | 1.00 m, 24° | 3.6 / 26.2 m/s | 1.4 / 6.8 m | 19% | 0.13 |
 | `narrow` | 93 / 101 ms | 0.26 / 1.04 m | 0.44 m, 11° | 0.4 / 8.5 m/s | 0.5 / 1.8 m | 7% | 0.08 |
 
@@ -856,7 +856,7 @@ Half of the values are below the first figure, and 99% below the second one. Eac
 - **Crashes are where the two disagree.** A client then moves its own ride by less than 1 m, on a poor connection by 2 m, and in the worst cases by much more. Of the times that the zone moves a ride for a crash, its own client had not felt it in 35% on `perfect` and 59% on `mobile`: each one sees the others where they were.
 - **A poor connection is not good enough** for others at the wheel: a client looks 200 ms ahead at most, and the round trip takes longer.
 - **A jump looks as it is.** Before the height was on the wire, others saw a ride that flies up to 1.5 m too low, on any connection.
-- **A ride that climbs onto another one may be put back.** The engine of the client can lift it further than the zone allows without a crash. This was 18 of the 88 times that the zone refused a motion, in 16 hours at the wheel.
+- **A ride that climbs onto another one may be put back.** The engine of the client can lift it further than the zone allows without a crash. This was 18 of the 84 times that the zone refused a motion, in 16 hours at the wheel.
 
 This does not say how another physics engine would do, nor how it feels to a player.
 
