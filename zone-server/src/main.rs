@@ -217,6 +217,11 @@ impl<'a> Held<'a> {
             let now = clock();
             let heard = held.renew(now);
             times.extend(heard.map(|(time, wrong)| (wrong, time.saturating_sub(now))));
+            if !times.is_empty() && held.lease.zone(now).is_none() {
+                return Err(
+                    "the store went silent, and another server may have the zone by now".into(),
+                );
+            }
             // A store that has just come back answers late, and says little about the time. The next answer is better.
             if let Some(zone) = held.lease.zone(now)
                 && let Some(&(wrong, epoch)) = times.iter().min()

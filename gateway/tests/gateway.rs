@@ -1146,6 +1146,55 @@ fn a_player_sees_both_sides_of_a_border_and_nobody_twice() {
     assert_eq!(seen, [(1, 100), (2, 100), (3, 101), (4, 101)]);
 }
 
+/// Newer ticks from next door would make the player disappear from its own screen.
+#[test]
+fn a_player_whose_zone_dies_sees_the_world_stand_still_until_another_server_has_it() {
+    let spare = address(9);
+    let mut run = run_between(vec![zone_address(), next_door(), spare], 100, 1);
+    let session = run.join(1, 1);
+    run.tick(100, vec![entity(1, 0.0, 0.0)]);
+    let mut late = 0;
+    for tick in 101..200 {
+        run.players.sent.clear();
+        run.states_of(next_door(), tick, vec![entity(2, 1.0, 0.0)]);
+        run.input(address(1), session, u32::try_from(tick).unwrap());
+        run.pass(50 * MS);
+        late = late.max(
+            seen(&run.heard(), address(1))
+                .last()
+                .map_or(0, |last| last.1),
+        );
+    }
+    assert!(late <= 105, "the screen went on until {late}");
+
+    run.players.sent.clear();
+    run.states_of(spare, 200, vec![entity(1, 0.5, 0.0)]);
+    run.states_of(next_door(), 200, vec![entity(2, 1.0, 0.0)]);
+    run.pass(50 * MS);
+    let mut round = seen(&run.heard(), address(1));
+    round.sort_unstable();
+    assert_eq!(round, [(1, 200), (2, 200)]);
+
+    // Nobody brings it back: the player learns the tick again, and its input makes it appear.
+    for tick in 201..=520 {
+        run.players.sent.clear();
+        run.states_of(next_door(), tick, Vec::new());
+        run.input(address(1), session, u32::try_from(tick).unwrap());
+        run.pass(50 * MS);
+    }
+    let heard = run.heard_by(address(1));
+    assert!(
+        heard.iter().any(|message| matches!(
+            message,
+            ToClient::State {
+                tick: Tick(520),
+                ..
+            }
+        )),
+        "{heard:?}"
+    );
+}
+
 #[test]
 fn every_zone_server_is_asked_for_its_states() {
     let mut run = run_between(vec![zone_address(), next_door()], 100, 1);
