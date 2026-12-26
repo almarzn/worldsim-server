@@ -1,0 +1,371 @@
+//! Several zone servers in one program, with a clock, a bus and a store that are made up. Servers die or get cut off
+//! while players walk from zone to zone. Same seed, same run (rule 23).
+
+#![allow(
+    clippy::expect_used,
+    reason = "a made-up world that is wrong fails the test"
+)]
+
+mod common;
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
+    time::Duration,
+};
+
+use common::{geometry, world};
+use worldsim_bus::{Faults, MemoryNetwork, MemoryZoneBus, Place};
+use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish, ZoneId};
+use worldsim_snapshots::{Lease, MemorySnapshots, MemoryStore, Store};
+use worldsim_world_messages::Timestamp;
+use worldsim_zone_server::{Body, Border, Input, Kernel, OpenGround, Simulation};
+use worldsim_zones::ZoneLayout;
+
+/// Three zones side by side, narrower than any real one so that players cross often.
+#[derive(Clone, Copy)]
+struct Strips;
+
+const WIDTH: f32 = 160.0;
+const ZONES: [ZoneId; 3] = [ZoneId(0), ZoneId(1), ZoneId(2)];
+/// How far from the middle the players walk.
+const FAR: f32 = 230.0;
+/// Meters per second.
+const SPEED: f32 = 40.0;
+const PLAYERS: u64 = 24;
+const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
+/// The world goes back by less than this after a crash: the 5 s between two saves, and the time for one to arrive.
+const GOES_BACK: u64 = 6 * TICKS_PER_SECOND;
+/// A server that cannot reach the store also goes on for 3 s, and saves nothing of them.
+const GOES_BACK_AFTER_A_CUT: u64 = GOES_BACK + 3 * TICKS_PER_SECOND;
+
+impl ZoneLayout for Strips {
+    fn owner(&self, position: Vec3) -> ZoneId {
+        if position.x < -WIDTH / 2.0 {
+            ZONES[0]
+        } else if position.x < WIDTH / 2.0 {
+            ZONES[1]
+        } else {
+            ZONES[2]
+        }
+    }
+
+    fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
+        ZONES.into_iter().filter(|&other| other != zone).collect()
+    }
+}
+
+fn runner() -> Body {
+    Body::new(0.4, 1.8, SPEED).expect("a body")
+}
+
+/// One zone server, as the program runs it.
+struct Program<K> {
+    /// `None` once it runs a zone: the border has it.
+    store: Option<MemoryStore>,
+    lease: Lease,
+    zone: Option<(Border<MemoryZoneBus, MemoryStore>, K)>,
+    /// Until this tick, it cannot reach the store.
+    cut_until: u64,
+}
+
+/// What the screen of a player shows, and what is checked on it.
+struct Screen {
+    tick: Tick,
+    sequence: u32,
+    /// Its last places, for as long as a crash may take back.
+    places: VecDeque<(Tick, Vec3)>,
+    east: bool,
+}
+
+struct Town<K> {
+    new_kernel: fn(Tick) -> K,
+    random: u64,
+    now: u64,
+    bus: MemoryNetwork,
+    snapshots: MemorySnapshots,
+    programs: Vec<Program<K>>,
+    screens: BTreeMap<EntityId, Screen>,
+    /// Set once something has gone wrong: from then on the world may go back.
+    failed: bool,
+    /// Whether servers can also be cut off, and not only die.
+    cuts: bool,
+    crossings: usize,
+    homes: BTreeMap<EntityId, ZoneId>,
+}
+
+impl<K: Kernel> Town<K> {
+    fn new(seed: u64, faults: Faults, new_kernel: fn(Tick) -> K) -> Self {
+        let mut town = Self {
+            new_kernel,
+            random: seed,
+            now: 1_000_000,
+            bus: MemoryNetwork::new(seed, faults, Timestamp(0)),
+            snapshots: MemorySnapshots::default(),
+            programs: Vec::new(),
+            screens: BTreeMap::new(),
+            failed: false,
+            cuts: seed % 2 == 1,
+            crossings: 0,
+            homes: BTreeMap::new(),
+        };
+        // One for each zone, and one to spare.
+        for _ in 0..=ZONES.len() {
+            let program = town.program();
+            town.programs.push(program);
+        }
+        town
+    }
+
+    fn program(&self) -> Program<K> {
+        Program {
+            store: Some(self.snapshots.store()),
+            lease: Lease::new(ZONES.to_vec()),
+            zone: None,
+            cut_until: 0,
+        }
+    }
+
+    fn random(&mut self, below: u64) -> u64 {
+        self.random = self
+            .random
+            .wrapping_mul(0x5851_f42d_4c95_7f2d)
+            .wrapping_add(0x1405_7b7e_f767_814f);
+        (self.random >> 33) % below
+    }
+
+    fn time(&self) -> Duration {
+        TICK * u32::try_from(self.now).expect("a short run")
+    }
+
+    /// One of the servers dies, or cannot reach the store for up to 6 s.
+    fn fail(&mut self) {
+        self.failed = true;
+        let number = usize::try_from(self.random(self.programs.len() as u64)).expect("small");
+        if !self.cuts || self.random(2) == 0 {
+            self.programs[number] = self.program();
+        } else {
+            self.programs[number].cut_until = self.now + self.random(6 * TICKS_PER_SECOND);
+        }
+    }
+
+    fn tick(&mut self) {
+        self.now += 1;
+        let now = self.time();
+        self.snapshots.advance(now);
+        self.bus.advance(Timestamp(0));
+        let inputs = self.inputs();
+        for number in 0..self.programs.len() {
+            self.run(number, now, &inputs);
+        }
+        self.look();
+    }
+
+    /// Everyone walks to one end of the world, then to the other, and tells every server.
+    fn inputs(&mut self) -> Vec<Input> {
+        let first = Tick(self.now - 1);
+        (1..=PLAYERS)
+            .map(|number| {
+                let id = EntityId(number);
+                let screen = self.screens.entry(id).or_insert_with(|| Screen {
+                    tick: first,
+                    sequence: 0,
+                    places: VecDeque::new(),
+                    east: number % 2 == 0,
+                });
+                let x = screen.places.back().map_or(0.0, |(_, place)| place.x);
+                // Each has its own way, so that they do not all cross at once.
+                let far = FAR - f32::from(u16::try_from(number).expect("small"));
+                if x.abs() > far {
+                    screen.east = x < 0.0;
+                }
+                screen.sequence += 1;
+                Input {
+                    entity: id,
+                    connection: 1,
+                    sequence: screen.sequence,
+                    // A gateway that hears nothing of a player for a second tells it the newest tick.
+                    seen: if first.0 - screen.tick.0 > TICKS_PER_SECOND {
+                        first
+                    } else {
+                        screen.tick
+                    },
+                    wish: Wish::new(if screen.east { 1.0 } else { -1.0 }, 0.0).expect("a wish"),
+                    shots: Shots::NONE,
+                    board: None,
+                    motion: None,
+                }
+            })
+            .collect()
+    }
+
+    fn run(&mut self, number: usize, now: Duration, inputs: &[Input]) {
+        let tick = Tick(self.now);
+        let program = &mut self.programs[number];
+        let cut = self.now < program.cut_until;
+        if let Some((border, kernel)) = &mut program.zone {
+            border.store().cut_off(cut);
+            if program.lease.zone(now).is_none() {
+                // It stops, and another one starts in its place.
+                self.programs[number] = self.program();
+                return;
+            }
+            let mut inputs = inputs.to_vec();
+            for answer in border.before(kernel, tick, &mut inputs) {
+                program.lease.hear(now, &answer);
+            }
+            if let Some(question) = program.lease.question(now) {
+                border.store().ask(question);
+            }
+            kernel.step(tick, &inputs);
+        } else if let Some(store) = &mut program.store {
+            store.cut_off(cut);
+            while let Some(answer) = store.answer() {
+                program.lease.hear(now, &answer);
+            }
+            if let Some(question) = program.lease.question(now) {
+                store.ask(question);
+            }
+            if let Some(zone) = program.lease.zone(now)
+                && let Some(store) = program.store.take()
+            {
+                let bus = self.bus.zone(Place::Zone(zone));
+                let border =
+                    Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
+                program.zone = Some((border, (self.new_kernel)(tick)));
+            }
+        }
+    }
+
+    /// Checks what the gateways hear, then lets the borders act: they do so after the states have left.
+    fn look(&mut self) {
+        let mut shown: BTreeMap<EntityId, ZoneId> = BTreeMap::new();
+        let kept = if self.cuts {
+            GOES_BACK_AFTER_A_CUT
+        } else {
+            GOES_BACK
+        };
+        for program in &mut self.programs {
+            let Some((border, kernel)) = &mut program.zone else {
+                continue;
+            };
+            let zone = program.lease.zone(TICK * u32::try_from(self.now).expect("a short run"));
+            let zone = zone.expect("a server without a zone runs");
+            let tick = kernel.tick();
+            for walker in kernel.walkers() {
+                let (id, place) = (walker.state.id, walker.state.position);
+                let other = shown.insert(id, zone);
+                assert_eq!(other, None, "{id:?} is in two zones at {tick:?}");
+                let screen = self.screens.get_mut(&id).expect("a player");
+                assert!(tick > screen.tick, "the screen of {id:?} goes back");
+                let taken = walker.controlled.expect("a player").sequence;
+                assert!(taken <= screen.sequence);
+                if let Some(&(last, from)) = screen.places.back() {
+                    let ticks = tick.0 - last.0;
+                    #[expect(clippy::cast_precision_loss, reason = "a short run")]
+                    let reach = |ticks: u64| ticks as f32 * SPEED / TICKS_PER_SECOND as f32 + 0.1;
+                    if self.failed {
+                        let from_there = screen.places.iter().any(|&(at, from)| {
+                            (place.x - from.x).abs() <= reach(tick.0.saturating_sub(at.0).min(20))
+                        });
+                        assert!(from_there, "{id:?} was never near {place:?}");
+                    } else {
+                        assert!((place.x - from.x).abs() <= reach(ticks), "{id:?} jumps");
+                        // One message out of five is lost, and it leaves again after half a second.
+                        assert!(ticks <= 120, "{id:?} is gone for {ticks} ticks");
+                    }
+                    if self.homes.insert(id, zone) != Some(zone) {
+                        self.crossings += 1;
+                    }
+                }
+                screen.tick = tick;
+                screen.places.push_back((tick, place));
+                while screen.places.len() > usize::try_from(kept).expect("small") {
+                    screen.places.pop_front();
+                }
+            }
+            border.after(kernel);
+        }
+    }
+
+    fn all_here(&self) -> bool {
+        let count: usize = self
+            .programs
+            .iter()
+            .filter_map(|program| Some(program.zone.as_ref()?.1.walkers().len()))
+            .sum();
+        count == usize::try_from(PLAYERS).expect("small")
+    }
+
+    fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for (id, screen) in &self.screens {
+            (id, screen.tick, screen.sequence).hash(&mut hasher);
+            for (tick, place) in &screen.places {
+                (tick, place.x.to_bits(), place.y.to_bits()).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+}
+
+const BAD: Faults = Faults {
+    lost: 20,
+    repeated: 20,
+    longest_delay: 4,
+};
+
+fn open_ground(loaded: Tick) -> OpenGround {
+    OpenGround::new(runner(), Vec3::default(), loaded)
+}
+
+fn simulation(loaded: Tick) -> Simulation {
+    let geometry = geometry(&[[-300.0, -80.0, 300.0, 80.0]], &[]);
+    Simulation::new(world(&geometry, runner()), runner(), loaded)
+}
+
+/// Two minutes with a failure every 8 s on average, then 40 s for everyone to come back.
+fn with_failures<K: Kernel>(seed: u64, new_kernel: fn(Tick) -> K) -> (u64, usize) {
+    let mut town = Town::new(seed, BAD, new_kernel);
+    for _ in 0..120 * TICKS_PER_SECOND {
+        if town.random(8 * TICKS_PER_SECOND) == 0 {
+            town.fail();
+        }
+        town.tick();
+    }
+    for _ in 0..40 * TICKS_PER_SECOND {
+        town.tick();
+    }
+    let back = (0..10 * TICKS_PER_SECOND).any(|_| {
+        town.tick();
+        town.all_here()
+    });
+    assert!(back, "seed {seed}: someone never came back");
+    (town.fingerprint(), town.crossings)
+}
+
+#[test]
+fn a_player_walks_through_every_zone_without_a_jump() {
+    fn walks<K: Kernel>(new_kernel: fn(Tick) -> K) {
+        let mut town = Town::new(1, BAD, new_kernel);
+        for _ in 0..90 * TICKS_PER_SECOND {
+            town.tick();
+        }
+        assert!(town.crossings > 100, "only {} crossings", town.crossings);
+        assert!(town.screens.values().all(|screen| screen.places.len() > 100));
+    }
+    walks(open_ground);
+    walks(simulation);
+}
+
+#[test]
+fn nobody_is_lost_or_doubled_when_servers_fail() {
+    let crossings: usize = (0..16).map(|seed| with_failures(seed, open_ground).1).sum();
+    assert!(crossings > 500, "only {crossings} crossings");
+    with_failures(100, simulation);
+}
+
+#[test]
+fn the_same_seed_gives_the_same_run() {
+    assert_eq!(with_failures(7, open_ground), with_failures(7, open_ground));
+}
