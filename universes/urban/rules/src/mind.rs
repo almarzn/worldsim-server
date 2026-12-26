@@ -97,6 +97,7 @@ impl Universe for Urban {
             },
             health,
             stroll,
+            screams: Places::default(),
             run: Run::default(),
             witness: Witness {
                 caller: Dice(seed ^ CALLER_DICE).roll() < CALLERS,
@@ -218,6 +219,10 @@ struct Townsperson {
     health: f32,
     /// Its own pace.
     stroll: f32,
+    /// Where the screams came from when it began to hurry. It keeps to them, because each new one
+    /// would turn it around, and in a panic they come from everywhere. Whoever saves a character
+    /// saves these too, since a resumed task does not note them again.
+    screams: Places,
     run: Run,
     witness: Witness,
     /// Its last order stood up to a weapon.
@@ -328,6 +333,7 @@ impl Character for Townsperson {
             threat: worst(&self.person.memory, now).map(|(_, threat)| threat.place),
             threats: places(&self.person.memory),
             rumors: places(&self.person.rumors),
+            screams: &mut self.screams,
             stroll: self.stroll,
             order: STAY,
             now,
@@ -366,13 +372,14 @@ pub(crate) const STAY: Order = Order {
     wary: false,
 };
 
-/// The order that the active task gives at this tick.
+/// The order that the active task gives this time.
 struct Doing<'a> {
     world: &'a World,
     /// The worst one.
     threat: Option<Vec3>,
     threats: Places,
     rumors: Places,
+    screams: &'a mut Places,
     stroll: f32,
     order: Order,
     now: Tick,
@@ -406,7 +413,7 @@ impl Doing<'_> {
 }
 
 impl Tasks for Doing<'_> {
-    // The order is made again at every tick. Only a call takes time to make.
+    // The order is made again each time. Only a call takes time to make, and only screams are kept.
     fn forget_all(&mut self) {
         self.witness.calling_since = None;
     }
@@ -414,6 +421,8 @@ impl Tasks for Doing<'_> {
     fn enter(&mut self, task: TaskId) {
         if task == self.world.tasks.call {
             self.witness.calling_since = Some(self.now);
+        } else if task == self.world.tasks.hurry {
+            *self.screams = self.rumors;
         }
     }
 
@@ -450,7 +459,7 @@ impl Tasks for Doing<'_> {
         } else if task == tasks.flee {
             away(self.threats, FLEE_SPEED, FLEEING)
         } else if task == tasks.hurry {
-            away(self.rumors, HURRY_SPEED, HURRYING)
+            away(*self.screams, HURRY_SPEED, HURRYING)
         } else if task == tasks.fight {
             self.threat.map(|goal| Order {
                 go: Go::To {

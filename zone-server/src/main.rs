@@ -17,7 +17,7 @@ use worldsim_world_messages::{Filter, Name, Timestamp};
 use worldsim_zone_server::{Body, Figures, Link, Pace, Server, Simulation, load_world};
 
 const USAGE: &str = "usage: worldsim-zone-server [--listen ADDRESS] [--world test|FILE] [--threads N] \
-                     [--characters N] [--patrol PERCENT] [--traffic N] [--nats ADDRESS] [--modules NAME,..]";
+                     [--characters N] [--patrol PERCENT] [--traffic N] [--room N] [--nats ADDRESS] [--modules NAME,..]";
 /// Ticks between two lines of figures: 10 s.
 const REPORT_EVERY: usize = 200;
 /// Datagrams that wait for the program. More are lost, as on any network.
@@ -45,6 +45,8 @@ struct Options {
     modules: Vec<Name>,
     /// Rides that nobody drives. With neither them nor characters, there is no universe either.
     traffic: usize,
+    /// The most entities in a square of 150 m before characters make way for players.
+    room: usize,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
@@ -58,6 +60,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
         nats: None,
         modules: vec![Name::new("police").ok()?],
         traffic: 0,
+        room: 150,
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -77,6 +80,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
                     .collect::<Option<_>>()?;
             }
             "--traffic" => options.traffic = value.parse().ok()?,
+            "--room" => options.room = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -171,7 +175,8 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         let town = Box::new(town.patrolled(options.patrol));
         simulation = simulation
             .inhabited(town, options.characters)
-            .with_traffic(lanes, options.traffic);
+            .with_traffic(lanes, options.traffic)
+            .with_room(options.room);
     }
     let mut server = Server::new(simulation.on_threads(options.threads)?);
     let mut link = match &options.nats {

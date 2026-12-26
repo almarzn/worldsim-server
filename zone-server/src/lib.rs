@@ -12,6 +12,7 @@ mod pace;
 mod places;
 mod player;
 mod random;
+mod room;
 mod server;
 mod shots;
 mod simulation;

@@ -171,7 +171,11 @@ fn one_look(
     for (input, placed) in inputs.iter().zip(placed) {
         simulation.enter(input, beside(&own, placed.ahead, placed.left));
     }
-    for tick in 1..=4 {
+    // The first turn makes it wary, if it is, and the second one is the look.
+    for tick in 1..=8 {
+        if tick == 5 {
+            crowd.log.lock().expect("one thread").clear();
+        }
         simulation.step(Tick(tick), &[]);
     }
     let mut noticed: Vec<(u64, Sense)> = crowd
@@ -315,4 +319,28 @@ fn no_look_is_asked_for_while_nobody_seeks() {
         simulation.step(Tick(tick), &[]);
     }
     assert_eq!(*crowd.looks_asked.lock().expect("one thread"), 0);
+}
+
+#[test]
+fn whoever_seeks_looks_five_times_a_second_far_from_every_player() {
+    let crowd = Crowd {
+        seeks: Some(RED_CHARACTER),
+        wary: true,
+        log: Log::default(),
+        looks_asked: Arc::default(),
+    };
+    let mut simulation = open(&crowd, &[], 60);
+    // The first turn gives them the stance that they seek.
+    for tick in 1..=50 {
+        if tick == 11 {
+            crowd.log.lock().expect("one thread").clear();
+        }
+        simulation.step(Tick(tick), &[]);
+    }
+    let log = crowd.log.lock().expect("one thread");
+    let mut looks = std::collections::BTreeMap::new();
+    for (own, other, _) in log.iter() {
+        *looks.entry((own, other)).or_insert(0) += 1;
+    }
+    assert_eq!(looks.values().max(), Some(&10));
 }

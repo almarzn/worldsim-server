@@ -415,7 +415,10 @@ fn words_that_nobody_takes_do_not_pile_up() {
         let mut script = bench.apiary.script();
         script.to_say.insert(character(2), vec![ended(errand)]);
         drop(script);
-        bench.simulation.step(Tick(0), &[]);
+        // Until its turn comes to think, and so to say it.
+        while !bench.apiary.script().to_say.is_empty() {
+            bench.simulation.step(Tick(0), &[]);
+        }
     }
     let said: Vec<_> = bench
         .simulation
