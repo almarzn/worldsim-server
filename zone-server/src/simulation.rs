@@ -208,8 +208,8 @@ impl Simulation {
             .is_some_and(|inhabitants| inhabitants.ask(now, character, errand))
     }
 
-    /// What the characters said since the last call, by their IDs, and in the order in which each
-    /// one said it. Only the last tick is kept: the next one drops what nobody took.
+    /// What the characters said since the last call, one character after another, and in the order in
+    /// which each one said it. Only the last tick is kept: the next one drops what nobody took.
     pub fn take_words(&mut self) -> Vec<Said> {
         self.inhabitants
             .as_mut()
