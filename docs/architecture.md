@@ -74,7 +74,8 @@ Each part of the core is behind an interface and can be replaced alone.
 | --- | --- | --- |
 | Kernel | Tick loop and entities | Written for the project |
 | Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
-| Navigation and collisions | Paths, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project |
+| Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and contacts. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
+| Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
 | AI | Picks what a character does next. The universe turns it into an order, and the zone server moves the body | Written for the project |
 | Bus | Events, intentions, traffic between zones | In memory for tests, NATS for real |
 | Player network | Gateways, states out, input in | UDP |
@@ -95,7 +96,7 @@ The boundary fits in one sentence: anything with a real-world name belongs to a 
 
 A universe contains three things:
 
-- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees.
+- **Fast rules**, compiled into the zone server: ballistics, driving, carjacking, and what characters do, as state trees. A universe may drive its rides itself, or leave it to the zone server.
 - **Slow modules**, separate programs on the bus: economy, gangs, police, nemesis. Each one has a small program of its own that connects it to the bus, so a module that crashes stops alone.
 - **A game mapping**, which says how long actions take and how they look.
 
@@ -129,6 +130,7 @@ pub trait Universe {
     fn player(&self) -> KindId;
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride and how it moves, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
     fn ability(&self, own: &EntityState) -> Option<Ability>;  // what a player that looks like this can fire
     // Later, with carjacking, and characters that choose between several abilities.
@@ -140,6 +142,12 @@ pub trait Character {
     fn kind(&self) -> KindId;
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense);
     fn think(&mut self, now: Tick, own: &EntityState) -> Order;  // where to go or what to get away from, how fast
+}
+
+/// What drives the rides of one zone. The zone server gives them their IDs.
+pub trait Traffic {
+    fn states(&self) -> &[RideState];                       // always the same rides, in the same order
+    fn step(&mut self, on_foot: &[Vec3]);                   // one tick
 }
 
 pub struct Ability {
@@ -184,6 +192,13 @@ The universe is compiled into the zone server, so these are plain function calls
 | 150 or more, so that they fill the room | It disappears from 50 m on, even in sight. Closer, it walks away, and disappears from 20 m on after 5 s, and anywhere after 20 s |
 
 Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
+
+**Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
+
+- **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. Nothing collides yet, so it passes slowly someone who has stood there for 8 s.
+- **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
+
+The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
 
 **A state tree is data.** States sit inside each other, such as “flee” and “fight” inside “threatened”. Each one has conditions, a score, tasks and transitions, and all of them refer to facts, tasks and events by the names that the universe declared. The tree is checked once, at start-up: an unknown name is an error there, never in the middle of a game. So is a tree where a character would stop choosing, see below.
 
@@ -236,7 +251,7 @@ The second check follows the transitions, not the values of the facts, so it can
 
 A group chooses the best score, or the first state that is open. The second kind only chooses when it is entered, when the active state inside it finishes or closes, or when a sequence that went through it is over. When nothing at all is open, the character waits.
 
-**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it each time the character thinks, and stops it when the AI leaves the state. Each time, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
+**A task lasts as long as it needs.** Fleeing takes many ticks, so the universe starts a task, continues it each time the character thinks, and stops it when the AI leaves the state. Each time, the task gives an order, and the zone server moves the body. When the character changes server, the new one **resumes** the task and never starts it again. So whatever a task noted when it started, such as where the screams came from, belongs in the record of the character. A move never starts a task twice. A crash can fire a shot twice, and so can a new version of the AI, see [When a zone server dies](#when-a-zone-server-dies).
 
 **Memory is short.** A character keeps what it last knew about someone, with a certainty that halves at a regular pace. The universe chooses what is remembered, how fast each person forgets, and how many others fit. Of two things known about the same person, the surer one stays, so a rumor does not erase what the character has just seen. The order in which they arrive changes nothing. The core refuses a memory that could last more than 10 minutes. Anything longer, such as a grudge, belongs to a slow module.
 
@@ -699,7 +714,7 @@ Across several machines, a fixed seed replays the bots’ decisions, not the exa
 
 **The map** comes from OpenStreetMap: Montpellier and its surroundings. It has a dense center, countryside, the A9 highway and an airport. OpenStreetMap must be credited, and a derived map is shared under the same license ([ODbL](https://www.openstreetmap.org/copyright)).
 
-The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So `map prepare` builds it ahead, into one world file with the shapes. A zone server loads that file in about 4 s and needs 1.8 GB of memory for it. Without it, the server would not be back within 10 s of a crash.
+The importer keeps a square of 15.5 km, north of the coast. Its map is flat, because OpenStreetMap has no ground heights. Its navigation mesh takes 6 to 7 minutes to build on 4 cores. So `map prepare` builds it ahead, into one world file with the shapes and the lanes that cars will take. The importer makes a lane for each direction of a street, and a turn for each way through a junction. A zone server loads that file in about 4 s and needs 1.8 GB of memory for it. Without it, the server would not be back within 10 s of a crash.
 
 **The bots.** Starting shares, to adjust per scenario:
 

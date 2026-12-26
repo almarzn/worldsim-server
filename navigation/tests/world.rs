@@ -10,7 +10,8 @@ mod common;
 use common::{Random, WALKER, block, flat, ground, plain, town};
 use worldsim_core::Vec3;
 use worldsim_navigation::{
-    Collisions, Geometry, Navmesh, Paths, RapierCollisions, ReadError, World, WriteError,
+    Collisions, Geometry, Lanes, Navmesh, Paths, RapierCollisions, ReadError, Way, World,
+    WriteError,
 };
 
 const NOTICE: &str = "Data from somewhere.\nUnder some license.\n\n";
@@ -20,7 +21,19 @@ fn navmesh(geometry: &Geometry) -> Navmesh {
 }
 
 fn written(geometry: &Geometry, navmesh: Option<&Navmesh>) -> Vec<u8> {
-    World::write(NOTICE, geometry, navmesh).expect("a world file")
+    World::write(NOTICE, geometry, &lanes(), navmesh).expect("a world file")
+}
+
+/// A crossing, so that there are turns and lanes that are none.
+fn lanes() -> Lanes {
+    let way = |name, x, y| Way {
+        line: vec![Vec3::default(), Vec3::new(x, y, 0.0)],
+        ends: [0, name],
+        speed: 8.0,
+        both_ways: true,
+    };
+    let ways = [way(1, 40.0, 0.0), way(2, 0.0, 40.0), way(3, -40.0, -5.0)];
+    Lanes::along(&ways).expect("lanes")
 }
 
 /// Small, so that the tests can damage it at every byte.
@@ -48,6 +61,7 @@ fn a_loaded_world_answers_as_the_one_that_was_written() {
     let loaded = world.navmesh.expect("a navigation mesh");
 
     assert_eq!(world.geometry, geometry);
+    assert_eq!(world.lanes, lanes());
     assert_eq!(world.notice, NOTICE);
     assert_eq!(loaded.agent(), WALKER);
     assert_eq!(loaded.polygon_count(), built.polygon_count());
@@ -154,15 +168,16 @@ fn foreign_and_older_files_are_told_apart() {
     let version = NOTICE.len() + 1 + 8;
     file[version] = 0;
     let error = refused(&file);
-    assert_eq!(error, ReadError::Version { found: 0, read: 1 });
+    assert_eq!(error, ReadError::Version { found: 0, read: 2 });
     assert!(error.to_string().contains("prepare it again"), "{error}");
 }
 
 #[test]
 fn what_cannot_be_read_back_is_not_written() {
     let geometry = yard();
-    let error =
-        |notice: &str, navmesh: Option<&Navmesh>| World::write(notice, &geometry, navmesh).err();
+    let error = |notice: &str, navmesh: Option<&Navmesh>| {
+        World::write(notice, &geometry, &lanes(), navmesh).err()
+    };
     assert_eq!(error("two\0parts", None), Some(WriteError::Notice));
     assert_eq!(error(&"a".repeat(5_000), None), Some(WriteError::Notice));
     let other = navmesh(&plain(7.0, Vec::new()));

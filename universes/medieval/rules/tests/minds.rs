@@ -152,6 +152,18 @@ fn the_same_seed_gives_the_same_orders() {
 }
 
 #[test]
+fn each_seed_gives_its_own_cart_and_always_the_same_one() {
+    let world = world();
+    let rides: Vec<_> = (0..100).map(|seed| world.ride(seed).unwrap()).collect();
+    for (seed, ride) in (0..).zip(&rides) {
+        assert_eq!(world.ride(seed), Some(*ride));
+        assert_eq!(ride.kind, kind("cart"));
+        assert!(ride.top_speed <= 3.0, "{ride:?}");
+    }
+    assert!(rides.iter().any(|ride| *ride != rides[0]));
+}
+
+#[test]
 fn only_a_drawn_blade_can_strike() {
     let world = world();
     for name in STANCES {

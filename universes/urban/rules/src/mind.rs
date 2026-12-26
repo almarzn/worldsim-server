@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, EntityState, Go, KindId, Order, Places, Sense, Signs, StanceId, Tick,
+    Ability, Character, EntityState, Go, KindId, Order, Places, Ride, Sense, Signs, StanceId, Tick,
     Universe, Vec3,
 };
 
 use crate::{
-    ARMED, CONFRONTING, FIRING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone, Threat,
-    USUAL, Urban, World, worst,
+    ARMED, CAR, CONFRONTING, FIRING, FLEEING, HURRYING, PEDESTRIAN, PLAYER, Person, Someone,
+    Threat, USUAL, Urban, World, worst,
 };
 
 /// Meters.
@@ -77,6 +77,19 @@ impl Universe for Urban {
             stroll,
             screams: Places::default(),
             run: Run::default(),
+        })
+    }
+
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        let mut dice = Dice(seed);
+        let mut between = |low: f32, high: f32| low + (high - low) * dice.roll();
+        Some(Ride {
+            kind: CAR,
+            length: between(3.8, 4.8),
+            width: 1.8,
+            top_speed: between(30.0, 42.0),
+            gains: between(1.5, 2.5),
+            brakes: between(2.5, 3.5),
         })
     }
 

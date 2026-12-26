@@ -18,8 +18,30 @@ pub trait Universe: Send {
     /// A new character. The same `seed` gives the same one (rule 23).
     fn character(&self, seed: u64) -> Box<dyn Character>;
 
+    /// Something that goes along the lanes. The same `seed` gives the same one (rule 23). `None` if nothing does.
+    fn ride(&self, seed: u64) -> Option<Ride> {
+        let _ = seed;
+        None
+    }
+
     /// How others notice an entity that looks like this. Asked for every entity, at every tick.
     fn signs(&self, state: &EntityState) -> Signs;
+}
+
+/// What goes along the lanes: a box, and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ride {
+    pub kind: KindId,
+    /// Meters, from front to back.
+    pub length: f32,
+    /// Meters.
+    pub width: f32,
+    /// Meters per second. A lane may allow less.
+    pub top_speed: f32,
+    /// How fast it gains speed at most, in meters per second, per second.
+    pub gains: f32,
+    /// How fast it usually loses speed, in meters per second, per second.
+    pub brakes: f32,
 }
 
 /// What an entity fires: a straight line that harms the first body on its way.
