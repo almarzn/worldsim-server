@@ -32,6 +32,7 @@ fn it_listens_to_its_topics_intentions_and_outcomes() {
             "world.weapon_seen.*",
             "world.suspect_seen.*",
             "world.suspect_caught.*",
+            "world.officer_hurt.*",
             "world.case_confirmed.*",
             "world.case_hunted.*",
             "world.intent.*",

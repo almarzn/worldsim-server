@@ -128,7 +128,8 @@ fn the_names_are_those_that_the_others_go_by() {
             "weapon_reported",
             "weapon_seen",
             "suspect_seen",
-            "suspect_caught"
+            "suspect_caught",
+            "officer_hurt"
         ]
     );
     assert_eq!(world.errands(), ERRANDS);
@@ -526,6 +527,22 @@ fn an_officer_goes_after_who_fires_or_hits_it() {
         assert_eq!(order.stance == stance("pursuing"), chased, "{sense:?}");
         assert_eq!(words.iter().any(|word| is(word, "weapon_seen")), chased);
     }
+}
+
+#[test]
+fn who_hurts_an_officer_without_a_weapon_is_told_of_as_an_offender_once() {
+    let world = world();
+    let mut officer = world.character(0);
+    let driver = body(1, "player", "usual", 2.0);
+    officer.notice(Tick(0), &me(0.0), &driver, Sense::Pain);
+    let told = |words: &[Word], name| words.iter().any(|word| is(word, name));
+    let (_, words) = think(&mut *officer, 0, 0.0);
+    assert!(told(&words, "officer_hurt"));
+    assert!(!told(&words, "suspect_seen"));
+    show(&mut *officer, 3 * SECOND, &driver);
+    let (_, words) = think(&mut *officer, 3 * SECOND, 0.0);
+    assert!(told(&words, "suspect_seen"));
+    assert!(!told(&words, "officer_hurt"));
 }
 
 #[test]

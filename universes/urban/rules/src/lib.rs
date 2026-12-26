@@ -52,12 +52,13 @@ pub const OUTFITS: [&str; 13] = [
 ];
 
 /// The name of each [`TopicId`](worldsim_core::TopicId), in order.
-pub const TOPICS: [&str; 5] = [
+pub const TOPICS: [&str; 6] = [
     "on_patrol",
     "weapon_reported",
     "weapon_seen",
     "suspect_seen",
     "suspect_caught",
+    "officer_hurt",
 ];
 
 /// The name of each [`ErrandKind`](worldsim_core::ErrandKind), in order.
@@ -83,6 +84,7 @@ const WEAPON_REPORTED: TopicId = TopicId(number(&TOPICS, "weapon_reported"));
 const WEAPON_SEEN: TopicId = TopicId(number(&TOPICS, "weapon_seen"));
 const SUSPECT_SEEN: TopicId = TopicId(number(&TOPICS, "suspect_seen"));
 const SUSPECT_CAUGHT: TopicId = TopicId(number(&TOPICS, "suspect_caught"));
+const OFFICER_HURT: TopicId = TopicId(number(&TOPICS, "officer_hurt"));
 const SEARCH: ErrandKind = ErrandKind(number(&ERRANDS, "search"));
 
 /// Whether whoever stands like this has a weapon in hand.

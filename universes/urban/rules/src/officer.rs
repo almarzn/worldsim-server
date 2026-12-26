@@ -15,8 +15,8 @@ use worldsim_core::{
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
 use crate::{
-    OFFICER, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN, USUAL,
-    WEAPON_SEEN, holds_weapon, ticks,
+    OFFICER, OFFICER_HURT, ON_PATROL, PURSUING, SEARCH, SEARCHING, SUSPECT_CAUGHT, SUSPECT_SEEN,
+    USUAL, WEAPON_SEEN, holds_weapon, ticks,
 };
 
 /// Meters per second.
@@ -215,6 +215,8 @@ pub(crate) struct Officer {
     held_since: Option<Tick>,
     /// The last one it caught, and until when it lets them be.
     caught: Option<(Description, Tick)>,
+    /// The last one that hurt it, until it has told.
+    hurt_by: Option<Description>,
     search: Option<Search>,
     /// The last errand it took, over or not.
     asked: Option<ErrandId>,
@@ -235,6 +237,7 @@ impl Officer {
             chasing: None,
             held_since: None,
             caught: None,
+            hurt_by: None,
             search: None,
             asked: None,
             thought: None,
@@ -337,14 +340,22 @@ impl Officer {
         if let Some(sight) = fresh
             && rested
         {
+            // To hurt an officer is an offence, whatever it was done with.
+            let hurt = self.hurt_by == Some(described(&sight));
+            let topic = if holds_weapon(sight.stance) {
+                WEAPON_SEEN
+            } else if hurt {
+                OFFICER_HURT
+            } else {
+                SUSPECT_SEEN
+            };
             self.words.say(Word::News {
-                topic: if holds_weapon(sight.stance) {
-                    WEAPON_SEEN
-                } else {
-                    SUSPECT_SEEN
-                },
+                topic,
                 sight: Some(sight),
             });
+            if hurt {
+                self.hurt_by = None;
+            }
             self.suspect_news = Some(now);
         }
     }
@@ -366,6 +377,9 @@ impl Character for Officer {
         let armed = sense == Sense::Pain || holds_weapon(other.stance);
         if !(armed || self.wanted() == Some(seen)) {
             return;
+        }
+        if sense == Sense::Pain {
+            self.hurt_by = Some(seen);
         }
         if armed && self.caught.is_some_and(|(who, _)| who == seen) {
             self.caught = None;

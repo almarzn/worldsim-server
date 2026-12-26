@@ -579,7 +579,7 @@ The first slow module that runs. Four parts, each of which knows only its own:
 | Confirmed | An officer saw the suspect | 4 | 60 s |
 | A manhunt | Officers still see the suspect after 60 s, or find them again twice | 8 | 120 s |
 
-An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again is a new case, at once. Nothing happens to the player yet. All of these are starting values.
+An officer who stays within 3 m of a suspect without a weapon for 5 s has caught them, and the case is over. What other officers still say about that suspect changes nothing, but a weapon that comes out again, or an officer hurt by them, is a new case, at once. Nothing happens to the player yet. All of these are starting values.
 
 **The stream is its memory.** A new instance reads the last 10 minutes again, which is the longest lifetime of an intention: the sightings, its own intentions and their outcomes. It sends nothing before it has caught up. Before a deadline counts as silence, it reads what the bus holds. The model in `proofs/stream-memory` breaks as soon as one of these is removed.
 
