@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use common::{geometry, walker, world};
 use worldsim_core::{EntityId, Shot, ShotNumber, Shots, Tick, Vec3, Wish};
@@ -85,12 +85,16 @@ impl Packet {
 
 /// One tick of a server, and what it tells a gateway, in the order of the IDs.
 fn tick(server: &mut Server<impl Kernel>, packets: &[Packet]) -> Vec<ZoneEntity> {
+    tick_at(server, Tick(0), packets)
+}
+
+fn tick_at(server: &mut Server<impl Kernel>, now: Tick, packets: &[Packet]) -> Vec<ZoneEntity> {
     server.receive(Duration::ZERO, GATEWAY, &ToZone::Listen.encode());
     for packet in packets {
         server.receive(Duration::ZERO, GATEWAY, &packet.encode());
     }
     let mut sent = Sent::default();
-    server.tick(Duration::ZERO, Tick(0), &mut sent);
+    server.tick(Duration::ZERO, now, &mut sent);
     let mut states: Vec<ZoneEntity> = sent
         .0
         .iter()
@@ -140,6 +144,9 @@ fn who_says_nothing_leaves_and_comes_back_through_any_connection(kernel: impl Ke
     }
     assert_eq!(tick(&mut server, &[]), []);
     let gone = server.simulation().tick();
+    for _ in 0..58 * SECOND {
+        tick(&mut server, &[]);
+    }
     assert_eq!(
         tick(&mut server, &[Packet::new(6, 1, Tick(gone.0 - 1))]),
         []
@@ -150,8 +157,18 @@ fn who_says_nothing_leaves_and_comes_back_through_any_connection(kernel: impl Ke
     );
 }
 
+fn the_tick_is_now_unless_that_goes_back(kernel: impl Kernel) {
+    let mut server = Server::new(kernel);
+    for (now, expected) in [(0, 101), (150, 150), (150, 151), (90, 152), (153, 153)] {
+        tick_at(&mut server, Tick(now), &[]);
+        assert_eq!(server.simulation().tick(), Tick(expected));
+    }
+}
+
 #[test]
 fn each_kernel_keeps_its_promises() {
+    the_tick_is_now_unless_that_goes_back(simulation());
+    the_tick_is_now_unless_that_goes_back(open_ground());
     an_old_connection_never_takes_back(simulation());
     an_old_connection_never_takes_back(open_ground());
     an_input_from_before_the_load_counts_for_nobody(simulation());
@@ -194,6 +211,7 @@ fn both_kernels_agree_on_who_is_there_who_controls_it_and_how_it_moves() {
         let mut dice = Dice(seed);
         let (mut one, mut other) = (Server::new(simulation()), Server::new(open_ground()));
         let mut before = 0;
+        let mut places = BTreeMap::new();
         // Everyone is silent for a while, long enough to leave.
         for number in 0..75 * SECOND {
             let now = one.simulation().tick();
@@ -210,6 +228,15 @@ fn both_kernels_agree_on_who_is_there_who_controls_it_and_how_it_moves() {
                     (b.state.id, b.controlled),
                     "{at}"
                 );
+                let was = places.insert(a.state.id, (a.state.position, b.state.position));
+                if let Some((was_a, was_b)) = was {
+                    let (a, b) = (a.state.position, b.state.position);
+                    let moved = [a.x - was_a.x, a.y - was_a.y, b.x - was_b.x, b.y - was_b.y];
+                    assert!(
+                        close(moved[0], moved[2]) && close(moved[1], moved[3]),
+                        "{at}"
+                    );
+                }
                 let ([a, b], [c, d]) = (
                     [a.state.velocity, b.state.velocity],
                     [a.state.heading, b.state.heading],
@@ -219,6 +246,7 @@ fn both_kernels_agree_on_who_is_there_who_controls_it_and_how_it_moves() {
             left += usize::from(seen.len() < before);
             came += usize::from(seen.len() > before);
             before = seen.len();
+            places.retain(|&id, _| seen.iter().any(|one| one.state.id == id));
         }
     }
     assert!(left >= 8 && came >= 8, "{left} left, {came} came");

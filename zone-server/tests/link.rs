@@ -22,7 +22,7 @@ use worldsim_world_messages::{
     InvalidName, Lifetime, MARGIN, Name, Position, Report, Sighting, Timestamp, WorldMessage,
     WorldNews,
 };
-use worldsim_zone_server::{FIRST_CHARACTER, Link, Simulation};
+use worldsim_zone_server::{FIRST_CHARACTER, Kernel, Link, OpenGround, Simulation};
 
 const ROUND: Duration = Duration::from_millis(50);
 const START: Timestamp = Timestamp(1_000_000_000_000);
@@ -334,6 +334,36 @@ fn an_errand_reaches_its_character_in_ticks_and_ends_as_done() {
     assert_eq!(sight.at, Tick(at.0 - (clock.0 - SEEN_AT.0) / 50));
     let stops = sent.deadline().before(MARGIN);
     assert_eq!(errand.until, Tick(at.0 + (stops.0 - clock.0) / 50));
+}
+
+/// Another zone may have the character, so nobody here answers for it.
+fn an_errand_for_a_character_of_nobody_here_gets_no_ending(mut kernel: impl Kernel) {
+    let network = MemoryNetwork::new(1, Faults::NONE, START);
+    let bus = network.world(Reader::Since(START), &[Filter::intentions()]);
+    let mut link = Link::new(bus, vec![name("keepers")], &kernel).expect("good names");
+    let mut module = network.world(Reader::Since(START), &[Filter::outcomes()]);
+    module
+        .publish(&WorldMessage::Intention(ASK.intention(START)))
+        .expect("small");
+    let mut now = START;
+    for _ in 0..80 * 20 {
+        now = now.after(ROUND);
+        network.advance(now);
+        link.before(&mut kernel, now);
+        kernel.step(tick_at(now), &[]);
+        link.after(&mut kernel, now);
+        while let Some(news) = module.receive() {
+            assert!(!matches!(news, WorldNews::Message { .. }), "{news:?}");
+        }
+    }
+}
+
+#[test]
+fn a_zone_where_nobody_lives_leaves_errands_to_the_others() {
+    let empty = Simulation::new(still_world(&[]), walker(), tick_at(START));
+    an_errand_for_a_character_of_nobody_here_gets_no_ending(empty);
+    let open = OpenGround::new(walker(), Vec3::default(), tick_at(START));
+    an_errand_for_a_character_of_nobody_here_gets_no_ending(open);
 }
 
 #[test]

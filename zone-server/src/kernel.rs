@@ -28,6 +28,6 @@ pub trait Kernel {
     fn ask(&mut self, character: EntityId, errand: &Errand) -> bool;
 
     /// What the characters said since the last call, one character after another, and in the order in which each one said
-    /// it.
+    /// it. Only the last tick is kept: the next one drops what nobody took.
     fn take_words(&mut self) -> Vec<Said>;
 }

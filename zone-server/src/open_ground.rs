@@ -128,7 +128,6 @@ impl Kernel for OpenGround {
             player.walk(tick, self.top_speed);
         }
         for (id, input) in new {
-            self.left.remove(&id);
             let player = self.comes_in(&input);
             self.players.insert(id, player);
         }
