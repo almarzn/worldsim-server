@@ -1,6 +1,6 @@
 //! Where a shot goes: the line that it takes, and where the bodies stood when its shooter looked.
 
-use std::{cell::OnceCell, collections::VecDeque};
+use std::{cell::OnceCell, cmp::Ordering, collections::VecDeque};
 
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, Vec3};
 
@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// A shot finds the bodies where its shooter saw them, up to this long before the last tick: 250 ms. Any longer, and people are hit well after they took cover. A player whose picture is later has to aim ahead.
-const LOOKS_BACK: u64 = TICKS_PER_SECOND / 4;
+pub(crate) const LOOKS_BACK: u64 = TICKS_PER_SECOND / 4;
 /// Cells this much farther than a radius are read too, so that no rounding leaves a body out.
 const SPARE: f32 = 0.1;
 
@@ -116,6 +116,14 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn new(tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) -> Self {
+        Self {
+            tick,
+            bodies: bodies.collect(),
+            cells: OnceCell::new(),
+        }
+    }
+
     fn cells(&self) -> &[(Cell, EntityId, Vec3)] {
         self.cells.get_or_init(|| {
             let mut cells: Vec<_> = self
@@ -156,14 +164,18 @@ impl Record {
         })
     }
 
-    /// The first body on the line, other than `but`.
-    pub(crate) fn nearest(&self, ray: &Ray, body: Body, but: EntityId) -> Option<EntityId> {
+    /// The first body on the line, other than `but`, and how far along it is.
+    pub(crate) fn nearest(&self, ray: &Ray, body: Body, but: EntityId) -> Option<(f64, EntityId)> {
         self.beside(ray, body.radius() + SPARE)
             .filter(|&(id, _)| id != but)
             .filter_map(|(id, feet)| Some((ray.enters(feet, body)?, id)))
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|(_, id)| id)
+            .min_by(nearer)
     }
+}
+
+/// Of two bodies on a line. Both at the same place, the lower ID comes first.
+pub(crate) fn nearer(a: &(f64, EntityId), b: &(f64, EntityId)) -> Ordering {
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
 }
 
 /// The last ticks, oldest first.
@@ -173,12 +185,19 @@ pub(crate) struct Past(VecDeque<Record>);
 impl Past {
     pub(crate) fn record(&mut self, tick: Tick, bodies: impl Iterator<Item = (EntityId, Vec3)>) {
         // By tick and not by count: a server that runs late skips some.
-        self.0.retain(|record| tick.0 - record.tick.0 <= LOOKS_BACK);
-        self.0.push_back(Record {
-            tick,
-            bodies: bodies.collect(),
-            cells: OnceCell::new(),
-        });
+        self.0
+            .retain(|record| tick.0.saturating_sub(record.tick.0) <= LOOKS_BACK);
+        self.0.push_back(Record::new(tick, bodies));
+    }
+
+    /// Adds one that came from another zone where it stood before.
+    pub(crate) fn add(&mut self, id: EntityId, stood: impl Fn(Tick) -> Option<Vec3>) {
+        for record in &mut self.0 {
+            if let Some(position) = stood(record.tick) {
+                record.bodies.push((id, position));
+                record.cells = OnceCell::new();
+            }
+        }
     }
 
     /// The newest record that is not later than `seen`, or else the oldest one.
@@ -282,8 +301,7 @@ mod tests {
                     .iter()
                     .filter(|&&(id, _)| id != but)
                     .filter_map(|&(id, feet)| Some((ray.enters(feet, body())?, id)))
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                    .map(|(_, id)| id);
+                    .min_by(nearer);
                 assert_eq!(record.nearest(&ray, body(), but), expected, "{ray:?}");
                 hits += u32::from(expected.is_some());
                 misses += u32::from(expected.is_none());

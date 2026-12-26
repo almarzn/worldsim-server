@@ -44,7 +44,8 @@ pub struct Record {
 
 /// The snapshot store, as one zone server sees it.
 ///
-/// Whoever asks about an entity waits for the answer before it asks about the same one again. Every question but
+/// Whoever asks about an entity waits for the answer before it asks about the same one again, but for
+/// [`Question::Find`]. Every question but
 /// [`Question::Hold`] gets an answer in the end, however long the store is gone.
 pub trait Store {
     fn ask(&mut self, question: Question);
@@ -63,7 +64,9 @@ pub enum Question {
     Save { entity: EntityId, record: Record },
     /// Gives the entity a new epoch, if its record has this zone, and reads it.
     Load { entity: EntityId, zone: ZoneId },
-    /// The same for all those of the zone.
+    /// Only reads which zone has an entity.
+    Find { entity: EntityId },
+    /// The same as [`Question::Load`] for all those of the zone.
     LoadAll { zone: ZoneId },
 }
 
@@ -90,6 +93,11 @@ pub enum Answer {
     Loaded { entity: EntityId, record: Record },
     /// The record has another zone, or there is none.
     NotLoaded { entity: EntityId },
+    /// `None` if the entity has no record.
+    Found {
+        entity: EntityId,
+        zone: Option<ZoneId>,
+    },
     /// Every [`Answer::Loaded`] of a [`Question::LoadAll`] has come.
     AllLoaded,
 }

@@ -109,6 +109,11 @@ fn an_entity_only_goes_to_a_higher_epoch() {
 }
 
 #[test]
+fn anyone_can_ask_who_has_an_entity() {
+    contract::anyone_can_ask_who_has_an_entity(&mut Server::start("finds"));
+}
+
+#[test]
 fn only_the_owner_saves() {
     contract::only_the_owner_saves(&mut Server::start("saves"));
 }

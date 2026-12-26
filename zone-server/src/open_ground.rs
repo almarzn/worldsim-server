@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Body, Controlled, Input, Kernel, Said, Traveller, Walker,
+    Blow, Body, Controlled, Drives, Input, Kernel, Said, Taken, Traveller, Walker, Wanted,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 
@@ -102,6 +102,7 @@ impl Player {
             waiting: Vec::new(),
             fired: None,
             asleep_since: None,
+            taken: Taken::default(),
         }
     }
 
@@ -200,13 +201,17 @@ impl Kernel for OpenGround {
         self.players.get(&player).map(Player::traveller)
     }
 
-    fn release(&mut self, player: EntityId) -> Option<Traveller> {
-        self.players
-            .remove(&player)
-            .map(|player| player.traveller())
+    fn release(&mut self, player: EntityId) -> Option<(Traveller, Option<Drives>)> {
+        let player = self.players.remove(&player)?;
+        Some((player.traveller(), None))
     }
 
-    fn admit(&mut self, player: EntityId, traveller: Traveller) {
+    fn wants(&self, _: EntityId) -> Option<Wanted> {
+        None
+    }
+
+    /// Nobody drives here.
+    fn admit(&mut self, player: EntityId, traveller: Traveller, _: Option<Drives>) {
         self.left.remove(&player);
         let state = EntityState {
             position: traveller.position,
@@ -232,4 +237,12 @@ impl Kernel for OpenGround {
     fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
         std::mem::take(&mut self.just_left)
     }
+
+    fn show(&mut self, _: Tick, _: &[EntityState]) {}
+
+    fn take_blows(&mut self) -> Vec<Blow> {
+        Vec::new()
+    }
+
+    fn hurt(&mut self, _: Blow) {}
 }

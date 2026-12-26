@@ -3,7 +3,7 @@
 use std::num::NonZeroU16;
 
 use worldsim_core::{Vec3, ZoneId};
-use worldsim_zones::{BAND, FixedGrid, GridError, SingleZone, ZoneLayout};
+use worldsim_zones::{BAND, FixedGrid, GridError, SHOWN, SingleZone, ZoneLayout, shown_to};
 
 const SEED: u64 = 0x5eed;
 const SAMPLES: usize = 20_000;
@@ -182,6 +182,34 @@ fn positions_within_the_band_belong_to_the_zone_or_a_neighbor() -> Result<(), Gr
 fn a_zone_that_does_not_exist_has_no_neighbors() -> Result<(), GridError> {
     for case in cases()? {
         assert_eq!(case.layout.neighbors(ZoneId(u32::MAX)), [], "{}", case.name);
+    }
+    Ok(())
+}
+
+/// Near a corner too, where a zone may lie between two of the main directions.
+#[test]
+fn every_zone_within_reach_is_shown_an_entity() -> Result<(), GridError> {
+    for case in cases()? {
+        let layout = case.layout.as_ref();
+        for position in positions(case.reach) {
+            let zone = layout.owner(position);
+            let shown = shown_to(layout, zone, position);
+            for degrees in (0_u8..=240).step_by(5) {
+                let (sin, cos) = (f32::from(degrees) * 1.5).to_radians().sin_cos();
+                for far in [SHOWN / 2.0, SHOWN] {
+                    let near = layout.owner(Vec3::new(
+                        position.x + far * cos,
+                        position.y + far * sin,
+                        position.z,
+                    ));
+                    assert!(
+                        near == zone || shown.contains(&near),
+                        "{}: {near:?} is near {position:?}",
+                        case.name
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

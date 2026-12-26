@@ -198,6 +198,10 @@ impl Store for NatsStore {
                     Question::Load { entity, zone } => {
                         answers.send(buckets.load(entity, zone).await).ok();
                     }
+                    Question::Find { entity } => {
+                        let zone = buckets.find(entity).await;
+                        answers.send(Answer::Found { entity, zone }).ok();
+                    }
                 }
             },
             self.runtime.handle(),
@@ -240,6 +244,16 @@ impl Buckets {
                 zone: stored.as_ref().map_or(record.zone, |stored| stored.zone),
                 epoch: stored.map_or(record.epoch, |stored| stored.epoch),
             },
+        }
+    }
+
+    async fn find(&self, entity: EntityId) -> Option<ZoneId> {
+        let key = entity.0.to_string();
+        loop {
+            if let Ok(entry) = self.entities.entry(key.as_str()).await {
+                return Some(decode(&entry?.value)?.zone);
+            }
+            sleep(self.retry_after).await;
         }
     }
 

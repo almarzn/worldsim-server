@@ -1,0 +1,588 @@
+//! Players who drive from one zone to another, on a bus that loses, repeats and delays messages (`proofs/ride`).
+
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a made-up world that is wrong fails the test"
+)]
+
+mod common;
+#[path = "common/grid.rs"]
+mod grid;
+
+use std::{collections::BTreeMap, time::Duration};
+
+use common::{still_world, walker};
+use grid::{Roads, flat, lane};
+use worldsim_bus::{Faults, MemoryNetwork, MemoryZoneBus, Place};
+use worldsim_core::{
+    Board, EntityId, EntityState, Lean, Motion, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish, ZoneId,
+};
+use worldsim_navigation::Lanes;
+use worldsim_snapshots::{Epoch, MemorySnapshots, MemoryStore, Question, Record, Store};
+use worldsim_world_messages::Timestamp;
+use worldsim_zone_server::{Border, FIRST_PARKED, Input, Kernel, Simulation, Walker};
+use worldsim_zones::ZoneLayout;
+
+const WEST: ZoneId = ZoneId(0);
+const EAST: ZoneId = ZoneId(1);
+const ANN: EntityId = EntityId(1);
+const BOB: EntityId = EntityId(2);
+const FIRST: u64 = 1000;
+const TICK: f32 = 0.05;
+/// Meters per second.
+const SPEED: f32 = 20.0;
+const BAD: Faults = Faults {
+    lost: 20,
+    repeated: 20,
+    longest_delay: 4,
+};
+
+/// The line goes from south to north through the origin.
+struct Halves;
+
+impl ZoneLayout for Halves {
+    fn owner(&self, position: Vec3) -> ZoneId {
+        if position.x < 0.0 { WEST } else { EAST }
+    }
+
+    fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
+        vec![if zone == WEST { EAST } else { WEST }]
+    }
+}
+
+/// One player and its device, which moves the ride at once.
+struct Client {
+    id: EntityId,
+    board: Option<EntityId>,
+    /// Which way it drives: 1 for east, -1 for west, 0 to brake.
+    way: f32,
+    /// Meters per second.
+    speed: f32,
+    /// The decision of the zone that it started from, and where its ride is now.
+    ride: Option<(Tick, EntityState)>,
+    /// How many times the zone took it back.
+    corrections: u32,
+    wish: Wish,
+}
+
+impl Client {
+    fn new(id: EntityId) -> Self {
+        Self {
+            id,
+            board: None,
+            way: 0.0,
+            speed: SPEED,
+            ride: None,
+            corrections: 0,
+            wish: Wish::STAY,
+        }
+    }
+
+    fn see(&mut self, own: Option<Walker>) {
+        let Some(own) = own else {
+            return;
+        };
+        let placed = own.controlled.expect("a player").placed;
+        self.ride = match (placed, self.ride) {
+            (None, _) => None,
+            (Some(placed), Some((from, ride))) if placed == from => Some((from, ride)),
+            (Some(placed), before) => {
+                self.corrections += u32::from(before.is_some());
+                Some((placed, own.state))
+            }
+        };
+    }
+
+    fn motion(&mut self) -> Option<Motion> {
+        let (placed, state) = self.ride.as_mut()?;
+        let gains = (self.way * self.speed - state.velocity.x).clamp(-4.0 * TICK, 4.0 * TICK);
+        state.velocity = Vec3::new(state.velocity.x + gains, 0.0, 0.0);
+        state.position.x += state.velocity.x * TICK;
+        let heading = state.heading;
+        Motion::new(
+            *placed,
+            state.position,
+            state.velocity,
+            heading,
+            Lean::default(),
+        )
+    }
+}
+
+type Zone = (Border<MemoryZoneBus, MemoryStore>, Simulation);
+
+struct Game {
+    now: u64,
+    bus: MemoryNetwork,
+    snapshots: MemorySnapshots,
+    zones: [Option<Zone>; 2],
+    /// How many servers there have been.
+    servers: u32,
+    clients: [Client; 2],
+    /// How much each blow took from a player.
+    harms: Vec<u8>,
+}
+
+fn kernel(loaded: Tick, zone: ZoneId, server: u32) -> Simulation {
+    let mut world = still_world(&[]);
+    // The ride of the east is not in the way of the one of the west.
+    world.start = if zone == WEST {
+        flat(-30.0, 0.0)
+    } else {
+        flat(30.0, 40.0)
+    };
+    // One loop around the middle of the zone. A ride stands beside a lane, and the rest is for show.
+    let (west, east) = (world.start.x - 20.0, world.start.x + 20.0);
+    let (south, north) = (world.start.y, world.start.y + 100.0);
+    let corners = [
+        flat(west, south),
+        flat(east, south),
+        flat(east, north),
+        flat(west, north),
+    ];
+    let lanes = (0..4_u32).map(|number| {
+        let at = |corner: u32| corners[usize::try_from(corner % 4).expect("small")];
+        lane(
+            vec![at(number), at(number + 1)],
+            14.0,
+            vec![(number + 1) % 4],
+            None,
+        )
+    });
+    world.lanes = Lanes::new(lanes.collect()).expect("lanes");
+    Simulation::new(world, walker(), loaded)
+        .numbered(server)
+        .inhabited(Box::new(Roads), 0)
+        .with_rides(1)
+}
+
+impl Game {
+    /// Each zone has one ride, 30 m from the line. The two players stand where they are told.
+    fn new(seed: u64, faults: Faults, places: [Vec3; 2]) -> Self {
+        let mut game = Self {
+            now: FIRST,
+            bus: MemoryNetwork::new(seed, faults, Timestamp(0)),
+            snapshots: MemorySnapshots::default(),
+            zones: [None, None],
+            servers: 0,
+            clients: [ANN, BOB].map(Client::new),
+            harms: Vec::new(),
+        };
+        let mut store = game.snapshots.store();
+        let mut nowhere = kernel(Tick(FIRST), WEST, 0);
+        for (client, place) in places.into_iter().enumerate() {
+            let input = game.input(client);
+            nowhere.enter(&input, place);
+            let traveller = nowhere
+                .traveller(input.entity)
+                .expect("it has just entered");
+            let record = Record {
+                zone: Halves.owner(place),
+                epoch: Epoch::FIRST,
+                state: traveller.encode(),
+            };
+            let entity = input.entity;
+            store.ask(Question::Take { entity, record });
+        }
+        game.snapshots.advance(Duration::ZERO);
+        game.start(WEST);
+        game.start(EAST);
+        game.wait(20);
+        game
+    }
+
+    fn start(&mut self, zone: ZoneId) {
+        self.servers += 1;
+        let bus = self.bus.zone(Place::Zone(zone));
+        let store = self.snapshots.store();
+        let border = Border::new(zone, Box::new(Halves), Vec3::default(), bus, store);
+        let kernel = kernel(Tick(self.now), zone, self.servers);
+        assert_eq!(kernel.parked(), 1);
+        self.zones[zone.0 as usize] = Some((border, kernel));
+    }
+
+    fn dies(&mut self, zone: ZoneId) {
+        self.zones[zone.0 as usize] = None;
+        self.start(zone);
+    }
+
+    fn input(&mut self, client: usize) -> Input {
+        let now = self.now;
+        let client = &mut self.clients[client];
+        Input {
+            entity: client.id,
+            connection: 1,
+            sequence: u32::try_from(now).expect("a short game"),
+            seen: Tick(now),
+            wish: client.wish,
+            shots: Shots::NONE,
+            board: Some(client.board.map_or(Board::OnFoot, Board::In)),
+            motion: client.motion(),
+        }
+    }
+
+    /// Everyone, with the zone that has them. Nobody is in two.
+    fn all(&self) -> BTreeMap<EntityId, (ZoneId, Walker)> {
+        let mut all = BTreeMap::new();
+        for (zone, kernel) in [WEST, EAST].into_iter().zip(&self.zones) {
+            for walker in kernel.iter().flat_map(|(_, kernel)| kernel.walkers()) {
+                let before = all.insert(walker.state.id, (zone, walker));
+                assert!(before.is_none(), "{:?} is in both zones", walker.state.id);
+            }
+        }
+        for (_, walker) in all.values() {
+            if let Some(ride) = walker.state.aboard {
+                let (_, ride) = all.get(&ride).expect("the ride is with its driver");
+                assert_eq!(ride.state.position, walker.state.position);
+            }
+        }
+        all
+    }
+
+    fn get(&self, id: EntityId) -> Option<(ZoneId, EntityState)> {
+        self.all()
+            .get(&id)
+            .map(|&(zone, walker)| (zone, walker.state))
+    }
+
+    fn has(&self, id: EntityId) -> (ZoneId, EntityState) {
+        self.get(id).expect("in the world")
+    }
+
+    /// The ride that stands in `zone`.
+    fn ride_of(&self, zone: ZoneId) -> EntityId {
+        let all = self.all();
+        let mut rides = all
+            .iter()
+            .filter(|(id, (of, _))| id.0 >= FIRST_PARKED && *of == zone);
+        *rides.next().expect("a ride").0
+    }
+
+    fn tick(&mut self) {
+        let inputs = [self.input(0), self.input(1)];
+        self.now += 1;
+        let tick = u32::try_from(self.now).expect("a short game");
+        self.snapshots.advance(Duration::from_millis(50) * tick);
+        self.bus.advance(Timestamp(0));
+        for (border, kernel) in self.zones.iter_mut().flatten() {
+            let mut inputs = inputs.to_vec();
+            border.before(kernel, Tick(self.now), &mut inputs);
+            Kernel::step(kernel, Tick(self.now), &inputs);
+            self.harms
+                .extend(kernel.harms().iter().map(|harm| harm.harm));
+            // What the gateways are told, before anyone leaves.
+            for walker in kernel.walkers() {
+                for client in &mut self.clients {
+                    if client.id == walker.state.id {
+                        client.see(Some(walker));
+                    }
+                }
+            }
+            border.after(kernel);
+        }
+        self.all();
+    }
+
+    fn wait(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.tick();
+        }
+    }
+
+    /// Waits until `client` is aboard `ride`.
+    fn gets_in(&mut self, client: usize, ride: EntityId) {
+        self.clients[client].board = Some(ride);
+        let id = self.clients[client].id;
+        for _ in 0..100 {
+            self.tick();
+            if self
+                .get(id)
+                .is_some_and(|(_, own)| own.aboard == Some(ride))
+            {
+                return;
+            }
+        }
+        panic!("{id:?} never got in {ride:?}");
+    }
+
+    /// Drives one way until the ride is at `x`, then stands.
+    fn drives_to(&mut self, client: usize, x: f32) {
+        let id = self.clients[client].id;
+        // It brakes over 50 m.
+        for _ in 0..60 * TICKS_PER_SECOND {
+            let Some((_, own)) = self.get(id) else {
+                self.tick();
+                continue;
+            };
+            let left = x - own.position.x;
+            let speed = own.velocity.x;
+            if left.abs() < 2.0 && speed.abs() < 0.5 {
+                self.clients[client].way = 0.0;
+                self.wait(20);
+                return;
+            }
+            let brakes = speed * speed / (2.0 * 4.0) + 1.0;
+            self.clients[client].way = if left.abs() <= brakes {
+                0.0
+            } else {
+                left.signum()
+            };
+            self.tick();
+        }
+        panic!("{id:?} never got to {x}");
+    }
+
+    fn gets_out(&mut self, client: usize) {
+        self.clients[client].board = None;
+        let id = self.clients[client].id;
+        for _ in 0..100 {
+            self.tick();
+            if self.get(id).is_some_and(|(_, own)| own.aboard.is_none()) {
+                return;
+            }
+        }
+        panic!("{id:?} never got out");
+    }
+}
+
+fn beside(x: f32) -> Vec3 {
+    flat(x, 0.0)
+}
+
+#[test]
+fn a_driver_crosses_with_its_ride_and_feels_nothing() {
+    for (seed, faults) in [
+        (1, Faults::NONE),
+        (
+            2,
+            Faults {
+                lost: 0,
+                repeated: 20,
+                longest_delay: 2,
+            },
+        ),
+    ] {
+        let mut game = Game::new(seed, faults, [beside(-30.0), beside(-60.0)]);
+        let ride = game.ride_of(WEST);
+        game.gets_in(0, ride);
+        for lap in 0..3 {
+            game.drives_to(0, 120.0);
+            let (zone, own) = game.has(ANN);
+            assert_eq!((zone, own.aboard), (EAST, Some(ride)), "lap {lap}");
+            game.drives_to(0, -120.0);
+            let (zone, own) = game.has(ANN);
+            assert_eq!((zone, own.aboard), (WEST, Some(ride)), "lap {lap}");
+        }
+        assert_eq!(game.clients[0].corrections, 0);
+        game.gets_out(0);
+        assert_eq!(game.has(ride).0, WEST);
+    }
+}
+
+#[test]
+fn a_ride_never_gets_lost_on_a_bad_bus() {
+    for seed in 0..20 {
+        let mut game = Game::new(seed, BAD, [beside(-30.0), beside(-60.0)]);
+        let ride = game.ride_of(WEST);
+        game.gets_in(0, ride);
+        for _ in 0..2 {
+            game.drives_to(0, 120.0);
+            game.drives_to(0, -120.0);
+        }
+        let (zone, own) = game.has(ANN);
+        assert_eq!((zone, own.aboard), (WEST, Some(ride)), "seed {seed}");
+    }
+}
+
+/// `broken-record-has-ride` and `broken-same-ids` of `proofs/ride`: Bob takes the ride of Ann back, then the zones die.
+#[test]
+fn a_ride_is_never_there_twice_when_servers_die() {
+    for seed in 0..10 {
+        let mut game = Game::new(seed, BAD, [beside(-30.0), beside(80.0)]);
+        let ride = game.ride_of(WEST);
+        game.gets_in(0, ride);
+        game.drives_to(0, 80.0);
+        game.gets_out(0);
+        game.gets_in(1, ride);
+        game.drives_to(1, -120.0);
+        assert_eq!(game.has(ride).0, WEST);
+        // Ann was saved on the way, or not: she must not come back at the wheel.
+        game.dies(EAST);
+        game.wait(seed * 3);
+        assert_eq!(game.has(BOB).1.aboard, Some(ride));
+        game.drives_to(1, 120.0);
+        game.dies(WEST);
+        game.wait(60);
+        assert_eq!(game.has(ride).0, EAST, "seed {seed}");
+        assert_eq!(game.has(ANN).1.aboard, None);
+        // The server that has it dies: the ride is no more, and Bob is on foot.
+        game.dies(EAST);
+        game.wait(60);
+        assert_eq!(game.get(ride), None);
+        assert_eq!(game.has(BOB).1.aboard, None);
+    }
+}
+
+#[test]
+fn a_player_gets_in_a_ride_of_the_other_zone() {
+    let mut game = Game::new(3, BAD, [beside(-30.0), beside(40.0)]);
+    let ride = game.ride_of(WEST);
+    // Not far enough for Ann to change zone, so the ride stays with the west.
+    game.gets_in(0, ride);
+    game.drives_to(0, 40.0);
+    game.gets_out(0);
+    assert_eq!((game.has(ride).0, game.has(BOB).0), (WEST, EAST));
+    game.gets_in(1, ride);
+    assert_eq!(game.has(BOB).0, WEST);
+    game.drives_to(1, 120.0);
+    assert_eq!((game.has(ride).0, game.has(BOB).0), (EAST, EAST));
+}
+
+#[test]
+fn a_ride_left_in_another_zone_goes_and_a_new_one_stands_at_its_place() {
+    let mut game = Game::new(4, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let home = game.has(ride).1.position;
+    game.gets_in(0, ride);
+    game.drives_to(0, 110.0);
+    game.gets_out(0);
+    assert_eq!(game.has(ride).0, EAST);
+    game.wait(100 * TICKS_PER_SECOND);
+    assert!(game.get(ride).is_some(), "too early");
+    game.wait(25 * TICKS_PER_SECOND);
+    assert_eq!(game.get(ride), None);
+    let new = game.ride_of(WEST);
+    assert_ne!(new, ride, "the ID of a ride that could still be elsewhere");
+    assert_eq!(game.has(new).1.position, home);
+}
+
+/// Bob stands at `x`, in the way of Ann, who drives east past him. Gives back what it took from him.
+fn runs_over(seed: u64, faults: Faults, x: f32, pace: f32) -> Vec<u8> {
+    let mut game = Game::new(seed, faults, [beside(-30.0), beside(x)]);
+    let ride = game.ride_of(WEST);
+    game.gets_in(0, ride);
+    let way = game.has(ride).1.position.y;
+    game.clients[1].wish = Wish::new(0.0, way.signum()).expect("a wish");
+    while (game.has(BOB).1.position.y - way).abs() > 0.3 {
+        game.tick();
+    }
+    game.clients[1].wish = Wish::STAY;
+    game.clients[0].speed = pace;
+    game.wait(10);
+    game.drives_to(0, x + 20.0);
+    game.harms
+}
+
+#[test]
+fn a_driver_runs_over_someone_of_the_other_zone_once() {
+    for seed in 0..100 {
+        assert_eq!(runs_over(seed, BAD, 5.0, 3.6).len(), 1, "seed {seed}");
+    }
+    // While the ride itself changes zone.
+    for x in [70.0, 74.0, 75.0, 76.0, 77.0, 78.0] {
+        let harms = runs_over(1, Faults::NONE, x, 6.0);
+        assert!(matches!(harms[..], [24..=26]), "at {x}: {harms:?}");
+    }
+}
+
+/// The first motion after it covers all the way since the last one, and must not pass for speed.
+#[test]
+fn a_slow_change_of_zone_does_not_make_a_ride_faster() {
+    let speed_after = |crosses: bool, away: u64| {
+        let mut west = kernel(Tick(FIRST), WEST, 1);
+        let mut east = kernel(Tick(FIRST), EAST, 2);
+        let mut ann = Client::new(ANN);
+        let mut rides = west.walkers().map(|walker| walker.state);
+        let ride = rides.next().expect("a ride");
+        drop(rides);
+        ann.board = Some(ride.id);
+        ann.speed = 12.0;
+        ann.way = 1.0;
+        let input = |ann: &mut Client, now: u64| Input {
+            entity: ANN,
+            connection: 1,
+            sequence: u32::try_from(now).expect("small"),
+            seen: Tick(now),
+            wish: Wish::STAY,
+            shots: Shots::NONE,
+            board: ann.board.map(Board::In),
+            motion: ann.motion(),
+        };
+        west.enter(&input(&mut ann, FIRST), ride.position);
+        for now in FIRST..FIRST + 100 {
+            let input = input(&mut ann, now);
+            Kernel::step(&mut west, Tick(now + 1), &[input]);
+            ann.see(west.walkers().find(|walker| walker.state.id == ANN));
+        }
+        let gone = crosses.then(|| west.release(ANN).expect("in the west"));
+        for now in FIRST + 100..FIRST + 100 + away {
+            input(&mut ann, now);
+            Kernel::step(&mut west, Tick(now + 1), &[]);
+            Kernel::step(&mut east, Tick(now + 1), &[]);
+        }
+        let zone = match gone {
+            Some((traveller, drives)) => {
+                east.admit(ANN, traveller, drives);
+                &mut east
+            }
+            None => &mut west,
+        };
+        let now = FIRST + 100 + away;
+        let input = input(&mut ann, now);
+        Kernel::step(zone, Tick(now + 1), &[input]);
+        let own = zone.walkers().find(|walker| walker.state.id == ANN);
+        own.expect("in the world").state.velocity.x
+    };
+    for away in [1, 4, 8, 12, 20] {
+        assert_eq!(speed_after(true, away), 12.0, "{away} ticks");
+        assert_eq!(speed_after(false, away), 12.0, "{away} ticks");
+    }
+}
+
+/// Bob is just far enough to be of the east, and the ride not quite.
+#[test]
+fn a_player_gets_in_a_ride_where_both_almost_change_zone() {
+    let mut game = Game::new(3, Faults::NONE, [beside(-30.0), beside(75.5)]);
+    let ride = game.ride_of(WEST);
+    game.gets_in(0, ride);
+    game.drives_to(0, 73.0);
+    game.gets_out(0);
+    assert_eq!((game.has(ride).0, game.has(BOB).0), (WEST, EAST));
+    game.gets_in(1, ride);
+}
+
+#[test]
+fn a_ride_that_comes_back_soon_goes_home_as_before() {
+    let mut game = Game::new(6, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let home = game.has(ride).1.position;
+    game.gets_in(0, ride);
+    game.drives_to(0, 110.0);
+    game.drives_to(0, -90.0);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.ride_of(WEST), ride, "nothing took its place");
+    game.gets_out(0);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.has(ride).1.position, home);
+}
+
+/// Both zones have the same lanes, and the nearest ones are on the line.
+#[test]
+fn two_zones_never_park_at_the_same_place() {
+    let parked = |zone: ZoneId| {
+        let mut world = still_world(&[]);
+        world.lanes = grid::grid(4, &[40.0]);
+        let kernel = Simulation::new(world, walker(), Tick(FIRST))
+            .inhabited(Box::new(Roads), 0)
+            .with_rides_where(10, |place| Halves.owner(place) == zone);
+        assert_eq!(kernel.parked(), 10);
+        let places = kernel.walkers().map(|walker| walker.state.position);
+        places.collect::<Vec<_>>()
+    };
+    for (zone, places) in [WEST, EAST].map(|zone| (zone, parked(zone))) {
+        for place in places {
+            assert_eq!(Halves.owner(place), zone, "{place:?}");
+        }
+    }
+}

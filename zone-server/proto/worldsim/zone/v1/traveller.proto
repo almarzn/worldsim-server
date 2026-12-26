@@ -10,9 +10,48 @@ message Handover {
   // The last tick at which the zone before showed it.
   uint64 frozen_at = 3;
   Traveller traveller = 4;
+  // The ride that it drives, which changes zone with it.
+  optional Drives drives = 5;
 }
 
-// All that a zone knows of a player on foot. This is also its record in the store.
+// Not in the record of the player: one that comes back after a crash is on foot, since its ride may have gone on with
+// someone else (proofs/ride).
+message Drives {
+  uint64 id = 1;
+  // What the universe made it from.
+  uint64 seed = 2;
+  Point position = 3;
+  Point velocity = 4;
+  float heading = 5;
+  float pitch = 6;
+  float roll = 7;
+  bool slides = 8;
+  // The last tick of the zone before.
+  uint64 at = 9;
+  bool leaves = 10;
+
+  uint64 placed = 11;
+  float bank = 12;
+  Point last_velocity = 13;
+  Point pace = 14;
+  Leap leap = 15;
+  // Whoever it ran over and still touches.
+  repeated uint64 touches = 16;
+  // Ticks since its last motion.
+  uint32 quiet = 17;
+}
+
+// How high a ride can be, see `judge.rs`.
+message Leap {
+  float from = 1;
+  float up = 2;
+  float since = 3;
+  float pace = 4;
+  float quiet = 5;
+  float thrown = 6;
+}
+
+// All that a zone knows of a player, but for what it drives. This is also its record in the store.
 message Traveller {
   Point position = 1;
   Point velocity = 2;
@@ -36,6 +75,27 @@ message Traveller {
   optional Fired fired = 16;
 
   optional uint64 asleep_since = 17;
+
+  // The hits that it took from other zones. They go with its health, so both go back together after a crash.
+  repeated Taken taken = 18;
+}
+
+// From one zone.
+message Taken {
+  uint32 zone = 1;
+  repeated uint64 knows = 2;
+  // Those before it are refused.
+  uint64 oldest = 3;
+}
+
+// A shot that hit an entity of another zone.
+message Hit {
+  uint64 target = 1;
+  uint64 by = 2;
+  uint32 harm = 3;
+  uint64 number = 4;
+  // The first one on this target that the zone still sends.
+  uint64 oldest = 5;
 }
 
 message Point {

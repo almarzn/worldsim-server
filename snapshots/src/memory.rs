@@ -143,6 +143,10 @@ impl Snapshots {
                     None => Answer::NotLoaded { entity },
                 });
             }
+            Question::Find { entity } => {
+                let zone = self.records.get(&entity).map(|record| record.zone);
+                answers.push_back(Answer::Found { entity, zone });
+            }
             Question::LoadAll { zone } => {
                 let entities: Vec<EntityId> = self.records.keys().copied().collect();
                 for entity in entities {

@@ -26,6 +26,38 @@ pub trait ZoneLayout {
 /// change at every step.
 pub const MARGIN: f32 = 75.0;
 
+/// The owners of what is `far` meters from a position in the four main directions, and `slant` meters on each axis
+/// between them.
+fn around(layout: &dyn ZoneLayout, position: Vec3, far: f32, slant: f32) -> [ZoneId; 8] {
+    [
+        (far, 0.0),
+        (slant, slant),
+        (0.0, far),
+        (-slant, slant),
+        (-far, 0.0),
+        (-slant, -slant),
+        (0.0, -far),
+        (slant, -slant),
+    ]
+    .map(|(east, north)| layout.owner(Vec3::new(position.x + east, position.y + north, position.z)))
+}
+
+/// How far on each side of a line the two zones show each other their entities, in meters. Whoever crosses stays with its
+/// zone for [`MARGIN`] more, and must see from there as far as a shot goes.
+pub const SHOWN: f32 = 150.0;
+
+/// The zones that must hear of an entity at `position`, other than `zone` that has it, in ascending order.
+pub fn shown_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Vec<ZoneId> {
+    // The corners of a square: no zone is narrower, so none lies between them. On a circle, one near a corner of four
+    // zones could.
+    let mut zones = around(layout, position, SHOWN, SHOWN).to_vec();
+    zones.push(layout.owner(position));
+    zones.retain(|&other| other != zone);
+    zones.sort_unstable();
+    zones.dedup();
+    zones
+}
+
 /// The zone to hand an entity of `zone` to: the owner of its position, once nothing within [`MARGIN`] of it is `zone`'s,
 /// looking in the eight main directions.
 pub fn crosses_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Option<ZoneId> {
@@ -34,19 +66,5 @@ pub fn crosses_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Opti
         return None;
     }
     let slant = MARGIN * std::f32::consts::FRAC_1_SQRT_2;
-    let around = [
-        (MARGIN, 0.0),
-        (slant, slant),
-        (0.0, MARGIN),
-        (-slant, slant),
-        (-MARGIN, 0.0),
-        (-slant, -slant),
-        (0.0, -MARGIN),
-        (slant, -slant),
-    ];
-    let near = |(east, north)| {
-        let there = Vec3::new(position.x + east, position.y + north, position.z);
-        layout.owner(there) == zone
-    };
-    (!around.into_iter().any(near)).then_some(owner)
+    (!around(layout, position, MARGIN, slant).contains(&zone)).then_some(owner)
 }

@@ -90,6 +90,7 @@ impl Lease {
             | Answer::Saved { .. }
             | Answer::Loaded { .. }
             | Answer::NotLoaded { .. }
+            | Answer::Found { .. }
             | Answer::AllLoaded => None,
         }
     }
