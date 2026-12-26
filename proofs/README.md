@@ -220,7 +220,7 @@ The `ai-save` model stands on the handover model: it takes for granted that one 
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 3.3 million states in about 2 minutes. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.
 
-All of them take the shared tick counter for granted: it never goes back, even when every server restarts. No code provides it yet: a zone server starts from the clock of its machine.
+All of them take the shared tick counter for granted: it never goes back, even when every server restarts. With several zones, the code takes the clock of the store for it, and a zone server follows that clock: a simulation of two servers checks it in `zone-server/tests/simulation.rs`, not a model. The `gateway` model also takes for granted that a gateway finds the zone of a player. The code sends the input to every zone instead, and only the one that has the player takes it.
 
 The `state-tree` model says that the AI chooses as written here. The `ai-save` model says that a move or a crash changes nothing to those choices: the twin follows the same rules, so it does not check the rules themselves. The `reaction` model says what can interrupt a character, with states side by side. None of them covers several events in one tick, nor a group that takes the first open state. In `state-tree`, a group with nothing left to try after a failure counts as closed, and the end of a state can come back to a state of the sequence, or not, as it likes. Tests cover all of this.
 

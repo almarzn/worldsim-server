@@ -54,7 +54,7 @@ pub struct NatsStore {
 struct Buckets {
     entities: Bucket,
     leases: Bucket,
-    split: Bucket,
+    world: Bucket,
     retry_after: Duration,
 }
 
@@ -93,12 +93,12 @@ impl NatsStore {
             let entities = entities.await.map_err(NatsStoreError::Bucket)?;
             let leases = bucket("leases", LEASE_LASTS);
             let leases = leases.await.map_err(NatsStoreError::Bucket)?;
-            let split = bucket("world", Duration::ZERO);
-            let split = split.await.map_err(NatsStoreError::Bucket)?;
+            let world = bucket("world", Duration::ZERO);
+            let world = world.await.map_err(NatsStoreError::Bucket)?;
             let buckets = Buckets {
                 entities,
                 leases,
-                split,
+                world,
                 retry_after: options.retry_after,
             };
             Ok((buckets, name))
@@ -122,7 +122,7 @@ impl NatsStore {
     pub fn check_split(&self, split: &str) -> Result<(), NatsStoreError> {
         self.runtime.block_on(async {
             loop {
-                if let Ok(entry) = self.buckets.split.entry("split").await {
+                if let Ok(entry) = self.buckets.world.entry("split").await {
                     match entry {
                         Some(entry) if entry.value.as_ref() == split.as_bytes() => return Ok(()),
                         Some(entry) => {
@@ -132,10 +132,37 @@ impl NatsStore {
                         // Another server may write it first. The next look says what.
                         None => {
                             let value = split.to_owned().into();
-                            if self.buckets.split.update("split", value, 0).await.is_ok() {
+                            if self.buckets.world.update("split", value, 0).await.is_ok() {
                                 return Ok(());
                             }
                         }
+                    }
+                }
+                sleep(self.buckets.retry_after).await;
+            }
+        })
+    }
+}
+
+impl NatsStore {
+    /// One more than any server got before, from 0 on. Some numbers may never be given. Waits for the server, so call it
+    /// at start-up only.
+    pub fn next_number(&self) -> u32 {
+        self.runtime.block_on(async {
+            loop {
+                if let Ok(entry) = self.buckets.world.entry("servers").await {
+                    let (count, revision) = entry.map_or((0, 0), |entry| {
+                        let count = entry
+                            .value
+                            .as_ref()
+                            .try_into()
+                            .map_or(0, u32::from_le_bytes);
+                        (count, entry.revision)
+                    });
+                    let value = count.wrapping_add(1).to_le_bytes().to_vec().into();
+                    let update = self.buckets.world.update("servers", value, revision);
+                    if update.await.is_ok() {
+                        return count;
                     }
                 }
                 sleep(self.buckets.retry_after).await;

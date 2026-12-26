@@ -9,7 +9,7 @@ use std::{
 
 use worldsim_core::{
     Board, Driving, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots,
-    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish, ZoneId,
+    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
@@ -40,8 +40,10 @@ const GETS_UP_AFTER: u64 = 5 * TICKS_PER_SECOND;
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
 
-/// How far apart the IDs of the characters of two zones start, and so those of their rides.
-const IDS_PER_ZONE: u64 = 1 << 32;
+/// How far apart the IDs of the characters of two servers start, and so those of their rides.
+const IDS_PER_SERVER: u64 = 1 << 32;
+/// After so many, the first IDs come again: that is what fits between two kinds of entities.
+const SERVERS: u64 = 1 << 18;
 /// The most entities that appear in one tick.
 const MOST_APPEARING: usize = 200;
 
@@ -193,7 +195,7 @@ pub struct Simulation {
     slides: Slides,
     /// Those that stand until a player drives them.
     parked: Rides,
-    /// What its characters and rides have more in their IDs than those of zone 0.
+    /// What its characters and rides have more in their IDs than those of server 0.
     numbers: u64,
     crashes: Box<dyn Crashes>,
     /// Each driver and whoever its ride harmed and still touches: one that passes over someone hits once.
@@ -288,10 +290,11 @@ impl Simulation {
         }
     }
 
-    /// Numbers its characters and rides so that no other zone has the same IDs. Call it before the calls that make them.
+    /// Gives its characters and rides IDs of their own, if no other server has the same `number`. The IDs reach the slow
+    /// modules, so the number must not be the one of a zone (rule 6). Call it before the calls that make them.
     #[must_use]
-    pub fn numbered_for(mut self, zone: ZoneId) -> Self {
-        self.numbers = u64::from(zone.0) * IDS_PER_ZONE;
+    pub fn numbered(mut self, number: u32) -> Self {
+        self.numbers = u64::from(number) % SERVERS * IDS_PER_SERVER;
         self.parked.first = FIRST_PARKED + self.numbers;
         self
     }

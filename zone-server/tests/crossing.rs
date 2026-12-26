@@ -39,8 +39,8 @@ const FAR: f32 = 230.0;
 const SPEED: f32 = 40.0;
 const PLAYERS: u64 = 24;
 const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
-/// The world goes back by less than this after a crash: the 5 s between two saves, and the time for one to arrive.
-const GOES_BACK: u64 = 6 * TICKS_PER_SECOND;
+/// The world goes back by less than this after a crash: the 2.5 s between two saves, and the time for one to arrive.
+const GOES_BACK: u64 = 3 * TICKS_PER_SECOND;
 /// A server that cannot reach the store also goes on for 3 s, and saves nothing of them.
 const GOES_BACK_AFTER_A_CUT: u64 = GOES_BACK + 3 * TICKS_PER_SECOND;
 
@@ -504,7 +504,7 @@ fn a_new_server_takes_nobody_before_its_own_players_are_back() {
 
 /// A server that is late skips ticks, always the same ones if it is late by as much each time.
 #[test]
-fn a_late_server_still_saves_everyone_every_5_s() {
+fn a_late_server_still_saves_everyone_on_time() {
     let snapshots = MemorySnapshots::default();
     let bus = MemoryNetwork::new(1, Faults::NONE, Timestamp(0));
     let bus = bus.zone(Place::Zone(ZONES[1]));

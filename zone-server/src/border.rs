@@ -14,8 +14,9 @@ use worldsim_zones::{ZoneLayout, crosses_to};
 
 use crate::{Input, Kernel, Traveller, inhabitants::FIRST_CHARACTER, traveller::Handover};
 
-/// Each player is saved this often, if something changed: 5 s.
-const SAVE_EVERY: u64 = 5 * TICKS_PER_SECOND;
+/// Each player is saved this often, if something changed: 2.5 s. With the 3 s for which a server goes
+/// on when it is cut off, the world goes back by less than 6 s.
+const SAVE_EVERY: u64 = 5 * TICKS_PER_SECOND / 2;
 /// Another zone has the player, or it is on its way there. Ask again after this long, if its gateway still sends its
 /// input here.
 const ASK_AGAIN_AFTER: u64 = TICKS_PER_SECOND;

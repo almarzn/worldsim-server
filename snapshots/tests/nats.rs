@@ -173,3 +173,22 @@ fn a_store_keeps_the_split_that_it_began_with() {
     let other = server.store().check_split("four zones");
     assert!(matches!(other, Err(NatsStoreError::OtherSplit(of)) if of == "two zones"));
 }
+
+#[test]
+fn no_two_servers_get_the_same_number() {
+    let mut server = Server::start("number");
+    let stores: Vec<NatsStore> = (0..4).map(|_| server.store()).collect();
+    let mut numbers: Vec<u32> = thread::scope(|scope| {
+        let asking: Vec<_> = stores
+            .iter()
+            .map(|store| scope.spawn(|| [store.next_number(), store.next_number()]))
+            .collect();
+        asking
+            .into_iter()
+            .flat_map(|one| one.join().expect("numbers"))
+            .collect()
+    });
+    numbers.sort_unstable();
+    numbers.dedup();
+    assert_eq!(numbers.len(), 8);
+}

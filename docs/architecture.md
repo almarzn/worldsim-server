@@ -25,7 +25,7 @@ Everything below serves these five. When two designs compete, the one that serve
 
 The numbers are starting limits, to correct once the benches run.
 
-**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every 5 seconds.
+**As close to stateless as possible.** Any server can be thrown away and replaced. Gateways and coordinators hold nothing that another one cannot find again. A zone server has to keep its entities in memory to run 20 ticks per second, so what it holds is a working copy, saved every 2.5 seconds.
 
 ## Overview
 
@@ -193,7 +193,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
-**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved and not handed over. One that walks past the line stays with its server, and so does a ride of the traffic. Each zone numbers its own characters and rides 2^32 apart, so no two zones use the same ID. They count in what a player can receive, like everyone else.
+**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved and not handed over. One that walks past the line stays with its server, and so does a ride of the traffic. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash. They count in what a player can receive, like everyone else.
 
 **Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
@@ -289,7 +289,7 @@ pub trait ZoneLayout {
 
 Work started with a single zone that owns everything, and `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in a fixed grid, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
 
-**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes back with maps that change. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
+**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes with maps that change, and then gives the zones. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. Characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
 
 **The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 
@@ -311,7 +311,7 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 
 **The load bench still has to confirm it.** The prototype counts players, not milliseconds. If the bench disagrees, weighted Voronoi is the second choice, behind the same interface.
 
-**Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts.
+**Switching maps at the same instant.** All zones share one tick counter. It never goes back, even when every server restarts, as long as the clocks of the NATS machines agree.
 
 With several zones, the clock of the store is that counter. Each renewal of a lease says what time it is there, and the server works out how far its own clock is from it, give or take half of the time that the answer took. It starts from that time, then follows it by 5 ms per renewal at most, which is 1% of the pace. A server without `--layout` numbers its first tick from the clock of its machine. So one that replaces it must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer.
 
@@ -337,7 +337,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees and hears nothing, so it never knows what happened around it at that moment. A hit is not lost, see below.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
-**Written so far: players on foot, each one alone in its group.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. There are no ghosts yet. A player sees both sides, because the gateway listens to both zones, but a shot stops at the line, characters and rides of the other side do not notice it, and nobody can take a ride of the other zone. A player who drives stays with its zone wherever it goes, and crosses once it is on foot.
+**Written so far: players on foot, each one alone in its group.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. There are no ghosts yet. A player sees both sides, because the gateway listens to both zones, but a shot stops at the line, characters and rides of the other side do not notice it, and nobody can take a ride of the other zone. A player who drives stays with its zone wherever it goes, and crosses once it is on foot.
 
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
@@ -390,7 +390,7 @@ Planes are the worst case. They use the same zones as everyone else for now, bec
 | Group | Its zone, its epoch, and the state of each member when it arrived |
 | Entity | Its group, its state, and a version that goes up by one with each write |
 
-An entity’s record never names a zone. If each one did, a server that dies in the middle of a handover would leave half of the group on each side.
+The record of an entity in a group never names a zone. For now each player is a group of one, so its one record holds both, with the zone. If each member named one, a server that dies in the middle of a handover would leave half of the group on each side.
 
 Joining or leaving a group is one write in the record of the entity. The server simulates both groups before, during and after, so nobody changes hands.
 
@@ -422,30 +422,30 @@ The model in `proofs/group` breaks as soon as one is removed.
 
 ## When a zone server dies
 
-Each zone server saves what matters to the players every 5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
+Each zone server saves what matters to the players every 2.5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
 2. The coordinator gives the zone to a spare server. It writes this in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
-**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. New passers-by and rides appear. A player who drove is on foot where it was, because rides are not saved yet. A server that has lost its zone ends, and whatever runs it must start it again: it is then the spare.
+**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. New passers-by and rides appear. A player who drove is on foot where it was, because rides are not saved yet. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
 
-**In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 4.9 s and 5.1 s in two runs, at most 17 m from where they had been: the last save is up to 5 s old. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
+**In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 5.0 s, at most 9 m from where they had been. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
 
-With NATS killed for 8 s, the two zones stopped, and 60 bots were back 5.4 s to 5.6 s after it returned, at most 28 m from where they had been. With NATS and every zone server killed at once, 5.1 s after the first of them was started again. These are single runs too.
+With NATS killed for 8 s, the two zones stopped after 3 s. The screens of 60 bots stood still for 6.8 s, and the bots were back at most 19 m from where they had been. With NATS and every zone server killed at once, it took 5.2 s and at most 9 m. These are single runs too.
 
-**A server that is only cut off costs more.** It goes on for up to 3 s after its last renewal, and what happens then is not saved. So the world can go back by 8 s, not 5. Nobody is in two places meanwhile: it has stopped before the store gives its zone away.
+**A server that is only cut off costs more.** It goes on for up to 3 s after its last renewal, and what happens then is not saved. This is why a save comes every 2.5 s and not every 5 s: 5.5 s in all is still less than 6 s. Nobody is in two places meanwhile: it has stopped before the store gives its zone away.
 
 **Who gets saved:**
 
 | Entity | When |
 | --- | --- |
-| Players, and the vehicle they use | Every 5 s, if something changed |
-| Characters tied to a player: in a fight with one, or carrying out an intention | Every 5 s, if something changed, and when an intention ends |
+| Players, and the vehicle they use | Every 2.5 s, if something changed |
+| Characters tied to a player: in a fight with one, or carrying out an intention | Every 2.5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they come close to a border, or join a group |
 
-A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 5 seconds, so they never all leave on the same tick.
+A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 2.5 seconds, so they never all leave on the same tick.
 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
@@ -500,7 +500,7 @@ pub trait SnapshotStore {
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
 - **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, with its zone, its epoch and its state. Groups come with the first entities that must cross together. The leases are in the same store.
 - **The tick never waits.** Saves leave in the background. Only an entity that has just arrived waits for its own.
-- **The cost:** 10,000 players and 5,000 characters tied to them make 3,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
+- **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
 If the whole of NATS goes down, every zone stops, then loads its entities again when it is back. If it comes back without its disks, the programs create the stream of the bus again, but what it held is lost.
 
@@ -513,7 +513,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
 | Events and intentions | JetStream, for a limited time, see [To decide](#to-decide) | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
-| Zone map, leases, verdicts, connection number of each player | Key-value store of NATS | Nothing lost |
+| Zone map, leases, verdicts, connection number of each player, how many servers have started | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
 - A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).

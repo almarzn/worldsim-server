@@ -414,13 +414,13 @@ fn servers_that_follow_one_clock_agree_on_the_tick() {
 }
 
 #[test]
-fn zones_give_their_characters_and_rides_ids_of_their_own() {
-    let ids = |zone| -> BTreeSet<EntityId> {
+fn servers_give_their_characters_and_rides_ids_of_their_own() {
+    let ids = |number| -> BTreeSet<EntityId> {
         let world = load_world("test", walker()).expect("the test world");
         let lanes = world.lanes.clone();
         let town = Box::new(Urban::new().expect("the town"));
         let simulation = Simulation::new(world, walker(), LOADED)
-            .numbered_for(zone)
+            .numbered(number)
             .inhabited(town, 20)
             .with_traffic(lanes, 5)
             .with_rides(5);
@@ -430,7 +430,7 @@ fn zones_give_their_characters_and_rides_ids_of_their_own() {
             .map(|walker| walker.state.id)
             .collect()
     };
-    let (one, other) = (ids(ZoneId(0)), ids(ZoneId(7)));
+    let (one, other) = (ids(0), ids(7));
     assert_eq!(one.len(), 30);
     assert_eq!(other.len(), 30);
     assert!(one.is_disjoint(&other));

@@ -191,6 +191,8 @@ fn clock(since_epoch: Duration) -> Timestamp {
 /// A zone that this server has, before the first tick.
 struct Held<'a> {
     zone: ZoneId,
+    /// No other server has it.
+    number: u32,
     layout: &'a Layout,
     lease: Lease,
     store: NatsStore,
@@ -203,13 +205,15 @@ impl<'a> Held<'a> {
         address: &str,
         clock: impl Fn() -> Duration,
     ) -> Result<(Self, Duration), Box<dyn Error + Send + Sync>> {
+        let store = NatsStore::connect(&[address], STORE)?;
+        store.check_split(&layout.text)?;
         let mut held = Self {
             zone: ZoneId(0),
+            number: store.next_number(),
             layout,
             lease: Lease::new(layout.zones.clone()),
-            store: NatsStore::connect(&[address], STORE)?,
+            store,
         };
-        held.store.check_split(&layout.text)?;
         report("waits for a zone without a server");
         // Every time that the store gave, how far it can be wrong first.
         let mut times: Vec<(Duration, Duration)> = Vec::new();
@@ -299,10 +303,10 @@ fn populate(
     mut world: World,
     body: Body,
     loaded: Tick,
-    zone: Option<(ZoneId, &Layout)>,
+    zone: Option<(ZoneId, u32, &Layout)>,
 ) -> Result<Simulation, Box<dyn Error + Send + Sync>> {
     let mut nobody = false;
-    if let Some((zone, layout)) = zone {
+    if let Some((zone, _, layout)) = zone {
         let start = world.start_in(&layout.grid, zone);
         nobody = start.is_none();
         world.start = start.unwrap_or(world.start);
@@ -310,8 +314,8 @@ fn populate(
     // The traffic takes its own: the world keeps them, to park rides beside them.
     let lanes = world.lanes.clone();
     let mut simulation = Simulation::new(world, body, loaded);
-    if let Some((zone, _)) = zone {
-        simulation = simulation.numbered_for(zone);
+    if let Some((_, number, _)) = zone {
+        simulation = simulation.numbered(number);
     }
     if options.characters > 0 || options.traffic > 0 || options.rides > 0 {
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
@@ -336,7 +340,9 @@ fn populate_and_hold(
     clock: impl Fn() -> Duration,
 ) -> Result<Simulation, Box<dyn Error + Send + Sync>> {
     thread::scope(|scope| {
-        let zone = held.as_ref().map(|held| (held.zone, held.layout));
+        let zone = held
+            .as_ref()
+            .map(|held| (held.zone, held.number, held.layout));
         let making = scope.spawn(move || populate(options, world, body, loaded, zone));
         while let Some(held) = held
             && !making.is_finished()
