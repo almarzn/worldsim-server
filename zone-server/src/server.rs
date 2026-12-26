@@ -41,6 +41,11 @@ impl<K: Kernel> Server<K> {
         &mut self.simulation
     }
 
+    /// For what decides which players are here, with the inputs of the next tick.
+    pub fn parts_mut(&mut self) -> (&mut K, &mut Vec<Input>) {
+        (&mut self.simulation, &mut self.inputs)
+    }
+
     /// Takes a datagram from the network. `now` is the time since any fixed instant.
     pub fn receive(&mut self, now: Duration, from: SocketAddr, payload: &[u8]) {
         match ToZone::decode(payload) {

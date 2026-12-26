@@ -14,7 +14,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, World,
+    Blow, Body, Harm, Judge, Kernel, Traveller, World,
     crash::{Boxes, Crashes, Placed, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
@@ -182,6 +182,8 @@ pub struct Simulation {
     /// The first tick without each of those that left. As after a load, they come back for an input sent after the
     /// player saw it, through any connection: a gateway whose clock is late may have given it a lower number.
     left: BTreeMap<EntityId, Tick>,
+    /// As they were, those that left in the last tick.
+    just_left: Vec<(EntityId, Traveller)>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
@@ -227,6 +229,33 @@ impl Kernel for Simulation {
     fn take_words(&mut self) -> Vec<Said> {
         Self::take_words(self)
     }
+
+    fn has_player(&self, player: EntityId) -> bool {
+        self.players.contains_key(&player)
+    }
+
+    fn traveller(&self, player: EntityId) -> Option<Traveller> {
+        self.players.get(&player).map(Player::traveller)
+    }
+
+    fn release(&mut self, player: EntityId) -> Option<Traveller> {
+        if self.parked.aboard(player).is_some() {
+            return None;
+        }
+        self.players
+            .remove(&player)
+            .map(|player| player.traveller())
+    }
+
+    fn admit(&mut self, player: EntityId, traveller: Traveller) {
+        self.left.remove(&player);
+        self.players
+            .insert(player, Player::from_traveller(traveller));
+    }
+
+    fn take_left(&mut self) -> Vec<(EntityId, Traveller)> {
+        std::mem::take(&mut self.just_left)
+    }
 }
 
 impl Simulation {
@@ -240,6 +269,7 @@ impl Simulation {
             tick: loaded,
             players: BTreeMap::new(),
             left: BTreeMap::new(),
+            just_left: Vec::new(),
             turned_away: 0,
             inhabitants: None,
             traffic: None,
@@ -507,11 +537,11 @@ impl Simulation {
         let mut new: Vec<Input> = Vec::new();
         let mut waiting: BTreeMap<EntityId, usize> = BTreeMap::new();
         for &input in inputs {
-            if input.seen < self.loaded || self.belongs_to_the_zone(input.entity) {
+            if self.belongs_to_the_zone(input.entity) {
                 continue;
             }
             if let Some(player) = self.players.get_mut(&input.entity) {
-                if input.number() > player.number {
+                if input.seen >= player.loaded && input.number() > player.number {
                     player.number = input.number();
                     player.wish = input.wish;
                     player.heard = tick;
@@ -523,10 +553,11 @@ impl Simulation {
                 if input.number() > new[at].number() {
                     new[at] = input;
                 }
-            } else if self
-                .left
-                .get(&input.entity)
-                .is_none_or(|&since| input.seen >= since)
+            } else if input.seen >= self.loaded
+                && self
+                    .left
+                    .get(&input.entity)
+                    .is_none_or(|&since| input.seen >= since)
             {
                 waiting.insert(input.entity, new.len());
                 new.push(input);
@@ -757,10 +788,13 @@ impl Simulation {
     fn remove_silent(&mut self) {
         let tick = self.tick;
         let left = &mut self.left;
+        let just_left = &mut self.just_left;
+        just_left.clear();
         self.players.retain(|&id, player| {
             let silent = tick.0 - player.heard.0 >= LEAVES_AFTER;
             if silent {
                 left.insert(id, tick);
+                just_left.push((id, player.traveller()));
             }
             !silent
         });
@@ -874,7 +908,7 @@ impl Simulation {
             return;
         }
         self.left.remove(&input.entity);
-        let player = Player::new(input, Pose::new(position, 0.0), self.tick);
+        let player = Player::new(input, Pose::new(position, 0.0), self.tick, self.loaded);
         self.players.insert(input.entity, player);
     }
 }

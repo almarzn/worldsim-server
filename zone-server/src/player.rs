@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Input,
+    Input, Traveller,
     harm::Life,
     simulation::{Controlled, Pose},
 };
@@ -37,6 +37,8 @@ pub(crate) struct Player {
     /// Of the last packet taken: connection, then sequence.
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
+    /// The tick of the last load. What was sent before was meant for another world, whatever zone it was loaded in.
+    pub(crate) loaded: Tick,
     pub(crate) life: Life,
     /// The tick at which it appeared, last got up, or got into or out of a ride. What it aimed at before, it aimed at from
     /// somewhere else.
@@ -50,7 +52,7 @@ pub(crate) struct Player {
 
 impl Player {
     /// The shots of the packet that makes it appear are answered, and never fired.
-    pub(crate) fn new(input: &Input, pose: Pose, now: Tick) -> Self {
+    pub(crate) fn new(input: &Input, pose: Pose, now: Tick, loaded: Tick) -> Self {
         let last = input.shots.as_slice().last();
         Self {
             pose,
@@ -59,11 +61,60 @@ impl Player {
             motion: None,
             number: input.number(),
             heard: now,
+            loaded,
             life: Life::FULL,
             up_since: now,
             answered: last.map_or_else(ShotNumber::default, |shot| shot.number),
             waiting: VecDeque::new(),
             fired: None,
+        }
+    }
+
+    /// On foot: which ride it wants to be in means nothing elsewhere, and its client says it again.
+    pub(crate) fn from_traveller(traveller: Traveller) -> Self {
+        Self {
+            pose: Pose {
+                position: traveller.position,
+                velocity: traveller.velocity,
+                heading: traveller.heading,
+            },
+            wish: traveller.wish,
+            board: None,
+            motion: None,
+            number: (traveller.connection, traveller.sequence),
+            heard: traveller.heard,
+            loaded: traveller.loaded,
+            life: match traveller.out_since {
+                Some(since) => Life::Out { since },
+                None => Life::Up(traveller.health),
+            },
+            up_since: traveller.up_since,
+            answered: traveller.answered,
+            waiting: traveller.waiting.into(),
+            fired: traveller.fired.map(|(until, stance)| Fired { until, stance }),
+        }
+    }
+
+    pub(crate) fn traveller(&self) -> Traveller {
+        Traveller {
+            position: self.pose.position,
+            velocity: self.pose.velocity,
+            heading: self.pose.heading,
+            wish: self.wish,
+            connection: self.number.0,
+            sequence: self.number.1,
+            loaded: self.loaded,
+            heard: self.heard,
+            health: self.life.health(),
+            out_since: match self.life {
+                Life::Up(_) => None,
+                Life::Out { since } => Some(since),
+            },
+            up_since: self.up_since,
+            answered: self.answered,
+            waiting: self.waiting.iter().copied().collect(),
+            fired: self.fired.map(|fired| (fired.until, fired.stance)),
+            asleep_since: None,
         }
     }
 

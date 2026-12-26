@@ -5,12 +5,19 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+prost = "0.14.6"
 worldsim-bus = { version = "0.1.0", path = "../bus" }
 worldsim-core = { version = "0.1.0", path = "../core" }
 worldsim-navigation = { version = "0.1.0", path = "../navigation" }
 worldsim-network = { version = "0.1.0", path = "../network" }
+worldsim-snapshots = { version = "0.1.0", path = "../snapshots" }
 worldsim-urban-rules = { version = "0.1.0", path = "../universes/urban/rules" }
 worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }
+
+[build-dependencies]
+prost-build = "0.14.6"
+protox = "0.10.0"
 
 [lints]
 workspace = true

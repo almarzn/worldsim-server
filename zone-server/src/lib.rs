@@ -2,6 +2,7 @@
 //! sockets. The same inputs in the same order give the same states, on any number of threads.
 //! [`Server`] puts the messages of the gateways around a [`Kernel`], which is [`Simulation`] in the program.
 
+mod border;
 mod crash;
 mod crew;
 mod figures;
@@ -24,9 +25,11 @@ mod simulation;
 mod slides;
 mod steer;
 mod traffic;
+mod traveller;
 mod walk;
 mod world;
 
+pub use border::Border;
 pub use crash::{Boxes, Crashes, Ghosts, Placed};
 pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};
@@ -40,5 +43,6 @@ pub use rides::FIRST_PARKED;
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};
 pub use traffic::{Blocks, FIRST_RIDE, Following};
+pub use traveller::Traveller;
 pub use walk::{Body, walk};
 pub use world::{LoadError, World, load_world, test_geometry};

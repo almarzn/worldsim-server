@@ -1,0 +1,216 @@
+//! What goes with a player from one zone to another, and into the store.
+
+use prost::Message;
+use worldsim_core::{EntityId, Health, Shot, ShotNumber, StanceId, Tick, Vec3, Wish};
+use worldsim_snapshots::Epoch;
+
+/// The generated protobuf types.
+#[expect(clippy::pedantic, reason = "generated code")]
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/worldsim.zone.v1.rs"));
+}
+
+/// All that a zone knows of a player on foot (`CarryInput` and `CarryLoad` of `proofs/gateway`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Traveller {
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub heading: f32,
+    pub wish: Wish,
+    /// Of the last packet taken.
+    pub connection: u64,
+    pub sequence: u32,
+    /// The tick of the last load: what was sent before does not count.
+    pub loaded: Tick,
+    /// When the player last said something.
+    pub heard: Tick,
+    pub health: Health,
+    /// Set for one that lies there.
+    pub out_since: Option<Tick>,
+    pub up_since: Tick,
+    /// The last shot answered.
+    pub answered: ShotNumber,
+    /// Accepted, and still to fire.
+    pub waiting: Vec<Shot>,
+    /// Until when it cannot fire again, and how it holds itself.
+    pub fired: Option<(Tick, StanceId)>,
+    /// The first tick without it, for a player that left the world. Its zone keeps it for when it comes back.
+    pub asleep_since: Option<Tick>,
+}
+
+impl Traveller {
+    /// It left the world: any device may bring it back, whatever its number (`proofs/connection`).
+    #[must_use]
+    pub(crate) fn asleep(self, since: Tick) -> Self {
+        Self {
+            connection: 0,
+            sequence: 0,
+            wish: Wish::STAY.with_stance(self.wish.stance()),
+            velocity: Vec3::default(),
+            waiting: Vec::new(),
+            fired: None,
+            asleep_since: Some(since),
+            ..self
+        }
+    }
+
+    /// It comes back into the world at `now`.
+    #[must_use]
+    pub(crate) fn awake(self, now: Tick) -> Self {
+        Self {
+            loaded: self.asleep_since.unwrap_or(self.loaded),
+            heard: now,
+            up_since: now,
+            asleep_since: None,
+            ..self
+        }
+    }
+
+    /// Read in the store by a new server, whose first tick with it is `now`.
+    #[must_use]
+    pub(crate) fn after_a_crash(self, now: Tick) -> Self {
+        Self {
+            loaded: now,
+            heard: now,
+            up_since: now,
+            waiting: Vec::new(),
+            fired: None,
+            asleep_since: self.asleep_since.map(|_| now),
+            ..self
+        }
+    }
+
+    /// Without what changes even when nothing happens.
+    pub(crate) fn for_the_store(self) -> Self {
+        Self {
+            sequence: 0,
+            heard: Tick(0),
+            ..self
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        self.to_proto().encode_to_vec()
+    }
+
+    /// `None` for bytes that say nothing that makes sense.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        Self::from_proto(proto::Traveller::decode(bytes).ok()?)
+    }
+
+    fn to_proto(&self) -> proto::Traveller {
+        proto::Traveller {
+            position: Some(to_point(self.position)),
+            velocity: Some(to_point(self.velocity)),
+            heading: self.heading,
+            wish_east: self.wish.east(),
+            wish_north: self.wish.north(),
+            wish_stance: self.wish.stance().0.into(),
+            connection: self.connection,
+            sequence: self.sequence,
+            loaded: self.loaded.0,
+            heard: self.heard.0,
+            health: self.health.percent().into(),
+            out_since: self.out_since.map(|tick| tick.0),
+            up_since: self.up_since.0,
+            answered: self.answered.0,
+            waiting: self
+                .waiting
+                .iter()
+                .map(|shot| proto::Shot {
+                    number: shot.number.0,
+                    seen: shot.seen.0,
+                    at: Some(to_point(shot.at)),
+                })
+                .collect(),
+            fired: self.fired.map(|(until, stance)| proto::Fired {
+                until: until.0,
+                stance: stance.0.into(),
+            }),
+            asleep_since: self.asleep_since.map(|tick| tick.0),
+        }
+    }
+
+    fn from_proto(from: proto::Traveller) -> Option<Self> {
+        let stance = |number: u32| Some(StanceId(number.try_into().ok()?));
+        Some(Self {
+            position: from_point(from.position)?,
+            velocity: from_point(from.velocity)?,
+            heading: Some(from.heading).filter(|heading| heading.is_finite())?,
+            wish: Wish::new(from.wish_east, from.wish_north)?
+                .with_stance(stance(from.wish_stance)?),
+            connection: from.connection,
+            sequence: from.sequence,
+            loaded: Tick(from.loaded),
+            heard: Tick(from.heard),
+            health: Health::new(from.health.try_into().ok()?)?,
+            out_since: from.out_since.map(Tick),
+            up_since: Tick(from.up_since),
+            answered: ShotNumber(from.answered),
+            waiting: from
+                .waiting
+                .into_iter()
+                .map(|shot| {
+                    Some(Shot {
+                        number: ShotNumber(shot.number),
+                        seen: Tick(shot.seen),
+                        at: from_point(shot.at)?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+            fired: match from.fired {
+                Some(fired) => Some((Tick(fired.until), stance(fired.stance)?)),
+                None => None,
+            },
+            asleep_since: from.asleep_since.map(Tick),
+        })
+    }
+}
+
+/// A player on its way to another zone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Handover {
+    pub(crate) entity: EntityId,
+    pub(crate) epoch: Epoch,
+    /// The last tick at which the zone before showed it.
+    pub(crate) frozen_at: Tick,
+    pub(crate) traveller: Traveller,
+}
+
+impl Handover {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        proto::Handover {
+            entity: self.entity.0,
+            epoch: self.epoch.0,
+            frozen_at: self.frozen_at.0,
+            traveller: Some(self.traveller.to_proto()),
+        }
+        .encode_to_vec()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let from = proto::Handover::decode(bytes).ok()?;
+        Some(Self {
+            entity: EntityId(from.entity),
+            epoch: Epoch(from.epoch),
+            frozen_at: Tick(from.frozen_at),
+            traveller: Traveller::from_proto(from.traveller?)?,
+        })
+    }
+}
+
+fn to_point(at: Vec3) -> proto::Point {
+    proto::Point {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+    }
+}
+
+fn from_point(point: Option<proto::Point>) -> Option<Vec3> {
+    let proto::Point { x, y, z } = point?;
+    [x, y, z]
+        .iter()
+        .all(|number| number.is_finite())
+        .then(|| Vec3::new(x, y, z))
+}
