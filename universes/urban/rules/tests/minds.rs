@@ -332,6 +332,11 @@ fn only_one_who_is_armed_can_fire() {
             stance: stance("firing"),
         });
         assert_eq!(ability, expected, "{name}");
+        let driver = EntityState {
+            aboard: Some(EntityId(9)),
+            ..body(1, 0.0, stance(name))
+        };
+        assert_eq!(world.ability(&driver), None, "{name} in a ride");
     }
 }
 

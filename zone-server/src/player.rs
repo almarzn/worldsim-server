@@ -38,7 +38,7 @@ pub(crate) struct Player {
     pub(crate) number: (u64, u32),
     pub(crate) heard: Tick,
     pub(crate) life: Life,
-    /// The tick at which it appeared, last got up or got out of a ride. What it aimed at before, it aimed at from
+    /// The tick at which it appeared, last got up, or got into or out of a ride. What it aimed at before, it aimed at from
     /// somewhere else.
     pub(crate) up_since: Tick,
     /// The last shot answered.
@@ -95,6 +95,12 @@ impl Player {
         self.waiting.clear();
     }
 
+    /// Nothing that it aimed before now is fired.
+    pub(crate) fn aims_anew(&mut self, now: Tick) {
+        self.up_since = now;
+        self.waiting.clear();
+    }
+
     pub(crate) fn fire(&mut self, ability: &Ability, now: Tick) {
         self.fired = Some(Fired {
             until: Tick(now.0.saturating_add(ability.cooldown.max(1))),
@@ -119,7 +125,7 @@ impl Player {
     }
 
     pub(crate) fn get_up(&mut self, pose: Pose, now: Tick) {
-        self.up_since = now;
+        self.aims_anew(now);
         self.pose = pose;
         self.life = Life::FULL;
     }

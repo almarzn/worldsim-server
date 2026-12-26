@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, EntityId, EntityState, Go, KindId, LookId, Order, Places, Ride, Sense,
-    Sight, Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
+    Ability, Character, Driving, EntityId, EntityState, Go, KindId, LookId, Order, Places, Ride,
+    Sense, Sight, Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::officer::Officer;
@@ -68,7 +68,7 @@ impl Universe for Urban {
     }
 
     fn ability(&self, own: &EntityState) -> Option<Ability> {
-        (own.stance == ARMED).then_some(Ability {
+        (own.stance == ARMED && own.aboard.is_none()).then_some(Ability {
             range: PISTOL_RANGE,
             harm: PISTOL_HARM,
             cooldown: PISTOL_COOLDOWN,
@@ -135,6 +135,13 @@ impl Universe for Urban {
             gains: between(1.5, 2.5),
             brakes: between(2.5, 3.5),
             most_gains: 7.0,
+            driving: Driving {
+                boards_from: 3.0,
+                boards_below: 1.0,
+                leaves_below: 3.0,
+                harms_from: 3.0,
+                kills_from: 15.0,
+            },
         })
     }
 
