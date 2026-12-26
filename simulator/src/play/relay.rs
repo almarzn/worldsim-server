@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use worldsim_core::{EntityId, StanceId, Tick, Wish};
+use worldsim_core::{EntityId, StanceId, Tick, Vec3, Wish};
 use worldsim_network::{Client, Connection, Datagrams, FromClient, Refusal, Sequence, Sighting};
 
 /// A wish that the page does not repeat within this time is over. A page that freezes stops its player.
@@ -12,6 +12,8 @@ const WISH_LASTS: Duration = Duration::from_millis(600);
 const SPEAK_EVERY: Duration = Duration::from_millis(100);
 /// Inputs sent whose answer is still awaited, at most: 5 s of them.
 const AWAITED: usize = 100;
+/// How high above the ground the page aims: the chest of whoever stands there.
+const CHEST_M: f32 = 1.2;
 
 /// A message of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -27,6 +29,8 @@ pub enum FromPage {
         #[serde(default)]
         choice: u32,
     },
+    /// Fire toward a point in meters, at the picture of the tick `at`: the page draws between two ticks.
+    Shoot { shoot: (f32, f32), at: f64 },
     /// Take the player back from the device that took it.
     TakeBack { take_back: bool },
 }
@@ -118,12 +122,33 @@ impl Relay {
                     self.client.wish(wish.with_stance(self.stance));
                 }
             }
+            FromPage::Shoot {
+                shoot: (east, north),
+                at,
+            } => self.shoot(east, north, at),
             FromPage::TakeBack { take_back } => {
                 if take_back {
                     self.client.take_back();
                 }
             }
         }
+    }
+
+    fn shoot(&mut self, east: f32, north: f32, at: f64) {
+        if !(east.is_finite() && north.is_finite() && at.is_finite()) {
+            return;
+        }
+        let Some(own) = self.client.view().own() else {
+            return;
+        };
+        let point = Vec3::new(east, north, own.state.position.z + CHEST_M);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the cast saturates"
+        )]
+        let seen = Tick(at.round() as u64);
+        self.client.shoot(seen, point);
     }
 
     /// Stops the player, when nobody looks at it any more. It keeps its stance.

@@ -3,7 +3,9 @@
 #![allow(dead_code, reason = "each user takes a part of it")]
 #![allow(clippy::expect_used, reason = "made-up lanes that are wrong fail")]
 
-use worldsim_core::{Character, EntityState, KindId, Ride, Signs, StanceId, Universe, Vec3};
+use worldsim_core::{
+    Ability, Character, EntityState, KindId, Ride, Signs, StanceId, Universe, Vec3,
+};
 use worldsim_navigation::{LaneId, LaneShape, Lanes};
 
 /// From the middle of a junction to where its streets end, in meters.
@@ -43,6 +45,10 @@ impl Universe for Roads {
 
     fn player_stance(&self, _: StanceId) -> StanceId {
         StanceId(0)
+    }
+
+    fn ability(&self, _: &EntityState) -> Option<Ability> {
+        None
     }
 
     fn character(&self, _: u64) -> Box<dyn Character> {

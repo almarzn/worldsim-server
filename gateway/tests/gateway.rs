@@ -14,11 +14,13 @@ use std::{
     time::Duration,
 };
 
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Shot, ShotNumber, Shots, StanceId, Tick, Vec3, Wish,
+};
 use worldsim_gateway::{BYTES_PER_SECOND, Config, Gateway, SIGHT, SILENCE};
 use worldsim_network::{
-    ConnectionId, Datagrams, FromClient, FromZone, Refusal, Sequence, Session, ToClient, ToZone,
-    VERSION, ZoneEntity,
+    ConnectionId, Controlled, Datagrams, FromClient, FromZone, Refusal, Sequence, Session,
+    ToClient, ToZone, VERSION, ZoneEntity,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -194,6 +196,7 @@ impl<R: FnMut() -> u64> Run<R> {
             sequence: Sequence(sequence),
             seen: Tick(seen),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         };
         self.send(from, &input.encode());
     }
@@ -275,6 +278,7 @@ fn an_address_without_its_cookie_costs_nothing_and_gets_no_more_than_it_sent() {
             sequence: Sequence(0),
             seen: Tick(0),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         }
         .encode(),
         // The shortest datagrams that are still messages: an input and a goodbye with every field at 0.
@@ -467,7 +471,11 @@ fn a_takeover_through_another_gateway_is_learned_from_the_zone() {
     let session = run.join(1, 1);
     let (_, ours, _) = run.inputs()[0];
     let controlled = |connection| ZoneEntity {
-        controlled: Some((connection, Sequence(1))),
+        controlled: Some(Controlled {
+            connection,
+            sequence: Sequence(1),
+            shot: ShotNumber(0),
+        }),
         ..entity(1, 0.0, 0.0)
     };
     run.tick(100, vec![controlled(ours)]);
@@ -487,7 +495,11 @@ fn a_connection_that_had_the_entity_is_remembered_without_an_input() {
     let session = run.join(1, 1);
     let (_, ours, _) = run.inputs()[0];
     let controlled = |connection| ZoneEntity {
-        controlled: Some((connection, Sequence(1))),
+        controlled: Some(Controlled {
+            connection,
+            sequence: Sequence(1),
+            shot: ShotNumber(0),
+        }),
         ..entity(1, 0.0, 0.0)
     };
     run.tick(100, vec![controlled(ours)]);
@@ -505,7 +517,11 @@ fn a_connection_that_the_zone_never_had_takes_a_higher_number_than_the_one_it_he
     let other = ConnectionId(u64::try_from(ahead.as_millis()).unwrap());
     let controlled = |connection| {
         vec![ZoneEntity {
-            controlled: Some((connection, Sequence(1))),
+            controlled: Some(Controlled {
+                connection,
+                sequence: Sequence(1),
+                shot: ShotNumber(0),
+            }),
             ..entity(1, 0.0, 0.0)
         }]
     };
@@ -566,7 +582,11 @@ fn applied_is_only_given_for_the_connection_that_the_zone_has() {
             .unwrap()
     };
     let controlled = |connection| ZoneEntity {
-        controlled: Some((connection, Sequence(40))),
+        controlled: Some(Controlled {
+            connection,
+            sequence: Sequence(40),
+            shot: ShotNumber(0),
+        }),
         ..entity(1, 0.0, 0.0)
     };
     let round = run.tick(100, vec![controlled(first)]);
@@ -576,6 +596,56 @@ fn applied_is_only_given_for_the_connection_that_the_zone_has() {
     // The zone has not heard of the new connection yet.
     let round = run.tick(101, vec![controlled(first)]);
     assert_eq!(applied(&round, address(2)), None);
+}
+
+/// The zone alone says which shots it fired, and a player that changes connection must learn of the earlier ones.
+#[test]
+fn shots_reach_the_zone_untouched_and_their_answer_every_connection() {
+    let mut run = run();
+    let session = run.join(1, 1);
+    let shots = Shots::new((4..=5).map(|n| Shot {
+        number: ShotNumber(n),
+        seen: Tick(90 + u64::from(n)),
+        at: Vec3::new(1.5, -2.25, 1.0),
+    }))
+    .unwrap();
+    run.zone.sent.clear();
+    let input = FromClient::Input {
+        session,
+        sequence: Sequence(9),
+        seen: Tick(95),
+        wish: Wish::STAY,
+        shots,
+    };
+    run.send(address(1), &input.encode());
+    let ToZone::Input {
+        shots: got,
+        connection,
+        ..
+    } = ToZone::decode(&run.zone.sent[0].1).unwrap()
+    else {
+        panic!("not an input");
+    };
+    assert_eq!(got, shots);
+
+    run.join(2, 1);
+    let own = ZoneEntity {
+        controlled: Some(Controlled {
+            connection,
+            sequence: Sequence(9),
+            shot: ShotNumber(5),
+        }),
+        ..entity(1, 0.0, 0.0)
+    };
+    let round = run.tick(100, vec![own, entity(2, 1.0, 0.0)]);
+    let answers: Vec<ShotNumber> = round
+        .iter()
+        .filter_map(|(to, message)| match message {
+            ToClient::State { shot, .. } if *to == address(2) => Some(*shot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [ShotNumber(5)]);
 }
 
 #[test]
@@ -785,6 +855,7 @@ fn a_player_without_an_entity_learns_the_tick_of_the_zone() {
     let nothing = |tick| ToClient::State {
         tick: Tick(tick),
         applied: None,
+        shot: ShotNumber(0),
         entities: Vec::new(),
     };
     run.heard();
@@ -952,6 +1023,7 @@ fn what_arrives_while_a_round_is_sent_is_not_lost() {
             sequence: Sequence(2),
             seen: Tick(1),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         };
         run.players.coming.push_back((address(n), input.encode()));
     }

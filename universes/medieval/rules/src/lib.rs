@@ -15,7 +15,7 @@ use worldsim_core::{KindId, StanceId, TICKS_PER_SECOND};
 pub const KINDS: [&str; 5] = ["unknown", "player", "villager", "guard", "cart"];
 
 /// The name of each [`StanceId`], in order.
-pub const STANCES: [&str; 4] = ["usual", "blade_drawn", "fleeing", "confronting"];
+pub const STANCES: [&str; 5] = ["usual", "blade_drawn", "fleeing", "confronting", "striking"];
 
 const PLAYER: KindId = KindId(number(&KINDS, "player"));
 const VILLAGER: KindId = KindId(number(&KINDS, "villager"));
@@ -26,6 +26,7 @@ const USUAL: StanceId = StanceId(number(&STANCES, "usual"));
 const BLADE_DRAWN: StanceId = StanceId(number(&STANCES, "blade_drawn"));
 const FLEEING: StanceId = StanceId(number(&STANCES, "fleeing"));
 const CONFRONTING: StanceId = StanceId(number(&STANCES, "confronting"));
+const STRIKING: StanceId = StanceId(number(&STANCES, "striking"));
 
 /// Where `wanted` is in `names`. Only for constants: a name that is not there then stops the build.
 const fn number(names: &[&str], wanted: &str) -> u16 {

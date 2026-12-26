@@ -253,6 +253,47 @@ fn another_device_takes_the_player_and_the_page_can_take_it_back() {
 }
 
 #[test]
+fn a_shot_of_the_page_is_fired_once_at_chest_height_above_the_ground_of_the_player() {
+    let mut world = World::new();
+    world.server.ground = 30.0;
+    let mut player = world.player(2, 1);
+    world.pass(500, &mut [&mut player], None);
+    let tick = player.told().tick;
+    #[expect(clippy::cast_precision_loss, reason = "a few ticks")]
+    let at = tick as f64 - 2.4;
+    player.relay.hear(
+        world.now,
+        FromPage::Shoot {
+            shoot: (8.0, -3.0),
+            at,
+        },
+    );
+    world.pass(500, &mut [&mut player], None);
+    let [shot] = world.server.fired_by(EntityId(1)) else {
+        panic!("{:?}", world.server.fired_by(EntityId(1)));
+    };
+    assert_eq!(shot.at, Vec3::new(8.0, -3.0, 31.2));
+    assert_eq!(shot.seen.0, tick - 2);
+}
+
+#[test]
+fn a_shot_at_a_point_that_is_no_number_is_ignored() {
+    let mut world = World::new();
+    let mut player = world.player(2, 1);
+    world.pass(500, &mut [&mut player], None);
+    // A number that is too large for the relay reads as infinite.
+    for text in [
+        r#"{"shoot":[1e39,0],"at":5}"#,
+        r#"{"shoot":[0,-1e39],"at":5}"#,
+    ] {
+        let heard: FromPage = serde_json::from_str(text).unwrap();
+        player.relay.hear(world.now, heard);
+    }
+    world.pass(500, &mut [&mut player], None);
+    assert_eq!(world.server.fired_by(EntityId(1)), []);
+}
+
+#[test]
 fn the_page_reads_and_writes_these_words() {
     let heard: FromPage = serde_json::from_str(r#"{"east":0.5,"north":-1}"#).unwrap();
     assert_eq!(heard, walk(0.5, -1.0, 0));
@@ -260,6 +301,12 @@ fn the_page_reads_and_writes_these_words() {
     assert_eq!(heard, walk(0.0, 0.0, 1));
     let heard: FromPage = serde_json::from_str(r#"{"take_back":true}"#).unwrap();
     assert_eq!(heard, FromPage::TakeBack { take_back: true });
+    let heard: FromPage = serde_json::from_str(r#"{"shoot":[2.5,-4],"at":812.25}"#).unwrap();
+    let shoot = FromPage::Shoot {
+        shoot: (2.5, -4.0),
+        at: 812.25,
+    };
+    assert_eq!(heard, shoot);
     let mut world = World::new();
     let mut player = world.player(2, 1);
     world.pass(300, &mut [&mut player], None);

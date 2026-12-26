@@ -49,6 +49,19 @@ message Input {
   sint32 east = 4;
   sint32 north = 5;
   uint32 stance = 6;
+  // Every shot without an answer, oldest first.
+  repeated Shot shots = 7;
+}
+
+message Shot {
+  // From 1, one more than the last.
+  uint32 number = 1;
+  // The tick of the picture aimed at.
+  uint64 seen = 2;
+  // The point aimed at, in centimeters.
+  sint32 x_cm = 3;
+  sint32 y_cm = 4;
+  sint32 z_cm = 5;
 }
 
 message Bye {
@@ -91,7 +104,10 @@ message Refused {
 message State {
   uint64 tick = 1;
   optional uint32 applied = 2;
-  repeated Entity entities = 3;
+  // The last shot of this player with an answer. 0 is none.
+  uint32 shot = 3;
+  // Last, so that a gateway can copy the bytes of each entity after the rest.
+  repeated Entity entities = 4;
 }
 
 message Alive {}

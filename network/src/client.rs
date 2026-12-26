@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Shot, ShotNumber, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish,
+};
 
 use crate::{Datagrams, FromClient, Refusal, Sequence, Session, ToClient, VERSION, random::Random};
 
@@ -54,6 +56,7 @@ pub struct View {
     /// For how many ticks the world went on in front of this client. It stands still when the world does.
     age: u64,
     applied: Option<Sequence>,
+    shot: ShotNumber,
     entities: BTreeMap<EntityId, Sighting>,
 }
 
@@ -70,6 +73,11 @@ impl View {
     /// The newest input of this client that a zone says it has applied.
     pub fn applied(&self) -> Option<Sequence> {
         self.applied
+    }
+
+    /// The last shot of the player's entity that a zone says it has answered. It may be one of another device.
+    pub fn shot(&self) -> ShotNumber {
+        self.shot
     }
 
     /// The player's own entity, if the world has it.
@@ -96,6 +104,9 @@ enum Link {
     Connected {
         session: Session,
         next_input: Duration,
+        /// Whether a state of the player's entity came since. Until then, the view is from before: another device may
+        /// have fired in between.
+        fresh: bool,
     },
     /// Nothing to say, and nothing to wait for.
     Replaced,
@@ -109,6 +120,10 @@ pub struct Client {
     random: Random,
     link: Link,
     wish: Wish,
+    /// Those without an answer.
+    shots: Shots,
+    /// The highest number that this client gave to a shot.
+    last_shot: ShotNumber,
     /// Of the last input. It goes on from one session to the next.
     sequence: Sequence,
     /// When the current gateway was last heard, or taken. `None` before the first update.
@@ -129,6 +144,8 @@ impl Client {
             link: greeting(&mut random, Duration::ZERO),
             random,
             wish: Wish::STAY,
+            shots: Shots::NONE,
+            last_shot: ShotNumber::default(),
             sequence: Sequence(0),
             heard: None,
             view: View {
@@ -137,6 +154,7 @@ impl Client {
                 tick: Tick(0),
                 age: 0,
                 applied: None,
+                shot: ShotNumber::default(),
                 entities: BTreeMap::new(),
             },
             left: BTreeMap::new(),
@@ -146,6 +164,26 @@ impl Client {
     /// Where the player wants to go from now on.
     pub fn wish(&mut self, wish: Wish) {
         self.wish = wish;
+    }
+
+    /// Fires once toward the point `at`, as the player saw the world at the tick `seen`. Every input repeats the shot
+    /// until a state answers it. `None` if the player's entity is not in view or not under control, if no state of it
+    /// came since the connection, or if [`Shots::MOST`] shots wait already.
+    pub fn shoot(&mut self, seen: Tick, at: Vec3) -> Option<ShotNumber> {
+        if !matches!(self.link, Link::Connected { fresh: true, .. }) {
+            return None;
+        }
+        // Its state also says which numbers are taken, by this device or by another one.
+        self.view.own()?;
+        let number = ShotNumber(self.last_shot.max(self.view.shot).0.checked_add(1)?);
+        let shot = Shot {
+            number,
+            seen: seen.min(self.view.tick),
+            at,
+        };
+        self.shots = Shots::new(self.shots.as_slice().iter().copied().chain([shot]))?;
+        self.last_shot = number;
+        Some(number)
     }
 
     pub fn view(&self) -> &View {
@@ -240,6 +278,7 @@ impl Client {
                 self.link = Link::Connected {
                     session,
                     next_input: now,
+                    fresh: false,
                 };
                 self.view.connection = Connection::Connected;
             }
@@ -255,13 +294,19 @@ impl Client {
                 return;
             }
             (
-                Link::Connected { .. },
+                Link::Connected { fresh, .. },
                 ToClient::State {
                     tick,
                     applied,
+                    shot,
                     entities,
                 },
-            ) => self.show(tick, applied, entities),
+            ) => {
+                *fresh |= entities.iter().any(|state| state.id == self.view.own);
+                self.view.shot = self.view.shot.max(shot);
+                self.forget_shots(self.view.shot);
+                self.show(tick, applied, entities);
+            }
             (Link::Connected { .. }, ToClient::Alive) => {}
             (Link::Connected { session, .. }, ToClient::Gone { session: gone })
                 if gone == *session =>
@@ -272,6 +317,8 @@ impl Client {
                 if replaced == *session =>
             {
                 self.link = Link::Replaced;
+                // The player who takes control back does not fire what was meant for then.
+                self.forget_shots(self.last_shot);
                 self.view.connection = Connection::Replaced;
             }
             (
@@ -286,6 +333,12 @@ impl Client {
             ) => return,
         }
         self.heard = Some(now);
+    }
+
+    /// Stops repeating the shots up to the number `last`.
+    fn forget_shots(&mut self, last: ShotNumber) {
+        let waiting = self.shots.as_slice().iter().copied();
+        self.shots = Shots::new(waiting.filter(|shot| shot.number > last)).unwrap_or_default();
     }
 
     fn speak(&mut self, now: Duration, gateway: SocketAddr, net: &mut impl Datagrams) {
@@ -309,6 +362,7 @@ impl Client {
             Link::Connected {
                 session,
                 next_input,
+                ..
             } => {
                 if now >= *next_input {
                     // A late update sends one input, not all those it missed.
@@ -322,6 +376,7 @@ impl Client {
                         sequence: self.sequence,
                         seen: self.view.tick,
                         wish: self.wish,
+                        shots: self.shots,
                     };
                     net.send(gateway, &input.encode());
                 }

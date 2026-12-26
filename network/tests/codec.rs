@@ -3,11 +3,13 @@
 use std::f32::consts::TAU;
 
 use prost::Message;
-use worldsim_core::{EntityId, EntityState, Health, KindId, StanceId, Tick, Vec3, Wish};
+use worldsim_core::{
+    EntityId, EntityState, Health, KindId, Shot, ShotNumber, Shots, StanceId, Tick, Vec3, Wish,
+};
 use worldsim_network::{
-    ConnectionId, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE, MAX_COORDINATE,
-    MAX_DATAGRAM, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence, Session, ToClient,
-    ToZone, ZoneEntity, encode_state,
+    ConnectionId, Controlled, DecodeError, EncodedEntity, FromClient, FromZone, HELLO_SIZE,
+    MAX_COORDINATE, MAX_DATAGRAM, MAX_ENTITY_BYTES, MAX_SPEED, MAX_TICK, Refusal, Sequence,
+    Session, ToClient, ToZone, ZoneEntity, encode_state,
 };
 
 struct Random(u64);
@@ -91,6 +93,52 @@ fn assert_close(sent: &EntityState, got: &EntityState) {
     assert!((0.0..TAU).contains(&got.heading));
 }
 
+/// As many shots as fit, each as long as one can be.
+#[expect(clippy::unwrap_used, reason = "few shots, in order")]
+fn most_shots() -> Shots {
+    let far = -MAX_COORDINATE;
+    let most = u32::try_from(Shots::MOST).unwrap();
+    Shots::new((0..most).map(|n| Shot {
+        number: ShotNumber(u32::MAX - most + 1 + n),
+        seen: MAX_TICK,
+        at: Vec3::new(far, far, far),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn shots_out_of_order_or_too_many_are_refused() {
+    let of = |numbers: &[u32]| {
+        Shots::new(numbers.iter().map(|&number| Shot {
+            number: ShotNumber(number),
+            ..Shot::default()
+        }))
+    };
+    assert!(of(&[1, 2, 7]).is_some());
+    for wrong in [&[0][..], &[2, 2], &[2, 1], &[1, 2, 3, 4, 5, 6, 7, 8, 9]] {
+        assert_eq!(of(wrong), None, "{wrong:?}");
+    }
+
+    // The same on the way in, where anything can come.
+    let decode = |shots: &[(u32, i32)]| {
+        let shots = shots
+            .iter()
+            .map(|&(number, x_cm)| RawShot { number, x_cm })
+            .collect();
+        let raw = RawFromClient {
+            input: Some(RawInput {
+                shots,
+                ..RawInput::default()
+            }),
+        };
+        FromClient::decode(&raw.encode_to_vec())
+    };
+    assert!(decode(&[(1, 5), (2, -5)]).is_ok());
+    for wrong in [&[(0, 0)][..], &[(2, 0), (1, 0)], &[(1, i32::MAX)]] {
+        assert_eq!(decode(wrong), Err(DecodeError::Invalid), "{wrong:?}");
+    }
+}
+
 #[test]
 fn what_a_player_says_comes_back() {
     let wish = Wish::new(0.6, -0.8)
@@ -114,12 +162,14 @@ fn what_a_player_says_comes_back() {
             sequence: Sequence(u32::MAX),
             seen: MAX_TICK,
             wish,
+            shots: most_shots(),
         },
         FromClient::Input {
             session: Session(7),
             sequence: Sequence(1),
             seen: Tick(0),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         },
         FromClient::Bye {
             session: Session(u64::MAX),
@@ -152,11 +202,13 @@ fn what_a_gateway_says_comes_back() {
         ToClient::State {
             tick: Tick(9),
             applied: None,
+            shot: ShotNumber(0),
             entities: Vec::new(),
         },
         ToClient::State {
             tick: Tick(9),
             applied: Some(Sequence(0)),
+            shot: ShotNumber(u32::MAX),
             entities: Vec::new(),
         },
         ToClient::Alive,
@@ -184,6 +236,7 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
             sequence: Sequence(2),
             seen: Tick(3),
             wish: Wish::new(1.0, 0.0).unwrap(),
+            shots: most_shots(),
         },
     ] {
         assert_eq!(ToZone::decode(&message.encode()), Ok(message));
@@ -206,7 +259,11 @@ fn what_a_gateway_and_a_zone_say_comes_back() {
             },
             ZoneEntity {
                 state: still,
-                controlled: Some((ConnectionId(0), Sequence(0))),
+                controlled: Some(Controlled {
+                    connection: ConnectionId(0),
+                    sequence: Sequence(0),
+                    shot: ShotNumber(0),
+                }),
             },
         ],
     };
@@ -225,9 +282,11 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                 .collect();
             let tick = if typical { Tick(1) } else { MAX_TICK };
             let applied = Some(Sequence(u32::MAX));
+            let shot = ShotNumber(u32::MAX);
             let to_client = ToClient::State {
                 tick,
                 applied,
+                shot,
                 entities: sent.clone(),
             }
             .encode();
@@ -237,7 +296,11 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                     .iter()
                     .map(|&state| ZoneEntity {
                         state,
-                        controlled: Some((ConnectionId(u64::MAX), Sequence(u32::MAX))),
+                        controlled: Some(Controlled {
+                            connection: ConnectionId(u64::MAX),
+                            sequence: Sequence(u32::MAX),
+                            shot: ShotNumber(u32::MAX),
+                        }),
                     })
                     .collect(),
             }
@@ -248,12 +311,13 @@ fn states_of_any_number_of_entities_are_split_and_come_back_rounded() {
                 let Ok(ToClient::State {
                     tick: got_tick,
                     applied: got_applied,
+                    shot: got_shot,
                     entities,
                 }) = ToClient::decode(datagram)
                 else {
                     panic!("not a state");
                 };
-                assert_eq!((got_tick, got_applied), (tick, applied));
+                assert_eq!((got_tick, got_applied, got_shot), (tick, applied, shot));
                 got.extend(entities);
             }
             let mut zone = Vec::new();
@@ -296,15 +360,17 @@ fn a_state_of_copied_entities_is_the_same_bytes_as_one_encoded_whole() {
             .collect();
         let tick = [Tick(0), Tick(1), Tick(34_000_000_000), Tick(u64::MAX)][random.below(4)];
         let applied = [None, Some(Sequence(0)), Some(Sequence(u32::MAX))][random.below(3)];
+        let shot = [ShotNumber(0), ShotNumber(1), ShotNumber(u32::MAX)][random.below(3)];
 
         let encoded: Vec<EncodedEntity> = entities.iter().map(EncodedEntity::new).collect();
         let mut copied = Vec::new();
-        encode_state(tick, applied, &encoded, |datagram| {
+        encode_state(tick, applied, shot, &encoded, |datagram| {
             copied.push(datagram.to_vec());
         });
         let whole = ToClient::State {
             tick,
             applied,
+            shot,
             entities,
         }
         .encode();
@@ -318,6 +384,7 @@ fn one_entity_adds_at_most_the_stated_bytes() {
         let state = ToClient::State {
             tick: Tick(1),
             applied: None,
+            shot: ShotNumber(0),
             entities: vec![entity; count],
         };
         state.encode()[0].len()
@@ -353,6 +420,7 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
     let datagrams = ToClient::State {
         tick: Tick(u64::MAX),
         applied: None,
+        shot: ShotNumber(0),
         entities: vec![wild],
     }
     .encode();
@@ -361,6 +429,7 @@ fn values_that_are_not_finite_or_absurd_are_brought_within_the_limits() {
         Ok(ToClient::State {
             tick: MAX_TICK,
             applied: None,
+            shot: ShotNumber(0),
             entities: vec![EntityState {
                 id: EntityId(1),
                 kind: KindId::default(),
@@ -395,7 +464,7 @@ struct RawEntity {
 struct RawState {
     #[prost(uint64, tag = "1")]
     tick: u64,
-    #[prost(message, repeated, tag = "3")]
+    #[prost(message, repeated, tag = "4")]
     entities: Vec<RawEntity>,
 }
 
@@ -413,6 +482,16 @@ struct RawInput {
     east: i32,
     #[prost(uint32, tag = "6")]
     stance: u32,
+    #[prost(message, repeated, tag = "7")]
+    shots: Vec<RawShot>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawShot {
+    #[prost(uint32, tag = "1")]
+    number: u32,
+    #[prost(sint32, tag = "3")]
+    x_cm: i32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -500,16 +579,19 @@ fn a_decoder_refuses_absurd_values() {
             seen: 0,
             east: 1001,
             stance: 0,
+            ..RawInput::default()
         },
         RawInput {
             seen: u64::MAX,
             east: 0,
             stance: 0,
+            ..RawInput::default()
         },
         RawInput {
             seen: 0,
             east: 0,
             stance: 65_536,
+            ..RawInput::default()
         },
     ] {
         let bytes = RawFromClient { input: Some(input) }.encode_to_vec();
@@ -570,6 +652,7 @@ fn no_answer_to_an_unproven_address_is_longer_than_the_question() {
             sequence: Sequence(0),
             seen: Tick(0),
             wish: Wish::STAY,
+            shots: Shots::NONE,
         };
         for answer in [ToClient::Gone { session }, ToClient::Replaced { session }] {
             assert!(answer.encode()[0].len() <= input.encode().len());
@@ -592,6 +675,7 @@ fn any_bytes_give_a_value_or_an_error() {
         ToClient::State {
             tick: Tick(5),
             applied: Some(Sequence(1)),
+            shot: ShotNumber(1),
             entities: entities.clone(),
         }
         .encode(),
@@ -603,7 +687,11 @@ fn any_bytes_give_a_value_or_an_error() {
                 .iter()
                 .map(|&state| ZoneEntity {
                     state,
-                    controlled: Some((ConnectionId(1), Sequence(1))),
+                    controlled: Some(Controlled {
+                        connection: ConnectionId(1),
+                        sequence: Sequence(1),
+                        shot: ShotNumber(0),
+                    }),
                 })
                 .collect(),
         }
@@ -616,6 +704,7 @@ fn any_bytes_give_a_value_or_an_error() {
             sequence: Sequence(3),
             seen: Tick(4),
             wish: Wish::STAY,
+            shots: most_shots(),
         }
         .encode(),
     );
