@@ -1,0 +1,300 @@
+//! The store on the key-value store of NATS. Tasks in the background wait for the server, so that callers never do.
+
+use std::{error::Error, fmt, io, time::Duration};
+
+use async_nats::{
+    ConnectError, ConnectOptions,
+    jetstream::{
+        self,
+        context::CreateKeyValueError,
+        kv::{Config, Entry, Operation, Store as Bucket},
+    },
+};
+use futures_util::StreamExt;
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::mpsc,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+use worldsim_core::{EntityId, ZoneId};
+
+use crate::{
+    Answer, Epoch, LEASE_LASTS, Question, RENEW_EVERY, Record, Store, Verdict, load, save, take,
+};
+
+/// As for the bus: a dead machine is noticed, and another one is tried, before a server has to stop.
+const PING_EVERY: Duration = Duration::from_millis(500);
+const CONNECT_WITHIN: Duration = Duration::from_secs(1);
+/// How many entities of a zone are loaded at the same time.
+const LOADS_AT_ONCE: usize = 256;
+/// How long the reading of a zone waits for the next record.
+const SILENCE: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NatsStoreOptions {
+    /// How many servers keep each record. Three in production: the store must never forget what it accepted.
+    pub copies: usize,
+    /// How long to wait for an answer before asking again.
+    pub retry_after: Duration,
+}
+
+pub struct NatsStore {
+    buckets: Buckets,
+    /// Of this connection. A program that starts again is another server.
+    name: String,
+    answers: mpsc::UnboundedReceiver<Answer>,
+    sender: mpsc::UnboundedSender<Answer>,
+    tasks: JoinSet<()>,
+    // After the tasks, so that it outlives them.
+    runtime: Runtime,
+}
+
+#[derive(Clone)]
+struct Buckets {
+    entities: Bucket,
+    leases: Bucket,
+    retry_after: Duration,
+}
+
+impl NatsStore {
+    /// Waits for a server. Call it at start-up, never in the tick. After that, it reconnects on its own.
+    pub fn connect(servers: &[&str], options: NatsStoreOptions) -> Result<Self, NatsStoreError> {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(NatsStoreError::Runtime)?;
+        let (buckets, name) = runtime.block_on(async {
+            let client = ConnectOptions::new()
+                .ping_interval(PING_EVERY)
+                .connection_timeout(CONNECT_WITHIN)
+                .connect(servers)
+                .await
+                .map_err(NatsStoreError::Connect)?;
+            let name = client.new_inbox();
+            let context = jetstream::ContextBuilder::new()
+                .timeout(options.retry_after)
+                .ack_timeout(options.retry_after)
+                .build(client);
+            let bucket = |name: &str, max_age| {
+                context.create_or_update_key_value(Config {
+                    bucket: name.to_owned(),
+                    history: 1,
+                    max_age,
+                    // On disk, the leases too: a NATS server that restarted without them would give a zone away while
+                    // its server still runs.
+                    num_replicas: options.copies,
+                    ..Config::default()
+                })
+            };
+            let entities = bucket("entities", Duration::ZERO);
+            let entities = entities.await.map_err(NatsStoreError::Bucket)?;
+            let leases = bucket("leases", LEASE_LASTS);
+            let leases = leases.await.map_err(NatsStoreError::Bucket)?;
+            let buckets = Buckets {
+                entities,
+                leases,
+                retry_after: options.retry_after,
+            };
+            Ok((buckets, name))
+        })?;
+        let (sender, answers) = mpsc::unbounded_channel();
+        Ok(Self {
+            buckets,
+            name,
+            answers,
+            sender,
+            tasks: JoinSet::new(),
+            runtime,
+        })
+    }
+}
+
+impl Store for NatsStore {
+    fn ask(&mut self, question: Question) {
+        while self.tasks.try_join_next().is_some() {}
+        let (buckets, name) = (self.buckets.clone(), self.name.clone());
+        let answers = self.sender.clone();
+        self.tasks.spawn_on(
+            async move {
+                match question {
+                    Question::Hold { zone, number } => {
+                        // One that hangs is of no use once the next one leaves.
+                        let hold = timeout(RENEW_EVERY, buckets.hold(zone, number, &name));
+                        if let Ok(Some(answer)) = hold.await {
+                            answers.send(answer).ok();
+                        }
+                    }
+                    Question::LoadAll { zone } => buckets.load_all(zone, &answers).await,
+                    Question::Take { entity, record } => {
+                        answers.send(buckets.take(entity, record).await).ok();
+                    }
+                    Question::Save { entity, record } => {
+                        let written = buckets.write(entity, |stored| save(stored, &record));
+                        let done = written.await.is_ok();
+                        answers.send(Answer::Saved { entity, done }).ok();
+                    }
+                    Question::Load { entity, zone } => {
+                        answers.send(buckets.load(entity, zone).await).ok();
+                    }
+                }
+            },
+            self.runtime.handle(),
+        );
+    }
+
+    fn answer(&mut self) -> Option<Answer> {
+        self.answers.try_recv().ok()
+    }
+}
+
+impl Buckets {
+    /// `None` if the server did not answer, or if someone else wrote at the same time.
+    async fn hold(&self, zone: ZoneId, number: u64, name: &str) -> Option<Answer> {
+        let key = zone.0.to_string();
+        let value = name.to_owned().into();
+        let held = self.leases.entry(key.as_str()).await.ok()?;
+        let revision = match held {
+            Some(entry) if entry.value.as_ref() != name.as_bytes() => {
+                return Some(Answer::NotHeld { number });
+            }
+            Some(entry) => entry.revision,
+            None => 0,
+        };
+        self.leases.update(&key, value, revision).await.ok()?;
+        // Only the server knows when it wrote it.
+        let entry = self.leases.entry(key).await.ok()??;
+        let at = entry.created.unix_timestamp_nanos();
+        (entry.value.as_ref() == name.as_bytes()).then_some(Answer::Held {
+            number,
+            at: Duration::from_nanos(u64::try_from(at).ok()?),
+        })
+    }
+
+    async fn take(&self, entity: EntityId, record: Record) -> Answer {
+        match self.write(entity, |stored| take(stored, &record)).await {
+            Ok(_) => Answer::Taken { entity },
+            Err(stored) => Answer::Refused {
+                entity,
+                zone: stored.as_ref().map_or(record.zone, |stored| stored.zone),
+                epoch: stored.map_or(record.epoch, |stored| stored.epoch),
+            },
+        }
+    }
+
+    async fn load(&self, entity: EntityId, zone: ZoneId) -> Answer {
+        match self.write(entity, |stored| load(stored, zone)).await {
+            Ok(record) => Answer::Loaded { entity, record },
+            Err(_) => Answer::NotLoaded { entity },
+        }
+    }
+
+    /// Reads, decides and writes, again and again until nobody else wrote in between and the server answers. If the
+    /// answer to a write is lost, the next read finds that write, and decides from it as `proofs/handover` does. Gives
+    /// what it wrote, or what was there if it must not.
+    async fn write(
+        &self,
+        entity: EntityId,
+        decide: impl Fn(Option<&Record>) -> Verdict,
+    ) -> Result<Record, Option<Record>> {
+        let key = entity.0.to_string();
+        loop {
+            if let Ok(entry) = self.entities.entry(key.as_str()).await {
+                let revision = entry.as_ref().map_or(0, |entry| entry.revision);
+                let stored = entry.as_ref().and_then(|entry| decode(&entry.value));
+                match decide(stored.as_ref()) {
+                    Verdict::Write(record) => {
+                        let update = self.entities.update(&key, encode(&record).into(), revision);
+                        if update.await.is_ok() {
+                            return Ok(record);
+                        }
+                    }
+                    Verdict::Refuse => return Err(stored),
+                    Verdict::Behind => {}
+                }
+            }
+            sleep(self.retry_after).await;
+        }
+    }
+
+    async fn load_all(&self, zone: ZoneId, answers: &mpsc::UnboundedSender<Answer>) {
+        let mine = loop {
+            if let Some(mine) = self.all_of(zone).await {
+                break mine;
+            }
+            sleep(self.retry_after).await;
+        };
+        futures_util::stream::iter(mine)
+            .for_each_concurrent(LOADS_AT_ONCE, |entity| async move {
+                let answer = self.load(entity, zone).await;
+                if matches!(answer, Answer::Loaded { .. }) {
+                    answers.send(answer).ok();
+                }
+            })
+            .await;
+        answers.send(Answer::AllLoaded).ok();
+    }
+
+    /// Those whose record has this zone. It reads the whole store. `None` if the reading was cut short.
+    async fn all_of(&self, zone: ZoneId) -> Option<Vec<EntityId>> {
+        let status = self.entities.status().await.ok()?;
+        if status.values() == 0 {
+            return Some(Vec::new());
+        }
+        let last = status.info.state.last_sequence;
+        let mut entries = self.entities.watch_with_history(">").await.ok()?;
+        let mut mine = Vec::new();
+        loop {
+            let entry: Entry = timeout(SILENCE, entries.next()).await.ok()??.ok()?;
+            if entry.operation == Operation::Put
+                && decode(&entry.value).is_some_and(|record| record.zone == zone)
+                && let Ok(entity) = entry.key.parse()
+            {
+                mine.push(EntityId(entity));
+            }
+            // One written again meanwhile comes after this one.
+            if entry.revision >= last {
+                return Some(mine);
+            }
+        }
+    }
+}
+
+/// The zone, the epoch, then the state.
+fn encode(record: &Record) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(12 + record.state.len());
+    bytes.extend(record.zone.0.to_le_bytes());
+    bytes.extend(record.epoch.0.to_le_bytes());
+    bytes.extend(&record.state);
+    bytes
+}
+
+fn decode(bytes: &[u8]) -> Option<Record> {
+    let (zone, rest) = bytes.split_first_chunk()?;
+    let (epoch, state) = rest.split_first_chunk()?;
+    Some(Record {
+        zone: ZoneId(u32::from_le_bytes(*zone)),
+        epoch: Epoch(u64::from_le_bytes(*epoch)),
+        state: state.to_vec(),
+    })
+}
+
+#[derive(Debug)]
+pub enum NatsStoreError {
+    Runtime(io::Error),
+    Connect(ConnectError),
+    Bucket(CreateKeyValueError),
+}
+
+impl fmt::Display for NatsStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Runtime(error) => write!(f, "cannot start the background thread: {error}"),
+            Self::Connect(error) => write!(f, "cannot reach the store: {error}"),
+            Self::Bucket(error) => write!(f, "cannot open the store: {error}"),
+        }
+    }
+}
+
+impl Error for NatsStoreError {}
