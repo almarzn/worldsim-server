@@ -9,7 +9,8 @@ use worldsim_core::{
 use worldsim_navigation::Lane;
 
 use crate::{
-    Body, Judge, Limits, World,
+    Body, Judge, Limits, Push, World,
+    contacts::Met,
     crash::{Placed, falls, knock, slide, stands},
     judge::{Leap, clear, down, flies},
     player::Player,
@@ -112,6 +113,7 @@ pub struct Drives {
     pub(crate) leap: Leap,
     /// Whoever it harmed and still touches.
     pub(crate) touches: Vec<EntityId>,
+    pub(crate) met: Met,
 }
 
 /// What the store has of a ride, to bring it back after a crash. It then stands there, with nobody aboard.
@@ -469,6 +471,31 @@ impl Rides {
         }
     }
 
+    /// Another zone worked out this crash a few ticks ago. The ride is now where it would be if this zone had: what it
+    /// did since then does not count, as for a motion from before a crash.
+    pub(crate) fn push(&mut self, world: &World, push: &Push, tick: Tick) {
+        let Some(kind) = self.all.get(&push.target).map(|own| own.at.state.kind) else {
+            return;
+        };
+        self.knock(world, push.target, RideState { kind, ..push.after }, tick);
+        for _ in push.decided.0..tick.0 {
+            self.slide(world, push.target);
+        }
+    }
+
+    /// One tick of a ride that was hit, or left in the air.
+    fn slide(&mut self, world: &World, ride: EntityId) {
+        let Some(parked) = self.all.get_mut(&ride).filter(|parked| parked.slides) else {
+            return;
+        };
+        parked.slides = slide(world, &mut parked.at);
+        if let Some(seat) = &mut parked.seat {
+            seat.velocity = parked.at.state.velocity;
+            seat.pace = seat.velocity;
+            seat.quiet = 0;
+        }
+    }
+
     /// Settles where others see each ride at the end of a tick, and takes the drivers along.
     pub(crate) fn carry(
         &mut self,
@@ -518,13 +545,8 @@ impl Rides {
                 self.get_out(world, body, ride, player, tick);
             }
         }
-        for parked in self.all.values_mut().filter(|parked| parked.slides) {
-            parked.slides = slide(world, &mut parked.at);
-            if let Some(seat) = &mut parked.seat {
-                seat.velocity = parked.at.state.velocity;
-                seat.pace = seat.velocity;
-                seat.quiet = 0;
-            }
+        for ride in self.all.keys().copied().collect::<Vec<_>>() {
+            self.slide(world, ride);
         }
         // In the order of their IDs: the lowest one gets a ride that two ask for.
         for (&player_id, player) in players.iter_mut() {
@@ -588,6 +610,7 @@ impl Rides {
             quiet: seat.quiet,
             leap: seat.leap,
             touches: Vec::new(),
+            met: Met::default(),
         })
     }
 

@@ -42,6 +42,23 @@ message Drives {
   uint64 epoch = 18;
   // As in its record.
   optional Place home = 19;
+  // Without it, the ride met nobody.
+  optional Met met = 20;
+}
+
+// What a ride did to those of other zones, and they to it (proofs/crash).
+message Met {
+  // Those without an answer.
+  repeated Push pending = 1;
+  // The states of these rides from before the tick are from before the last crash with them.
+  repeated Since after = 2;
+  // The tick at which each of these last pushed it.
+  repeated Since last = 3;
+}
+
+message Since {
+  uint64 ride = 1;
+  uint64 tick = 2;
 }
 
 // The record of a ride in the store, from the moment someone first drives it. It does not say who drives. That of a ride
@@ -116,6 +133,19 @@ message Hit {
   uint64 number = 4;
   // The first one on this target that the zone still sends.
   uint64 oldest = 5;
+}
+
+// What a crash did to a ride of another zone.
+message Push {
+  uint64 by = 1;
+  uint64 target = 2;
+  // The tick of the crash.
+  uint64 decided = 3;
+  // The tick of the state of the target that it was decided from.
+  uint64 seen = 4;
+  // Where the crash left the target, and how fast it goes from there.
+  Place at = 5;
+  Point velocity = 6;
 }
 
 message Point {

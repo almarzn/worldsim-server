@@ -534,6 +534,7 @@ pub fn a_handover_is_sent_until_it_is_acknowledged(bench: &mut dyn Bench) {
     for message in [
         MustArrive::Handover(edge(1, 2)),
         MustArrive::Hit(edge(1, 2)),
+        MustArrive::Push(edge(1, 2)),
     ] {
         tickets.push(sender.send_until_acknowledged(message.clone()).unwrap());
         for _ in 0..3 {

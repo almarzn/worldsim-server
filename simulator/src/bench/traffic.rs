@@ -182,7 +182,9 @@ impl<B: ZoneBus> ZoneTraffic<B> {
                 }
                 ZoneNews::MustArrive { delivery, message } => {
                     self.bus.acknowledge(delivery);
-                    let (MustArrive::Handover(edge) | MustArrive::Hit(edge)) = message;
+                    let (MustArrive::Handover(edge)
+                    | MustArrive::Hit(edge)
+                    | MustArrive::Push(edge)) = message;
                     if let Some((number, sent)) = head(&edge.payload) {
                         if self.taken.insert((edge.from, number)) {
                             let took = now.saturating_sub(sent);

@@ -3,14 +3,15 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    Board, Driving, EntityId, EntityState, Errand, Health, Motion, Obstacle, ShotNumber, Shots,
-    StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    Board, Driving, EntityId, EntityState, Errand, Health, KindId, Motion, Obstacle, Ride,
+    RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, Traveller, Wanted, World,
-    crash::{Boxes, Crashes, Placed, meet, share, steps},
+    Blow, Body, Harm, Judge, Kernel, Push, Traveller, Wanted, World,
+    contacts::{Abroad, Contacts},
+    crash::{Boxes, Crashes, Placed, TICK, meet, share, steps},
     crew::{Crew, Move},
     harm::Life,
     inhabitants::{FIRST_CHARACTER, Inhabitants, Said},
@@ -18,10 +19,11 @@ use crate::{
     others::Others,
     places::{Places, Taken},
     player::Player,
+    random::Random,
     rides::{Drives, FIRST_PARKED, RideRecord, Rides},
-    shots::{Past, Ray, Record, nearer},
+    shots::{LOOKS_BACK, Past, Ray, Record, nearer},
     slides::Slides,
-    traffic::{FIRST_RIDE, Following},
+    traffic::{FIRST_RIDE, Following, makes_sense},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -39,6 +41,11 @@ const UNSEEN_FOR: u64 = TICKS_PER_SECOND;
 /// Whoever wants to get in a ride of another zone goes to that zone once this near its middle, in meters. That zone knows
 /// how large it is, and decides.
 const BESIDE: f32 = 8.0;
+
+/// How many rides to have the universe make, to find one of a given kind.
+const SEEDS_TRIED: u64 = 1000;
+/// What the random numbers are for.
+const KINDS: u64 = 8 << 32;
 
 /// The most players that get up in one tick: to find each a place takes time.
 const MOST_GETTING_UP: usize = 8;
@@ -169,6 +176,23 @@ fn on_foot<'a>(
         .chain(inhabitants.into_iter().flat_map(Inhabitants::bodies))
 }
 
+/// What the traffic brakes for, all around a ride.
+fn outline(ride: &Placed) -> impl Iterator<Item = Obstacle> + use<> {
+    ride.outline().into_iter().map(|at| Obstacle {
+        at,
+        gives_way: false,
+    })
+}
+
+/// A ride of this kind. Other zones only show the kind, and all of one kind have one size. A kind that the universe makes
+/// less than once in some hundred rides may not be found.
+fn ride_like(universe: &dyn Universe, kind: KindId) -> Option<Ride> {
+    (0..SEEDS_TRIED)
+        .filter_map(|number| universe.ride(Random::new(KINDS, number).next()))
+        .find(|ride| ride.kind == kind)
+        .filter(makes_sense)
+}
+
 /// A ride of the traffic, where everyone sees it.
 fn shown(traffic: &dyn Traffic, slides: &Slides, number: usize) -> Placed {
     Placed {
@@ -214,6 +238,11 @@ pub struct Simulation {
     away: Vec<Blow>,
     /// Those that came from elsewhere, for the next tick.
     coming: Vec<Blow>,
+    contacts: Contacts,
+    /// The pushes that came from elsewhere, for the next tick.
+    pushes: Vec<Push>,
+    /// A ride of each kind that other zones have shown. `None` if the universe makes none like it.
+    kinds: BTreeMap<KindId, Option<Ride>>,
 }
 
 impl Kernel for Simulation {
@@ -263,6 +292,7 @@ impl Kernel for Simulation {
                 .run_over
                 .range((player, EntityId(0))..=(player, EntityId(u64::MAX)));
             drives.touches = touched.map(|(&(_, target), _)| target).collect();
+            drives.met = self.contacts.leave(drives.id, self.tick);
         }
         Some((own.traveller(), drives))
     }
@@ -283,6 +313,7 @@ impl Kernel for Simulation {
                 Board::In(drives.id)
             });
             drop(self.others.take(drives.id));
+            self.contacts.come(drives.id, &drives.met);
             let touched = drives
                 .touches
                 .iter()
@@ -308,6 +339,7 @@ impl Kernel for Simulation {
         let stands = self.parked.stand(universe, ride, record, self.tick);
         if stands {
             drop(self.others.take(ride));
+            self.contacts.loaded(ride, self.tick);
         }
         stands
     }
@@ -317,6 +349,8 @@ impl Kernel for Simulation {
             self.parked.is_left(entity, self.tick);
         } else {
             self.parked.remove(entity, self.tick);
+            // The zone that has it knows what it met.
+            drop(self.contacts.leave(entity, self.tick));
         }
     }
 
@@ -359,6 +393,22 @@ impl Kernel for Simulation {
     fn hurt(&mut self, blow: Blow) {
         self.coming.push(blow);
     }
+
+    fn take_pushes(&mut self) -> Vec<Push> {
+        self.contacts.take_unsent()
+    }
+
+    fn push(&mut self, push: Push) -> bool {
+        let here = self.parked.has(push.target);
+        if here {
+            self.pushes.push(push);
+        }
+        here
+    }
+
+    fn answered(&mut self, push: &Push, now: Tick) {
+        self.contacts.hear(push, now);
+    }
 }
 
 impl Simulation {
@@ -387,6 +437,9 @@ impl Simulation {
             others: Others::default(),
             away: Vec::new(),
             coming: Vec::new(),
+            contacts: Contacts::default(),
+            pushes: Vec::new(),
+            kinds: BTreeMap::new(),
         }
     }
 
@@ -649,13 +702,18 @@ impl Simulation {
             Vec::new()
         };
         // Also as at the end of the last tick.
-        let in_the_way = if self.traffic.is_some() {
+        let mut in_the_way = if self.traffic.is_some() {
             self.in_the_way(&seen)
         } else {
             Vec::new()
         };
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
+        let abroad = self.abroad();
+        if self.traffic.is_some() {
+            let boxes = abroad.iter().map(|one| &one.at);
+            in_the_way.extend(boxes.flat_map(outline));
+        }
         self.harms.clear();
         self.away.clear();
         // In the order of their first input.
@@ -703,7 +761,10 @@ impl Simulation {
         }
         self.parked
             .step(&self.world, self.body, &mut self.players, tick);
-        self.collide();
+        self.take_pushes_in();
+        self.collide(&abroad);
+        self.collide_across(&abroad);
+        self.contacts.forget(tick);
         self.parked.carry(&self.world, &mut self.players, self.tick);
         self.run_over();
         // After the others have moved, so that nobody walks onto a newcomer in its first state.
@@ -725,16 +786,132 @@ impl Simulation {
             .boxes()
             .map(|(_, at)| at)
             .chain(self.slides.boxes());
-        let rides = boxes.flat_map(Placed::outline).map(|at| Obstacle {
-            at,
-            gives_way: false,
+        on_foot.chain(boxes.flat_map(outline)).collect()
+    }
+
+    /// The rides of other zones that no traffic drives, from west to east. Each goes on as it was last shown.
+    fn abroad(&mut self) -> Vec<Abroad> {
+        let Some(inhabitants) = &self.inhabitants else {
+            return Vec::new();
+        };
+        let universe = inhabitants.universe.as_ref();
+        let mut abroad = Vec::new();
+        for (seen, state) in self.others.rides() {
+            let kind = self.kinds.entry(state.kind);
+            let Some(ride) = *kind.or_insert_with(|| ride_like(universe, state.kind)) else {
+                continue;
+            };
+            let late = self.tick.0.saturating_sub(seen.0);
+            if late > LOOKS_BACK {
+                continue;
+            }
+            let velocity = state.velocity;
+            let on = |ticks: u64| {
+                let time = (0..ticks).map(|_| TICK).sum::<f32>();
+                Vec3::new(
+                    state.position.x + velocity.x * time,
+                    state.position.y + velocity.y * time,
+                    state.position.z + velocity.z * time,
+                )
+            };
+            abroad.push(Abroad {
+                id: state.id,
+                seen,
+                at: Placed {
+                    ride,
+                    state: RideState {
+                        kind: state.kind,
+                        position: on(late),
+                        velocity,
+                        heading: state.heading,
+                        lean: state.lean,
+                    },
+                },
+                was: on(late.saturating_sub(1)),
+            });
+        }
+        abroad.sort_by(|a, b| {
+            let east = |one: &Abroad| one.at.state.position.x;
+            east(a).total_cmp(&east(b))
         });
-        on_foot.chain(rides).collect()
+        abroad
+    }
+
+    /// Does to the rides here what crashes with those of other zones did to them.
+    fn take_pushes_in(&mut self) {
+        let parked = &self.parked;
+        // Both rides are here now, so nobody else will answer.
+        let here = self.contacts.waiting_for(|ride| parked.has(ride));
+        for push in &here {
+            self.contacts.hear(push, self.tick);
+        }
+        for push in std::mem::take(&mut self.pushes).into_iter().chain(here) {
+            if self.contacts.take(&push, self.tick) {
+                self.parked.push(&self.world, &push, self.tick);
+            }
+        }
+    }
+
+    /// Works out who of this zone hits whom of another. The zone of the ride with the lowest ID decides for both, so the
+    /// other one leaves it alone.
+    fn collide_across(&mut self, abroad: &[Abroad]) {
+        if abroad.is_empty() {
+            return;
+        }
+        let (world, crashes) = (self.world.as_ref(), self.crashes.as_ref());
+        let longest = |one: &Abroad| one.at.reach() + one.at.gone(one.was);
+        let reach = abroad.iter().map(longest).fold(0.0, f32::max);
+        let near = |own: &Placed, was: Vec3| {
+            let (x, reach) = (own.state.position.x, reach + own.reach() + own.gone(was));
+            let east = |one: &Abroad| one.at.state.position.x;
+            let first = abroad.partition_point(|one| east(one) < x - reach);
+            abroad[first..]
+                .iter()
+                .take_while(move |one| east(one) <= x + reach)
+        };
+        let tick = self.tick;
+        let contacts = &mut self.contacts;
+        let mut decide = |id: EntityId, own: &Placed, was: Vec3, other: &Abroad| {
+            if id >= other.id || !contacts.can_decide(id, other.id, other.seen) {
+                return None;
+            }
+            let [first, second] = meet(crashes, own, was, &other.at, other.was)?;
+            contacts.decide(Push {
+                by: id,
+                target: other.id,
+                decided: tick,
+                seen: other.seen,
+                after: second,
+            });
+            Some(first)
+        };
+        let ids: Vec<EntityId> = self.parked.boxes().map(|(id, _)| id).collect();
+        for id in ids {
+            for other in near(&self.parked.at(id), self.parked.from(id)) {
+                let (own, was) = (self.parked.at(id), self.parked.from(id));
+                if let Some(after) = decide(id, &own, was, other) {
+                    self.parked.knock(world, id, after, tick);
+                }
+            }
+        }
+        let Some(traffic) = self.traffic.as_deref_mut() else {
+            return;
+        };
+        for number in 0..traffic.states().len() {
+            let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
+            let own = shown(traffic, &self.slides, number);
+            for other in near(&own, own.state.position) {
+                let own = shown(traffic, &self.slides, number);
+                if let Some(after) = decide(id, &own, own.state.position, other) {
+                    self.slides.knock(world, traffic, number, own, after);
+                }
+            }
+        }
     }
 
     /// Takes the rides of the traffic that were hit back to their lanes, then works out who hits whom now. Those that the
     /// traffic drives keep out of each other's way, so each pair has another one in it.
-    fn collide(&mut self) {
+    fn collide(&mut self, abroad: &[Abroad]) {
         let (world, crashes) = (self.world.as_ref(), self.crashes.as_ref());
         let boxes: Vec<(EntityId, Placed)> =
             self.parked.boxes().map(|(id, at)| (id, *at)).collect();
@@ -746,6 +923,7 @@ impl Simulation {
             let radius = self.body.radius();
             self.slides.step(world, traffic, |there| {
                 boxes.iter().all(|(_, one)| !there.touches(one))
+                    && abroad.iter().all(|one| !there.touches(&one.at))
                     && on_foot.iter().all(|&at| there.away(at) > radius)
             });
         }
@@ -770,6 +948,8 @@ impl Simulation {
                 ) {
                     self.parked.knock(world, one, first, self.tick);
                     self.parked.knock(world, other, second, self.tick);
+                    let (a, b) = (one.min(other), one.max(other));
+                    self.contacts.decided_here(a, b, self.tick);
                 }
             }
         }

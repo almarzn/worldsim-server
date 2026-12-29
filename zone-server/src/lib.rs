@@ -3,6 +3,7 @@
 //! [`Server`] puts the messages of the gateways around a [`Kernel`], which is [`Simulation`] in the program.
 
 mod border;
+mod contacts;
 mod crash;
 mod crew;
 mod figures;
@@ -33,6 +34,7 @@ mod walk;
 mod world;
 
 pub use border::Border;
+pub use contacts::Push;
 pub use crash::{Boxes, Crashes, Ghosts, Placed};
 pub use figures::{Figures, Report};
 pub use harm::{Blow, Harm};

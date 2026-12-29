@@ -1,8 +1,9 @@
 //! Which players this zone has: those that come in, those that cross to a neighbor, and those that a server before
 //! this one left in the store.
 //!
-//! It also tells the neighbors about what is near the line, and carries hits across. It is `proofs/handover` in code. It never waits (rules 9 and 20): the program calls it before and after each tick,
-//! and what takes longer is answered later. Until then, a player that arrives is not in the world.
+//! It also tells the neighbors about what is near the line, and carries hits and crashes across. It is `proofs/handover`
+//! in code. It never waits (rules 9 and 20): the program calls it before and after each tick, and what takes longer is
+//! answered later. Until then, a player that arrives is not in the world.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +15,7 @@ use worldsim_world_messages::{Delivery, Ticket};
 use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
 
 use crate::{
-    Drives, Input, Kernel, RideRecord, Taken, Traveller, Wanted,
+    Blow, Drives, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
     keeper::{Arrival, Keeper, Settled, is_ride},
@@ -48,7 +49,8 @@ pub struct Border<B, S> {
     ready: bool,
     /// The zone that showed each entity last, and at which tick.
     shown_by: BTreeMap<EntityId, (Tick, ZoneId)>,
-    sending: Sending,
+    hits: Sending<Blow>,
+    pushes: Sending<Push>,
     /// The hits that the characters of this zone took from others.
     taken: BTreeMap<EntityId, Taken>,
 }
@@ -132,7 +134,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             leaving: BTreeMap::new(),
             ready: false,
             shown_by: BTreeMap::new(),
-            sending: Sending::default(),
+            hits: Sending::default(),
+            pushes: Sending::default(),
             taken: BTreeMap::new(),
         }
     }
@@ -254,10 +257,24 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     self.bus.acknowledge(delivery);
                 }
             }
+            ZoneNews::MustArrive {
+                delivery,
+                message: MustArrive::Push(edge),
+            } => {
+                if let Some(push) = Push::decode(&edge.payload)
+                    && kernel.push(push)
+                {
+                    self.bus.acknowledge(delivery);
+                }
+            }
             ZoneNews::Passing(Passing::Ghosts(edge)) => self.see(kernel, &edge),
-            ZoneNews::Acknowledged(ticket) if self.sending.acknowledged(ticket) => {}
             ZoneNews::Acknowledged(ticket) => {
-                if let Some(id) = self.leaving.remove(&ticket)
+                if self.hits.acknowledged(ticket).is_some() {
+                    return;
+                }
+                if let Some(push) = self.pushes.acknowledged(ticket) {
+                    kernel.answered(&push, next);
+                } else if let Some(id) = self.leaving.remove(&ticket)
                     && let Some(entry) = self.entries.get_mut(&id)
                     && matches!(entry.copy, Copy::Frozen { ticket: of, .. } if of == ticket)
                 {
@@ -286,7 +303,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     /// `Receive` of the model: whether to answer the hit. If not, it comes again, here or in the zone that has the
     /// target by then.
     fn is_hit(&mut self, kernel: &mut impl Kernel, next: Tick, from: ZoneId, hit: Hit) -> bool {
-        let target = hit.blow.target;
+        let target = hit.target;
         let taken = if target.0 >= FIRST_CHARACTER {
             // A character never leaves its server, so one that is not here is no more.
             if !kernel.has_character(target) {
@@ -308,7 +325,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             &mut here.taken
         };
         if taken.take(from, hit) && hit.hurts(next) {
-            kernel.hurt(hit.blow);
+            kernel.hurt(hit.what);
         }
         true
     }
@@ -489,7 +506,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         None
     }
 
-    /// The store says which zone has the target of some hits.
+    /// The store says which zone has the target of some hits or pushes.
     fn found(
         &mut self,
         kernel: &mut impl Kernel,
@@ -497,26 +514,54 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         target: EntityId,
         zone: Option<ZoneId>,
     ) {
-        for ticket in self.sending.hear(next, target, zone) {
+        self.found_ride(kernel, next, target, zone);
+        for ticket in self.hits.hear(next, target, zone) {
             self.bus.give_up(ticket);
         }
         // It came here after the shot.
         if zone == Some(self.zone) {
-            for hit in self.sending.to(target) {
+            for hit in self.hits.to(target) {
                 if self.is_hit(kernel, next, self.zone, hit) {
-                    self.sending.forget(target, hit.number);
+                    self.hits.forget(target, hit.number);
                 }
             }
         }
     }
 
-    /// Sends the hits of the last tick, and the earlier ones that go to another zone now.
-    fn send_hits(&mut self, kernel: &mut impl Kernel, tick: Tick) {
+    /// The same for the target of some pushes.
+    fn found_ride(
+        &mut self,
+        kernel: &mut impl Kernel,
+        next: Tick,
+        target: EntityId,
+        zone: Option<ZoneId>,
+    ) {
+        // The store knows no ride that nobody has driven yet, but a zone still shows it.
+        let shown_by = self.shown_by.get(&target).map(|&(_, zone)| zone);
+        let zone = zone.or(shown_by);
+        let pushes = self.pushes.to(target);
+        for ticket in self.pushes.hear(next, target, zone) {
+            self.bus.give_up(ticket);
+        }
+        for push in pushes {
+            if zone.is_none() || zone == Some(self.zone) && kernel.push(push.what) {
+                self.pushes.forget(target, push.number);
+                kernel.answered(&push.what, next);
+            }
+        }
+    }
+
+    /// Sends the hits and the pushes of the last tick, and the earlier ones that go to another zone now.
+    fn send_blows(&mut self, kernel: &mut impl Kernel, tick: Tick) {
         for blow in kernel.take_blows() {
             let shown_by = self.shown_by.get(&blow.target).map(|&(_, zone)| zone);
-            self.sending.fire(tick, blow, shown_by);
+            self.hits.fire(tick, blow.target, blow, shown_by);
         }
-        for (to, hit) in self.sending.due(self.zone) {
+        for push in kernel.take_pushes() {
+            let shown_by = self.shown_by.get(&push.target).map(|&(_, zone)| zone);
+            self.pushes.fire(tick, push.target, push, shown_by);
+        }
+        for (to, hit) in self.hits.due(self.zone) {
             let message = MustArrive::Hit(Edge {
                 from: self.zone,
                 to,
@@ -524,10 +569,22 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             });
             // Only a message too large for any bus is refused.
             if let Ok(ticket) = self.bus.send_until_acknowledged(message) {
-                self.sending.sent(hit, ticket);
+                self.hits.sent(hit, ticket);
             }
         }
-        for entity in self.sending.questions(tick) {
+        for (to, push) in self.pushes.due(self.zone) {
+            let message = MustArrive::Push(Edge {
+                from: self.zone,
+                to,
+                payload: push.what.encode(),
+            });
+            if let Ok(ticket) = self.bus.send_until_acknowledged(message) {
+                self.pushes.sent(push, ticket);
+            }
+        }
+        let mut lost = self.hits.questions(tick);
+        lost.extend(self.pushes.questions(tick));
+        for entity in lost {
             self.store.ask(Question::Find { entity });
         }
     }
@@ -577,7 +634,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         let tick = kernel.tick();
         // Those that leave now were still here in this tick.
         self.show(kernel);
-        self.send_hits(kernel, tick);
+        self.send_blows(kernel, tick);
         self.shown_by
             .retain(|_, (at, _)| tick.0.saturating_sub(at.0) < SHOWN_FOR);
         self.taken.retain(|&id, _| kernel.has_character(id));

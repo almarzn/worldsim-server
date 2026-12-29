@@ -47,13 +47,15 @@ pub enum Passing {
     Load { zone: ZoneId, payload: Vec<u8> },
 }
 
-/// Losing one would lose an entity or a hit.
+/// Losing one would lose an entity or a hit, or push only one of two rides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MustArrive {
     /// `edge.handover.<from>.<to>`
     Handover(Edge),
     /// `edge.hit.<from>.<to>`
     Hit(Edge),
+    /// `edge.push.<from>.<to>`
+    Push(Edge),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +96,14 @@ impl MustArrive {
         let (kind, edge) = match self {
             Self::Handover(edge) => ("handover", edge),
             Self::Hit(edge) => ("hit", edge),
+            Self::Push(edge) => ("push", edge),
         };
         format!("edge.{kind}.{}.{}", edge.from.0, edge.to.0)
     }
 
     pub(crate) fn edge(&self) -> &Edge {
         match self {
-            Self::Handover(edge) | Self::Hit(edge) => edge,
+            Self::Handover(edge) | Self::Hit(edge) | Self::Push(edge) => edge,
         }
     }
 }

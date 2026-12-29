@@ -59,6 +59,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 |---|---|---|
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
 | `hit` | `hits.rs`, and `is_hit`, `found` and `send_hits` in `border.rs`, both in `zone-server/src`. `zone-server/tests/across.rs` plays it on a bad bus, with a target that changes zone and servers that die. A target frozen or on its way in is not tested on purpose | the commit that adds `hits.rs` |
+| `crash` | All of `contacts.rs`, `collide_across` and `take_pushes_in` in `simulation.rs`, `push` in `rides.rs`, `found_ride` and `send_blows` in `border.rs`, all in `zone-server/src`. How a push finds the zone of its ride is `Sending` in `hits.rs`. The code also forgets a push after 1 s, which the model does not know. `zone-server/tests/riding/crashes.rs` plays it on a bad bus, with rides that change zone and servers that die | the commit that adds `contacts.rs` |
 | `ride` | All of `keeper.rs`, `leave`, `come`, `stand` and `go_home` in `rides.rs`, `receive`, `take_player` and `stands_alone` in `border.rs`, all in `zone-server/src`. `zone-server/tests/riding.rs` plays it on a bad bus, with two drivers and servers that die | the commit that adds `keeper.rs` |
 | `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
@@ -76,7 +77,5 @@ Never remove a promise, a message loss or a zone to make a run pass.
 | `case-level` | `Police::note` in `universes/urban/modules/police/src/lib.rs`, `Case::needs_note` and `Case::add` in `cases.rs`. `a_long_case_is_as_bad_after_restarts` plays it | `33b0993` |
 | `driving`, without the slide after a crash, in which the zone moves the ride and keeps `placed` | `Rides::drive` and `Rides::knock` in `zone-server/src/rides.rs`, `View::driving`, `Client::show` and `Client::speak` in `network/src/client.rs`, `obey` in `simulator/src/play/page/app.js` | `8830fcc` |
 | `intention`, what the bus does | `publish`, `catch_up` and `Reader::Since` in `bus/src/nats.rs` and `bus/src/memory.rs` | `92b3732` |
-
-`crash` has no code yet: one zone owns both rides, and `Simulation::collide` in `zone-server/src/simulation.rs` pushes them in one step.
 
 No other code implements these protocols yet. When it does, add here the files and functions each model describes, and the commit at which you last compared them. If a listed file changed after that commit, compare again before you trust a pass.
