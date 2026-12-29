@@ -318,6 +318,7 @@ mod tests {
     use worldsim_core::{KindId, Lean};
 
     use super::*;
+    use crate::crash::tests::at;
 
     const A: EntityId = EntityId(1);
     const B: EntityId = EntityId(2);
@@ -354,6 +355,20 @@ mod tests {
         contacts.decide(push(20, 19));
         contacts.hear(&push(10, 9), Tick(21));
         assert!(!contacts.can_decide(A, B, Tick(30)));
+    }
+
+    /// The other rides of the zone go by where the push left it. The one that pushed waits: a second push would take the
+    /// place of the first one, which may have been lost.
+    #[test]
+    fn only_the_one_that_pushed_waits_for_the_answer() {
+        let mut contacts = Contacts::default();
+        contacts.decide(push(10, 9));
+        contacts.guess_from(B, at(0.0, 0.0, 1.0, 0.0));
+        assert!(!contacts.can_decide(A, B, Tick(12)));
+        assert!(contacts.can_decide(EntityId(3), B, Tick(12)));
+        contacts.hear(&push(10, 9), Tick(12));
+        assert!(contacts.guess(B, Tick(12)).is_some());
+        assert!(contacts.guess(B, Tick(12 + CLOCKS_APART)).is_none());
     }
 
     /// `broken-takes-any-push` of the model.

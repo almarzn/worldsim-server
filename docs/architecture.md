@@ -557,7 +557,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, by design and not written yet, the tick of its last push, the push that waits for an answer, and the tick of the last answer | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |

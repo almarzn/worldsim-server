@@ -381,12 +381,12 @@ pub(crate) fn stands(world: &World, placed: &mut Placed, position: Vec3) -> bool
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use worldsim_core::{Driving, KindId};
 
     use super::*;
 
-    fn at(x: f32, y: f32, east: f32, heading: f32) -> Placed {
+    pub(crate) fn at(x: f32, y: f32, east: f32, heading: f32) -> Placed {
         Placed {
             ride: Ride {
                 kind: KindId::default(),
