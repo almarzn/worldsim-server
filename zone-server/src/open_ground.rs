@@ -8,8 +8,8 @@ use worldsim_core::{
 };
 
 use crate::{
-    Blow, Body, Controlled, Drives, Input, Kernel, RideRecord, Said, Taken, Traveller, Walker,
-    Wanted,
+    Blow, Body, Controlled, Drives, Input, Kernel, Push, RideRecord, Said, Taken, Traveller,
+    Walker, Wanted,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 
@@ -262,4 +262,14 @@ impl Kernel for OpenGround {
     }
 
     fn hurt(&mut self, _: Blow) {}
+
+    fn take_pushes(&mut self) -> Vec<Push> {
+        Vec::new()
+    }
+
+    fn push(&mut self, _: Push) -> bool {
+        false
+    }
+
+    fn answered(&mut self, _: &Push, _: Tick) {}
 }

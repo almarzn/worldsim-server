@@ -6,7 +6,7 @@ use worldsim_core::{
 };
 use worldsim_snapshots::Epoch;
 
-use crate::{Drives, Leap, RideRecord, hits::Taken};
+use crate::{Drives, Leap, RideRecord, contacts::Met, hits::Taken};
 
 /// The generated protobuf types.
 pub(crate) mod proto {
@@ -221,7 +221,7 @@ impl RideRecord {
         proto::Ride {
             seed: self.seed,
             at: Some(to_place(self.position, self.heading, self.lean)),
-            home: self.home.as_ref().map(home_to_place),
+            home: self.home.as_ref().map(state_to_place),
         }
         .encode_to_vec()
     }
@@ -249,12 +249,12 @@ fn to_place(position: Vec3, heading: f32, lean: Lean) -> proto::Place {
     }
 }
 
-fn home_to_place(home: &RideState) -> proto::Place {
-    to_place(home.position, home.heading, home.lean)
+pub(crate) fn state_to_place(state: &RideState) -> proto::Place {
+    to_place(state.position, state.heading, state.lean)
 }
 
 /// Of a ride that stands.
-fn from_place(from: proto::Place) -> Option<RideState> {
+pub(crate) fn from_place(from: proto::Place) -> Option<RideState> {
     let numbers = [from.heading, from.pitch, from.roll];
     let position = from_point(from.position)?;
     numbers
@@ -301,7 +301,8 @@ fn drives_to_proto(drives: &Drives, epoch: Epoch) -> proto::Drives {
         }),
         touches: drives.touches.iter().map(|id| id.0).collect(),
         epoch: epoch.0,
-        home: drives.home.as_ref().map(home_to_place),
+        home: drives.home.as_ref().map(state_to_place),
+        met: Some(drives.met.to_proto()),
     }
 }
 
@@ -354,10 +355,14 @@ fn drives_from_proto(from: &proto::Drives) -> Option<Drives> {
             thrown: leap.thrown,
         },
         touches: from.touches.iter().copied().map(EntityId).collect(),
+        met: match &from.met {
+            Some(met) => Met::from_proto(met)?,
+            None => Met::default(),
+        },
     })
 }
 
-fn to_point(at: Vec3) -> proto::Point {
+pub(crate) fn to_point(at: Vec3) -> proto::Point {
     proto::Point {
         x: at.x,
         y: at.y,
@@ -365,7 +370,7 @@ fn to_point(at: Vec3) -> proto::Point {
     }
 }
 
-fn from_point(point: Option<proto::Point>) -> Option<Vec3> {
+pub(crate) fn from_point(point: Option<proto::Point>) -> Option<Vec3> {
     let proto::Point { x, y, z } = point?;
     [x, y, z]
         .iter()

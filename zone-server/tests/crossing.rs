@@ -438,7 +438,8 @@ impl Pair {
         for _ in 0..200 {
             self.run(&mut [middle], 1);
             if let Some(ZoneNews::MustArrive { message, .. }) = east.receive() {
-                let (MustArrive::Handover(edge) | MustArrive::Hit(edge)) = message;
+                let (MustArrive::Handover(edge) | MustArrive::Hit(edge) | MustArrive::Push(edge)) =
+                    message;
                 assert!(!middle.1.has_player(WALKER));
                 return edge.payload;
             }

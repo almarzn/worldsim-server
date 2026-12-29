@@ -22,7 +22,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
-| `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of the deciding server breaks this in two ways that the design accepts | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
+| `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of either server breaks this in ways that the design accepts. The model has no clock: for it, a push that takes 1 s or more was dealt with | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
+| `pile-up/` | Several rides run into one ride of another zone. Every push counts once and none undoes another, no zone decides a crash that a push it knows of has ended, and every contact ends | 2 rides that push, in one zone or two: 2 contacts and 1 change of zone, or 2 contacts and 1 crash of the other server. In one zone: 3 contacts |
 | `ride/` | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included. One that was taken out of the world stays out | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
@@ -184,11 +185,17 @@ Each variant removes one precaution:
 | `broken-no-marker` | The store remembers a ride that was taken out of the world | A late handover brings it back |
 | `broken-same-ids` | A new server gives its rides new IDs | Two zones have a ride with the same ID |
 | `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
-| `broken-old-state` | After the answer, only states of the other ride as new as the answer count | An older state shows a crash that is over, and it counts again |
-| `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
+| `broken-old-state` | After the answer, only states of the other ride from then on count | An older state shows a crash that is over, and it counts again |
+| `broken-takes-any-push` | A ride ignores a push decided from a state before the last one by the same ride | A repeated push counts twice |
 | `broken-forgets-push` | The tick of the last push goes with the ride to its next zone | The next zone takes the same push again |
 | `broken-forgets-pending` | So does the push that waits for an answer | The next zone decides the same crash again |
 | `broken-send-once` in `crash` | A push is sent again until it is answered | One of the two rides is pushed alone |
+| `broken-loaded-takes-old` | A ride that a server loads ignores what was decided before | A push that is repeated counts twice |
+| `broken-takes-its-place` | A push that did not see another one adds to it | The second push undoes the first one |
+| `broken-one-last` | A ride compares a push with the last one by the same ride | The push of a second ride is ignored, and that ride is pushed twice |
+| `broken-no-guess` | A zone goes by where its own pushes left the ride | It decides a crash that is over |
+| `broken-others-go-on` | A zone without a guess waits for the next picture | It decides a crash that is over |
+| `broken-keeps-guess` | A guess goes when a ride comes that pushed the same one elsewhere | The ride that comes hits it again |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
@@ -224,7 +231,7 @@ Until a gateway reads the store, its clock gives the numbers. The `connection` m
 The `ai-save` model stands on the handover model: it takes for granted that one server at a time simulates the character. It adds two limits:
 
 - After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
-- When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both.
+- When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both. When the server of the other ride dies, that ride can miss a push, and then the two are pushed once more: see `accepted-other-crash`.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 5.1 million states in about 1 minute on four cores. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.

@@ -2,7 +2,7 @@
 
 use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
 
-use crate::{Blow, Drives, Input, RideRecord, Said, Traveller, Walker};
+use crate::{Blow, Drives, Input, Push, RideRecord, Said, Traveller, Walker};
 
 /// A ride that a player on foot wants to get in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,4 +80,14 @@ pub trait Kernel {
 
     /// Takes health away in the next tick. A blow to one that is not here then does nothing.
     fn hurt(&mut self, blow: Blow);
+
+    /// What crashes did to the rides of others in the last tick, and what those that came since still wait for. Each
+    /// is given once, and kept until [`Self::answered`].
+    fn take_pushes(&mut self) -> Vec<Push>;
+
+    /// Pushes a ride in the next tick. False if it is not here, and then it is not dealt with.
+    fn push(&mut self, push: Push) -> bool;
+
+    /// The zone of the target has dealt with this push, or the target is gone. `now` is what the clock says.
+    fn answered(&mut self, push: &Push, now: Tick);
 }

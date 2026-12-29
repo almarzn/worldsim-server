@@ -1,4 +1,5 @@
-//! Hits on whoever another zone has. It is `proofs/hit` in code.
+//! Hits on whoever another zone has, and how anything that must arrive finds the zone of its target. It is
+//! `proofs/hit` in code.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +7,7 @@ use prost::Message;
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
 use worldsim_world_messages::Ticket;
 
-use crate::{Blow, inhabitants::FIRST_CHARACTER, traveller::proto};
+use crate::{Blow, inhabitants::FIRST_CHARACTER, traffic::FIRST_RIDE, traveller::proto};
 
 /// If nobody answers for this long, the target may have changed zone, so the store says where it is: 250 ms.
 const ASK_AFTER: u64 = TICKS_PER_SECOND / 4;
@@ -18,21 +19,24 @@ const TOO_OLD: u64 = 5 * TICKS_PER_SECOND;
 /// takes numbers that it has never used.
 const PER_TICK: u64 = 1 << 16;
 
-/// A hit on its way to the zone of its target.
+/// Something on its way to the zone of its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Hit {
-    pub(crate) blow: Blow,
+pub(crate) struct Aimed<T> {
+    pub(crate) what: T,
+    pub(crate) target: EntityId,
     pub(crate) number: u64,
-    /// The first hit on this target that its zone still sends.
+    /// The first one at this target that its zone still sends.
     oldest: u64,
 }
+
+pub(crate) type Hit = Aimed<Blow>;
 
 impl Hit {
     pub(crate) fn encode(self) -> Vec<u8> {
         proto::Hit {
-            target: self.blow.target.0,
-            by: self.blow.by.0,
-            harm: self.blow.harm.into(),
+            target: self.target.0,
+            by: self.what.by.0,
+            harm: self.what.harm.into(),
             number: self.number,
             oldest: self.oldest,
         }
@@ -42,7 +46,8 @@ impl Hit {
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         let from = proto::Hit::decode(bytes).ok()?;
         Some(Self {
-            blow: Blow {
+            target: EntityId(from.target),
+            what: Blow {
                 by: EntityId(from.by),
                 target: EntityId(from.target),
                 harm: from.harm.try_into().ok()?,
@@ -103,48 +108,58 @@ impl Taken {
 }
 
 /// What this zone sends until it is answered, by target.
-#[derive(Default)]
-pub(crate) struct Sending {
-    targets: BTreeMap<EntityId, Aimed>,
+pub(crate) struct Sending<T> {
+    targets: BTreeMap<EntityId, AllAt<T>>,
     of: BTreeMap<Ticket, (EntityId, u64)>,
     last: u64,
 }
 
-struct Aimed {
+struct AllAt<T> {
     /// The zone that has the target, as far as this one heard. `None` if it never did.
     owner: Option<ZoneId>,
-    /// `None` for a hit that is not on its way.
-    hits: BTreeMap<u64, (Blow, Option<Ticket>)>,
+    /// `None` for one that is not on its way.
+    sent: BTreeMap<u64, (T, Option<Ticket>)>,
     asked: bool,
     ask_at: Tick,
 }
 
-impl Aimed {
-    fn all(&self) -> impl Iterator<Item = (Hit, Option<Ticket>)> + '_ {
-        let oldest = self.hits.keys().next().copied().unwrap_or_default();
-        self.hits.iter().map(move |(&number, &(blow, ticket))| {
-            let hit = Hit {
-                blow,
+impl<T: Copy> AllAt<T> {
+    fn all(&self, target: EntityId) -> impl Iterator<Item = (Aimed<T>, Option<Ticket>)> + '_ {
+        let oldest = self.sent.keys().next().copied().unwrap_or_default();
+        self.sent.iter().map(move |(&number, &(what, ticket))| {
+            let one = Aimed {
+                what,
+                target,
                 number,
                 oldest,
             };
-            (hit, ticket)
+            (one, ticket)
         })
     }
 }
 
-impl Sending {
-    /// A hit in the tick `now`. `owner` is the zone that showed the target last.
-    pub(crate) fn fire(&mut self, now: Tick, blow: Blow, owner: Option<ZoneId>) {
+impl<T> Default for Sending<T> {
+    fn default() -> Self {
+        Self {
+            targets: BTreeMap::new(),
+            of: BTreeMap::new(),
+            last: 0,
+        }
+    }
+}
+
+impl<T: Copy> Sending<T> {
+    /// One in the tick `now`. `owner` is the zone that showed the target last.
+    pub(crate) fn fire(&mut self, now: Tick, target: EntityId, what: T, owner: Option<ZoneId>) {
         // A character stays with its server. If that one is gone, so is the character.
-        let character = blow.target.0 >= FIRST_CHARACTER;
+        let character = (FIRST_CHARACTER..FIRST_RIDE).contains(&target.0);
         if character && owner.is_none() {
             return;
         }
         self.last = (self.last + 1).max(now.0 * PER_TICK);
-        let aimed = self.targets.entry(blow.target).or_insert(Aimed {
+        let aimed = self.targets.entry(target).or_insert(AllAt {
             owner,
-            hits: BTreeMap::new(),
+            sent: BTreeMap::new(),
             asked: false,
             ask_at: match owner {
                 None => now,
@@ -152,58 +167,58 @@ impl Sending {
                 Some(_) => Tick(now.0 + ASK_AFTER),
             },
         });
-        aimed.hits.insert(self.last, (blow, None));
+        aimed.sent.insert(self.last, (what, None));
     }
 
-    /// The hits that are not on their way yet, and where they go. None goes to `own`, the zone that sends them.
-    pub(crate) fn due(&self, own: ZoneId) -> Vec<(ZoneId, Hit)> {
+    /// Those that are not on their way yet, and where they go. None goes to `own`, the zone that sends them.
+    pub(crate) fn due(&self, own: ZoneId) -> Vec<(ZoneId, Aimed<T>)> {
         self.targets
-            .values()
-            .filter_map(|aimed| Some((aimed.owner.filter(|&owner| owner != own)?, aimed)))
-            .flat_map(|(owner, aimed)| {
-                let hits = aimed.all().filter(|(_, ticket)| ticket.is_none());
-                hits.map(move |(hit, _)| (owner, hit))
+            .iter()
+            .filter_map(|(&target, aimed)| {
+                Some((target, aimed.owner.filter(|&owner| owner != own)?, aimed))
+            })
+            .flat_map(|(target, owner, aimed)| {
+                let due = aimed.all(target).filter(|(_, ticket)| ticket.is_none());
+                due.map(move |(one, _)| (owner, one))
             })
             .collect()
     }
 
     /// All those on one target.
-    pub(crate) fn to(&self, target: EntityId) -> Vec<Hit> {
+    pub(crate) fn to(&self, target: EntityId) -> Vec<Aimed<T>> {
         let aimed = self.targets.get(&target).into_iter();
-        aimed.flat_map(Aimed::all).map(|(hit, _)| hit).collect()
+        let all = aimed.flat_map(|aimed| aimed.all(target));
+        all.map(|(one, _)| one).collect()
     }
 
-    pub(crate) fn sent(&mut self, hit: Hit, ticket: Ticket) {
-        if let Some(aimed) = self.targets.get_mut(&hit.blow.target)
-            && let Some((_, with)) = aimed.hits.get_mut(&hit.number)
+    pub(crate) fn sent(&mut self, one: Aimed<T>, ticket: Ticket) {
+        if let Some(aimed) = self.targets.get_mut(&one.target)
+            && let Some((_, with)) = aimed.sent.get_mut(&one.number)
         {
             *with = Some(ticket);
-            self.of.insert(ticket, (hit.blow.target, hit.number));
+            self.of.insert(ticket, (one.target, one.number));
         }
     }
 
-    /// `ReceiveAck` of the model. Whether the ticket was of a hit.
-    pub(crate) fn acknowledged(&mut self, ticket: Ticket) -> bool {
-        let Some((target, number)) = self.of.remove(&ticket) else {
-            return false;
-        };
-        self.forget(target, number);
-        true
+    /// `ReceiveAck` of the model. Gives back what the ticket was of. `None` if this did not send it.
+    pub(crate) fn acknowledged(&mut self, ticket: Ticket) -> Option<T> {
+        let (target, number) = self.of.remove(&ticket)?;
+        self.forget(target, number)
     }
 
     /// It needs no answer any more.
-    pub(crate) fn forget(&mut self, target: EntityId, number: u64) {
-        if let Some(aimed) = self.targets.get_mut(&target) {
-            aimed.hits.remove(&number);
-            if aimed.hits.is_empty() {
-                self.targets.remove(&target);
-            }
+    pub(crate) fn forget(&mut self, target: EntityId, number: u64) -> Option<T> {
+        let aimed = self.targets.get_mut(&target)?;
+        let one = aimed.sent.remove(&number);
+        if aimed.sent.is_empty() {
+            self.targets.remove(&target);
         }
+        one.map(|(what, _)| what)
     }
 
     /// Whose zone to ask the store about: `Ask` of the model.
     pub(crate) fn questions(&mut self, now: Tick) -> Vec<EntityId> {
-        let due = |aimed: &Aimed| !aimed.asked && aimed.ask_at <= now;
+        let due = |aimed: &AllAt<T>| !aimed.asked && aimed.ask_at <= now;
         self.targets
             .iter_mut()
             .filter(|(_, aimed)| due(aimed))
@@ -232,7 +247,7 @@ impl Sending {
         }
         aimed.owner = zone;
         let tickets: Vec<Ticket> = aimed
-            .hits
+            .sent
             .values_mut()
             .filter_map(|(_, ticket)| ticket.take())
             .collect();
@@ -260,7 +275,8 @@ mod tests {
             harm: 1,
         };
         Hit {
-            blow,
+            target: blow.target,
+            what: blow,
             number,
             oldest,
         }

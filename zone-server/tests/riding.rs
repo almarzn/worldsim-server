@@ -7,6 +7,8 @@
 )]
 
 mod common;
+#[path = "riding/crashes.rs"]
+mod crashes;
 #[path = "common/grid.rs"]
 mod grid;
 
@@ -122,19 +124,37 @@ struct Game {
     clients: [Client; 2],
     /// How much each blow took from a player.
     harms: Vec<u8>,
+    starts: [Vec3; 2],
 }
 
-fn kernel(loaded: Tick, zone: ZoneId, server: u32) -> Simulation {
-    let mut world = still_world(&[]);
-    // The ride of the east is not in the way of the one of the west.
-    world.start = if zone == WEST {
+/// Where the loop of a zone starts. The ride of the east is not in the way of the one of the west.
+fn start_of(zone: ZoneId) -> Vec3 {
+    if zone == WEST {
         flat(-30.0, 0.0)
     } else {
         flat(30.0, 40.0)
-    };
+    }
+}
+
+fn kernel(loaded: Tick, zone: ZoneId, server: u32) -> Simulation {
+    kernel_at(loaded, start_of(zone), server)
+}
+
+fn kernel_at(loaded: Tick, start: Vec3, server: u32) -> Simulation {
+    let mut world = still_world(&[]);
+    world.start = start;
+    world.lanes = loop_from(start);
+    Simulation::new(world, walker(), loaded)
+        .numbered(server)
+        .inhabited(Box::new(Roads), 0)
+        .with_rides(1)
+}
+
+/// The lanes of [`kernel_at`].
+fn loop_from(start: Vec3) -> Lanes {
     // One loop around the middle of the zone. A ride stands beside a lane, and the rest is for show.
-    let (west, east) = (world.start.x - 20.0, world.start.x + 20.0);
-    let (south, north) = (world.start.y, world.start.y + 100.0);
+    let (west, east) = (start.x - 20.0, start.x + 20.0);
+    let (south, north) = (start.y, start.y + 100.0);
     let corners = [
         flat(west, south),
         flat(east, south),
@@ -150,16 +170,16 @@ fn kernel(loaded: Tick, zone: ZoneId, server: u32) -> Simulation {
             None,
         )
     });
-    world.lanes = Lanes::new(lanes.collect()).expect("lanes");
-    Simulation::new(world, walker(), loaded)
-        .numbered(server)
-        .inhabited(Box::new(Roads), 0)
-        .with_rides(1)
+    Lanes::new(lanes.collect()).expect("lanes")
 }
 
 impl Game {
     /// Each zone has one ride, 30 m from the line. The two players stand where they are told.
     fn new(seed: u64, faults: Faults, places: [Vec3; 2]) -> Self {
+        Self::at(seed, faults, places, [WEST, EAST].map(start_of))
+    }
+
+    fn at(seed: u64, faults: Faults, places: [Vec3; 2], starts: [Vec3; 2]) -> Self {
         let mut game = Self {
             now: FIRST,
             bus: MemoryNetwork::new(seed, faults, Timestamp(0)),
@@ -168,6 +188,7 @@ impl Game {
             servers: 0,
             clients: [ANN, BOB].map(Client::new),
             harms: Vec::new(),
+            starts,
         };
         let mut store = game.snapshots.store();
         let mut nowhere = kernel(Tick(FIRST), WEST, 0);
@@ -197,7 +218,8 @@ impl Game {
         let bus = self.bus.zone(Place::Zone(zone));
         let store = self.snapshots.store();
         let border = Border::new(zone, Box::new(Halves), Vec3::default(), bus, store);
-        let kernel = kernel(Tick(self.now), zone, self.servers);
+        let start = self.starts[zone.0 as usize];
+        let kernel = kernel_at(Tick(self.now), start, self.servers);
         assert_eq!(kernel.parked(), 1);
         self.zones[zone.0 as usize] = Some((border, kernel));
     }

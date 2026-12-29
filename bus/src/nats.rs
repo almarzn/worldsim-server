@@ -500,6 +500,7 @@ impl NatsZoneBus {
                     "state" => return Some(ZoneNews::Passing(Passing::Ghosts(edge))),
                     "handover" => MustArrive::Handover(edge),
                     "hit" => MustArrive::Hit(edge),
+                    "push" => MustArrive::Push(edge),
                     _ => return None,
                 }
             }

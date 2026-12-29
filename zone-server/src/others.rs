@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use worldsim_core::{EntityId, EntityState, Health, Tick, Vec3};
 
-use crate::{shots::LOOKS_BACK, traffic::FIRST_RIDE};
+use crate::{rides::FIRST_PARKED, shots::LOOKS_BACK, traffic::FIRST_RIDE};
 
 /// Each with its states of the last ticks, oldest first and never empty. Every zone tells of its own, and any message can
 /// be lost: so what is missing of one says nothing about another.
@@ -34,6 +34,12 @@ impl Others {
         self.0
             .values()
             .filter_map(|states| states.last().map(|&(_, state)| state))
+    }
+
+    /// The rides that no traffic drives, each with the tick at which it was last shown.
+    pub(crate) fn rides(&self) -> impl Iterator<Item = (Tick, EntityState)> + '_ {
+        let rides = self.0.range(EntityId(FIRST_PARKED)..);
+        rides.filter_map(|(_, states)| states.last().copied())
     }
 
     /// One, as last shown.
