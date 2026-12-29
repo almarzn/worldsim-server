@@ -201,7 +201,7 @@ Each variant removes one precaution:
 | `broken-others-go-on` | A zone without a guess waits for the next picture | It decides a crash that is over |
 | `broken-keeps-guess` | A guess goes when a ride comes that pushed the same one elsewhere | The ride that comes hits it again |
 
-"Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
+"Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by: a new one takes its place. The model also covers one that comes back from the store, which the code does not do.
 
 The handover design also passes with 3 handovers. That run takes about four minutes, so it is not part of the check: change `MaxHandovers` in `design.cfg` to repeat it.
 
