@@ -415,6 +415,16 @@ impl Character for Officer {
         {
             self.search = None;
         }
+        // It did not live while it was on its way to another server, so that time counts for nothing.
+        if self
+            .thought
+            .is_some_and(|thought| now.0.saturating_sub(thought.0) > OUT_OF_HAND)
+        {
+            self.held_since = None;
+            if let Some(search) = &mut self.search {
+                search.counted = None;
+            }
+        }
         let mut suspect = self.suspect(now);
         self.report(now, suspect.map(|(_, known)| known.sight));
         let chasing = suspect.map(|(_, known)| described(&known.sight));

@@ -571,3 +571,45 @@ fn who_fires_is_never_caught_with_a_weapon_in_hand() {
     let caught = ticks_of(&mut *officer, "suspect_caught", (20 * SECOND, 1), sees);
     assert_eq!(caught, []);
 }
+
+#[test]
+fn time_on_the_way_to_another_server_counts_for_nothing() {
+    let world = world();
+    let suspect = body(1, "player", "usual", 1.0);
+    let mut searches = world.character(0);
+    searches.ask(Tick(0), &errand(7, LookId::default(), 10_000));
+    let mut holds = world.character(0);
+    show(&mut *holds, 0, &body(1, "player", "armed", 1.0));
+    let away = 4 * SECOND;
+    let (mut done, mut caught) = (Vec::new(), Vec::new());
+    for lived in 0..40 * SECOND {
+        let gone = lived >= 2 * SECOND;
+        let now = if gone { lived + away } else { lived };
+        if lived == 2 * SECOND {
+            searches = world.resume(0, &searches.save(Tick(lived)));
+            holds = world.resume(0, &holds.save(Tick(lived)));
+        }
+        if lived > 0 {
+            show(&mut *holds, now, &suspect);
+        }
+        let ended = |word: &Word| matches!(word, Word::Ended { .. });
+        done.extend(
+            think(&mut *searches, now, CENTER.x)
+                .1
+                .iter()
+                .any(ended)
+                .then_some(lived),
+        );
+        let is_caught = |word: &Word| is(word, "suspect_caught");
+        caught.extend(
+            think(&mut *holds, now, 0.0)
+                .1
+                .iter()
+                .any(is_caught)
+                .then_some(lived),
+        );
+    }
+    // It has searched for 2 s, and begins to hold a suspect again.
+    assert_eq!(done, [20 * SECOND + 1]);
+    assert_eq!(caught.first(), Some(&(7 * SECOND)));
+}

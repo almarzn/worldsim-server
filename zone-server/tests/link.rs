@@ -759,13 +759,20 @@ fn the_next_zone_says_how_it_ended_if_the_one_before_could_not() {
 #[test]
 fn a_zone_that_does_not_know_the_module_says_that_it_failed() {
     let mut bench = Bench::new(1, Faults::NONE);
-    let sent = bench.ask(Ask {
+    // It waits behind another one.
+    bench.ask(Ask {
+        module: "keepers",
         takes: 100.0,
+        ..ASK
+    });
+    let sent = bench.ask(Ask {
+        id: 2,
+        module: "gardeners",
         ..ASK
     });
     bench.run(20);
     assert_eq!(bench.asked(), [(character(0), 1)]);
-    next_zone(&mut bench, vec![name("gardeners")]);
+    next_zone(&mut bench, vec![name("keepers")]);
     bench.run(20);
     assert_eq!(bench.ending(&sent), [Ending::Failed]);
 }

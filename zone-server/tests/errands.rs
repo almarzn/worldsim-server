@@ -207,6 +207,10 @@ struct Zone {
 
 struct Game {
     now: Timestamp,
+    /// How far the clock of the east is ahead.
+    ahead: Duration,
+    /// The modules that the east knows.
+    modules_of_the_east: Vec<Name>,
     bus: MemoryNetwork,
     snapshots: MemorySnapshots,
     couriers: Couriers,
@@ -234,6 +238,8 @@ impl Game {
         let bus = MemoryNetwork::new(seed, faults, START);
         let mut game = Self {
             now: START,
+            ahead: Duration::ZERO,
+            modules_of_the_east: vec![name("keepers"), name("gardeners")],
             snapshots: MemorySnapshots::default(),
             couriers: Couriers::default(),
             zones: [None, None],
@@ -274,7 +280,11 @@ impl Game {
             });
         let since = Reader::Since(asked_since(self.now));
         let bus = self.bus.world(since, &[Filter::intentions()]);
-        let modules = vec![name("keepers"), name("gardeners")];
+        let modules = if zone == EAST {
+            self.modules_of_the_east.clone()
+        } else {
+            vec![name("keepers"), name("gardeners")]
+        };
         let link = Link::new(bus, modules, &kernel).expect("good names");
         self.zones[zone.0 as usize] = Some(Zone {
             border,
@@ -303,8 +313,12 @@ impl Game {
         self.bus.advance(self.now);
         self.snapshots
             .advance(Duration::from_millis(self.now.0 - START.0));
-        let (now, tick) = (self.now, tick_at(self.now));
-        for zone in self.zones.iter_mut().flatten() {
+        let tick = tick_at(self.now);
+        let clocks = [self.now, self.now.after(self.ahead)];
+        for (zone, now) in self.zones.iter_mut().zip(clocks) {
+            let Some(zone) = zone else {
+                continue;
+            };
             let Zone {
                 border,
                 kernel,
@@ -552,4 +566,65 @@ fn large_intentions_do_not_keep_a_character_from_the_next_zone() {
     for intention in &sent {
         assert_eq!(game.ending(intention), [Ending::Done]);
     }
+}
+
+/// `broken-expired-at-work` of the model.
+#[test]
+fn a_zone_whose_clock_is_ahead_lets_a_character_finish() {
+    let mut across = 0;
+    for lifetime in 20..46 {
+        let mut game = Game::new(1, Faults::NONE);
+        game.ahead = Duration::from_secs(4);
+        game.run(SECOND);
+        let who = *game.here().first().expect("someone");
+        // It thinks 5 times per second, so this ends in the last seconds.
+        let takes = f32::from(u8::try_from(5 * (lifetime - 16)).expect("small"));
+        let sent = game.intention(1, ("keepers", "fetch"), who, (takes, lifetime));
+        game.send(&sent);
+        game.run(60 * SECOND);
+        let done = !game.couriers.diary().done.is_empty();
+        let ending = if done { Ending::Done } else { Ending::Expired };
+        assert_eq!(game.ending(&sent), [ending], "{lifetime} s");
+        across += usize::from(done && !game.couriers.diary().carried.is_empty());
+    }
+    assert!(across > 5, "{across}");
+}
+
+#[test]
+fn a_zone_that_does_not_know_the_module_says_nothing_of_what_goes_on() {
+    let mut game = Game::new(1, Faults::NONE);
+    game.modules_of_the_east = vec![name("gardeners")];
+    game.zones[EAST.0 as usize] = None;
+    game.run(SECOND);
+    let who = *game.here().first().expect("someone");
+    game.start(EAST);
+    let sent = game.intention(1, ("keepers", "fetch"), who, (60.0, 60));
+    game.send(&sent);
+    game.run(70 * SECOND);
+    let id = ErrandId(sent.id.0);
+    assert!(game.couriers.diary().carried.contains(&id));
+    assert!(game.couriers.diary().done.contains(&id));
+    assert_eq!(game.ending(&sent), []);
+}
+
+#[test]
+fn a_character_that_is_asked_too_much_still_changes_zone() {
+    let mut game = Game::new(1, Faults::NONE);
+    game.run(SECOND);
+    let who = *game.here().first().expect("someone");
+    let mut sent = Vec::new();
+    for id in 1..=9000 {
+        let mut intention = game.intention(id, ("keepers", "fetch"), who, (10.0, 600));
+        intention.about = name(&"a".repeat(Name::MAX_LEN));
+        game.send(&intention);
+        sent.push(intention);
+        if id % 100 == 0 {
+            game.round();
+        }
+    }
+    game.run(60 * SECOND);
+    assert!(game.here().contains(&who));
+    let ended = sent.iter().filter(|it| !game.ending(it).is_empty());
+    assert_eq!(ended.count(), 1000);
+    assert!(!game.couriers.diary().done.is_empty());
 }

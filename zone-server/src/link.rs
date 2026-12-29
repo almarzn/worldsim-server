@@ -21,6 +21,10 @@ use crate::{Errands, Kernel, Said, errands};
 
 const TICK_MILLIS: u64 = 1000 / TICKS_PER_SECOND;
 
+/// How many intentions a zone remembers for one character. All of them fit in one message when it changes zone. Any more
+/// are dropped without a word, so that their modules count them as expired.
+const MAX_TAKEN: usize = 1000;
+
 /// `ReadAgain` of the model: from when on a server that starts at `started` reads the intentions. Its own characters are
 /// new, but one who comes from another zone can have been asked something while it was on its way.
 #[must_use]
@@ -37,8 +41,8 @@ pub struct Link<B> {
     topics: Vec<EventType>,
     /// By the [`ErrandKind`] of the universe.
     errands: Vec<Name>,
-    /// Every intention taken, until its end is forgotten. One that comes again changes nothing.
-    taken: BTreeMap<IntentionId, Taken>,
+    /// Every intention taken, by character, until its end is forgotten. One that comes again changes nothing.
+    taken: BTreeMap<EntityId, BTreeMap<IntentionId, Taken>>,
     /// Those for characters that are not here, until these come or the deadline has passed.
     elsewhere: BTreeMap<IntentionId, Intention>,
     /// By character, then by the rank of the module. The first one with a job has the character.
@@ -46,7 +50,6 @@ pub struct Link<B> {
 }
 
 struct Taken {
-    character: EntityId,
     forgotten_at: Timestamp,
     /// `None` until it ends.
     outcome: Option<Outcome>,
@@ -98,8 +101,11 @@ impl<B: WorldBus> Link<B> {
 
     /// Call it before the tick: takes what came, and sends characters on errands.
     pub fn before(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
-        self.taken.retain(|_, taken| clock < taken.forgotten_at);
-        self.run_out(clock);
+        self.taken.retain(|_, taken| {
+            taken.retain(|_, taken| clock < taken.forgotten_at);
+            !taken.is_empty()
+        });
+        self.run_out(clock, simulation.tick());
         self.elsewhere
             .retain(|_, intention| intention.duty_at(clock) != Duty::Drop);
         let come = |_: &IntentionId, intention: &mut Intention| {
@@ -128,14 +134,12 @@ impl<B: WorldBus> Link<B> {
     /// `ChangeZone` of the model: the character leaves, after [`after`](Self::after). This zone forgets what it was
     /// asked.
     pub fn leave(&mut self, character: EntityId) -> Errands {
-        let taken = self
-            .taken
-            .extract_if(.., |_, taken| taken.character == character)
-            .map(|(id, taken)| errands::Taken {
-                id,
-                forgotten_at: taken.forgotten_at,
-                outcome: taken.outcome,
-            });
+        let taken = self.taken.remove(&character).unwrap_or_default();
+        let taken = taken.into_iter().map(|(id, taken)| errands::Taken {
+            id,
+            forgotten_at: taken.forgotten_at,
+            outcome: taken.outcome,
+        });
         let ranks = (character, 0)..=(character, usize::MAX);
         let asked = self
             .asked
@@ -164,10 +168,9 @@ impl<B: WorldBus> Link<B> {
                 forgotten_at,
                 outcome,
             } = taken;
-            self.taken.insert(
+            self.taken.entry(character).or_default().insert(
                 id,
                 Taken {
-                    character,
                     forgotten_at,
                     outcome,
                 },
@@ -177,8 +180,11 @@ impl<B: WorldBus> Link<B> {
             let rank = self.modules.iter().position(|it| *it == asked.module);
             let job = asked.job.and_then(|(intention, until)| {
                 let Some((_, kind, errand)) = self.understand(&intention) else {
-                    // The modules or the universe of this server are others.
-                    self.say(&intention, Ending::Failed);
+                    // The modules or the universe of this server are others. If the character has it already, it goes on
+                    // with it, and nobody knows how that will end.
+                    if until.is_none() {
+                        self.say(&intention, Ending::Failed);
+                    }
                     return None;
                 };
                 Some(Job {
@@ -242,12 +248,14 @@ impl<B: WorldBus> Link<B> {
     }
 
     /// Ends what has run out of time.
-    fn run_out(&mut self, clock: Timestamp) {
+    fn run_out(&mut self, clock: Timestamp, tick: Tick) {
         let (bus, taken) = (&mut self.bus, &mut self.taken);
         self.asked.retain(|_, asked| {
             if let Some(job) = &asked.job {
                 match job.intention.duty_at(clock) {
                     Duty::CarryOut => {}
+                    // It came from a zone whose clock is behind, and still carries it out.
+                    Duty::Expire if job.until.is_some_and(|until| tick < until) => {}
                     Duty::Expire => {
                         say(bus, taken, &job.intention, Ending::Expired);
                         asked.job = None;
@@ -261,7 +269,9 @@ impl<B: WorldBus> Link<B> {
 
     fn take(&mut self, simulation: &impl Kernel, mut intention: Intention, clock: Timestamp) {
         let character = EntityId(intention.character.0);
-        if self.taken.contains_key(&intention.id) {
+        let taken = self.taken.get(&character);
+        if taken.is_some_and(|taken| taken.contains_key(&intention.id) || taken.len() >= MAX_TAKEN)
+        {
             return;
         }
         // Another zone has it, or nobody does.
@@ -274,10 +284,9 @@ impl<B: WorldBus> Link<B> {
             return;
         }
         let forgotten_at = intention.end_forgotten_at();
-        self.taken.insert(
+        self.taken.entry(character).or_default().insert(
             intention.id,
             Taken {
-                character,
                 forgotten_at,
                 outcome: None,
             },
@@ -470,7 +479,7 @@ fn sighting(sight: Sight, (clock, tick): (Timestamp, Tick)) -> Option<Sighting> 
 
 fn say(
     bus: &mut impl WorldBus,
-    taken: &mut BTreeMap<IntentionId, Taken>,
+    taken: &mut BTreeMap<EntityId, BTreeMap<IntentionId, Taken>>,
     intention: &Intention,
     ending: Ending,
 ) {
@@ -480,7 +489,8 @@ fn say(
         ending,
     };
     publish(bus, &WorldMessage::Outcome(outcome.clone()));
-    if let Some(taken) = taken.get_mut(&intention.id) {
+    let taken = taken.get_mut(&EntityId(intention.character.0));
+    if let Some(taken) = taken.and_then(|taken| taken.get_mut(&intention.id)) {
         taken.outcome = Some(outcome);
     }
 }
