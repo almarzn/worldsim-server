@@ -4,14 +4,14 @@
 //! leads from a junction of one zone to one of another is cut somewhere in between. Every zone works out the same cuts,
 //! from the same lanes and the same layout.
 
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use worldsim_core::{Vec3, ZoneId};
 use worldsim_navigation::{Lane, LaneId, Lanes};
 
 /// The room on each side of a cut, in meters: for the longest ride, and for the one that comes behind it. A lane without
 /// that much on both sides goes with the junctions at its ends, which are then in one zone.
-const ROOM: f32 = 30.0;
+const ROOM: f32 = 15.0;
 /// How finely the line between two zones is looked for along a lane, in meters.
 const STEP: f32 = 1.0;
 
@@ -30,18 +30,22 @@ impl Cuts {
     /// `owner` says whose ground a point is.
     pub fn new(lanes: &Lanes, owner: impl Fn(Vec3) -> ZoneId) -> Self {
         let mut knots = Knots::new(lanes);
+        let mut votes: BTreeMap<usize, BTreeMap<ZoneId, usize>> = BTreeMap::new();
+        for (number, lane) in lanes.iter().enumerate() {
+            for (end, along) in [(2 * number, 0.0), (2 * number + 1, lane.length())] {
+                let votes = votes.entry(knots.first(end)).or_default();
+                *votes.entry(owner(lane.at(along))).or_default() += 1;
+            }
+        }
+        // The zone with the most ends of a knot on its ground, then the lowest one.
+        let most = |votes: &BTreeMap<ZoneId, usize>| {
+            let most = votes
+                .iter()
+                .max_by_key(|&(&zone, &count)| (count, Reverse(zone)));
+            most.map(|(&zone, _)| zone)
+        };
         let zones: Vec<ZoneId> = (0..2 * lanes.len())
-            .map(|end| {
-                // The first end of the knot speaks for all of it.
-                let first = knots.first(end);
-                let lane = lanes.lane(id(first / 2));
-                let along = if first.is_multiple_of(2) {
-                    0.0
-                } else {
-                    lane.length()
-                };
-                owner(lane.at(along))
-            })
+            .filter_map(|end| most(&votes[&knots.first(end)]))
             .collect();
         let part = |(ends, lane): (&[ZoneId], &Lane)| {
             let (from, to) = (ends[0], ends[1]);
@@ -100,9 +104,4 @@ impl Knots {
         let (one, other) = (self.first(one), self.first(other));
         self.0[one.max(other)] = one.min(other);
     }
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "the ID of a lane is a u32")]
-fn id(number: usize) -> LaneId {
-    LaneId(number as u32)
 }

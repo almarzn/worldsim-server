@@ -47,7 +47,7 @@ fn check(lanes: &Lanes) -> usize {
         }
         if let Part::Cut(from, along, to) = part {
             assert_ne!(from, to);
-            assert!((30.0..=lane.length() - 30.0).contains(&along));
+            assert!((15.0..=lane.length() - 15.0).contains(&along));
             cut += 1;
         }
     }
@@ -76,7 +76,7 @@ fn a_lane_is_cut_where_it_goes_from_one_zone_to_the_other() {
 
 #[test]
 fn junctions_too_close_for_a_cut_go_together() {
-    let lanes = grid(4, &[60.0]);
+    let lanes = grid(4, &[40.0]);
     assert_eq!(check(&lanes), 0);
     // No junction at all: the parts of a ring are short, and one zone has all of them.
     assert_eq!(check(&ring(flat(0.0, 0.0), 50.0, 8, 10.0)), 0);
