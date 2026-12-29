@@ -346,6 +346,18 @@ fn someone_near_who_is_never_drawn_is_missing() {
 }
 
 #[test]
+fn an_input_that_counts_late_fails() {
+    let mut judge = Judge::new(VISIBLE);
+    judge.answer(ms(90));
+    judge.answer(ms(800));
+    let late = judge.report(&Truth::default());
+    let mut moving = watch(|_, real| Some(real));
+    assert!(moving.passes(&Limits::default()));
+    moving.merge(&late);
+    assert!(!moving.passes(&Limits::default()), "{moving}");
+}
+
+#[test]
 fn a_world_that_stops_fails() {
     let mut judge = Judge::new(VISIBLE);
     for time in [0, 50, 100] {

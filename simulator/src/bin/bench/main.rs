@@ -50,6 +50,7 @@ LIMITS     [--visible 0.25] a jump of this many meters can be seen
            [--jumps-per-minute 1] visible jumps, for each entity on screen
            [--freeze 0.3] nobody who moves stands still on screen for longer
            [--silence 0.5] nobody goes without a newer state for longer
+           [--answer 0.5] no input takes longer to count, as the player finds out
            [--missing 1] out of 100 players within 50 m, those who are not on screen
            The command fails when a limit is passed.
 A scale of 0.5 plays half of the crowd. LINK is perfect, fiber, wifi, mobile, poor, narrow, or all of them in turn.";
@@ -95,6 +96,7 @@ fn limits(options: &mut Options) -> Result<Limits, Box<dyn Error>> {
         jumps_per_minute: options.or("jumps-per-minute", starting.jumps_per_minute)?,
         freeze: options.or("freeze", starting.freeze)?,
         silence: options.or("silence", starting.silence)?,
+        answer: options.or("answer", starting.answer)?,
         missing: options.or("missing", starting.missing)?,
     })
 }
