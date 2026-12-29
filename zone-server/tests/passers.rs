@@ -421,20 +421,31 @@ fn whoever_is_on_ground_given_away_goes_with_it() {
     }
 }
 
-/// `own` says how many live in each zone, and a new map changes that. None comes on top of those who move.
+/// Those who move with their ground take up to 10 s, and nobody comes nor goes in their place until then.
 #[test]
 fn a_zone_makes_as_many_characters_as_its_map_says() {
-    let mut game = Game::new(1, BAD, [10, 2], Some(1000));
-    game.wait(2 * SECOND);
-    let count = |game: &Game| [game.count(WEST), game.count(EAST)];
-    assert_eq!(count(&game).iter().sum::<usize>(), 12);
-    game.redraw([3, 15]);
-    for _ in 0..9 * SECOND {
-        game.wait(1);
-        assert!(count(&game).iter().sum::<usize>() <= 12);
+    let mut now = FIRST;
+    let mut zone = Simulation::new(still_world(&[]), runner(), Tick(now))
+        .inhabited(Box::new(Pacers { harm: 1 }), 5)
+        .with_room(1000);
+    for characters in [9, 2, 0, 4] {
+        let before = zone.characters();
+        zone.redraw(Area {
+            owns: Box::new(|_| true),
+            start: Some(Vec3::default()),
+            characters,
+        });
+        for _ in 0..9 * SECOND {
+            now += 1;
+            zone.step(Tick(now), &[]);
+            assert_eq!(zone.characters(), before);
+        }
+        for _ in 0..3 * SECOND {
+            now += 1;
+            zone.step(Tick(now), &[]);
+        }
+        assert_eq!(zone.characters(), characters);
     }
-    game.wait(30 * SECOND);
-    assert!(game.characters().len() >= 18, "{:?}", count(&game));
 }
 
 #[test]
