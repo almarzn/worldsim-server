@@ -55,7 +55,7 @@ impl CellMap {
             && self.owners.iter().all(|owner| owner.0 < self.zones)
     }
 
-    pub fn zones(&self) -> impl Iterator<Item = ZoneId> + use<> {
+    pub fn zones(&self) -> impl ExactSizeIterator<Item = ZoneId> + use<> {
         (0..self.zones).map(ZoneId)
     }
 

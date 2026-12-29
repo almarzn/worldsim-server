@@ -3,10 +3,12 @@
 
 mod cells;
 mod grid;
+mod map;
 mod single;
 
 pub use cells::{CELL, CellMap};
 pub use grid::{FixedGrid, GridError, MAX_COORDINATE, MIN_ZONE_SIDE};
+pub use map::{Load, People, WorldMap};
 pub use single::SingleZone;
 use worldsim_core::{Vec3, ZoneId};
 
