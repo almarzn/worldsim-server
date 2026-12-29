@@ -155,10 +155,17 @@ pub trait Character {
 
 /// What drives the rides of one zone. The zone server gives them their IDs.
 pub trait Traffic {
-    fn states(&self) -> &[RideState];                       // always the same rides, in the same order
+    fn states(&self) -> &[RideState];                       // all rides, in an order that only changes when some leave
     fn step(&mut self, in_the_way: &[Obstacle]);            // one tick. Someone on foot can step aside, a ride cannot
     fn ride(&self, number: usize) -> &Ride;                 // its size, for crashes
     fn hold(&mut self, number: usize, held: bool);          // after a crash it stands, and keeps its place on its lane
+
+    // Without these, all rides stay in their zone.
+    fn let_go(&mut self) -> Vec<LetGo>;                     // those that go on in another zone
+    fn take_in(&mut self, universe: &dyn Universe, saved: &Record) -> bool;
+    fn zones(&self) -> Vec<ZoneId>;                         // those that share lanes with this one
+    fn show(&self, zone: ZoneId) -> Vec<OnLane>;            // the rides on the lanes that come from there
+    fn see(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>); // those on the lanes that go there
 }
 
 pub struct Ability {
@@ -194,7 +201,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
-**Each zone makes its characters.** It does so when it starts, near the start of the map, as many as `--characters` says, and only on its own ground: else it would make them for its neighbors without end. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. One that walks past the line changes zone, see [Crossing a border](#crossing-a-border). A ride of the traffic stays with its server. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
+**Each zone makes its characters.** It does so when it starts, near the start of the map, as many as `--characters` says, and only on its own ground: else it would make them for its neighbors without end. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. One that walks past the line changes zone, see [Crossing a border](#crossing-a-border). So does a ride of the traffic, see [The traffic of several zones](#the-traffic-of-several-zones). The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
 
 **Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
@@ -208,10 +215,10 @@ Each of these times is up to 10 s longer for some, so that a crowd does not go i
 
 **Characters follow the players.** `--characters` is how many a zone makes by itself, too few to fill a large map. Those that arrive from a neighbor come on top: see [Crossing a border](#crossing-a-border). So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves, and those on top go. A zone knows its own players, and those of its neighbors within 150 m of the line: someone who looks across from farther can see a character of the other side disappear.
 
-**Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
+**Rides go by themselves**, also from one zone to the next, see [The traffic of several zones](#the-traffic-of-several-zones). The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
 
 - **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. It passes slowly someone who has stood there for 8 s, and does no harm.
-- **`Blocks`**, the simple one. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
+- **`Blocks`**, the simple one, which stays in one zone. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
 
 The same tests hold both to it: nothing overlaps, every ride gets somewhere at low density, people are stopped for, and a run repeats. The IDs of the rides come after those of the characters.
 
@@ -360,7 +367,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 What ghosts do not do yet:
 
-- **The traffic of one zone goes through that of the other.** A ride of a player crashes with those of the other zone, traffic included, up to 150 m from the line: see [Crashes](#crashes).
+- **A ride of the traffic that a crash pushed off its lane** is seen by the traffic of the other zone only where it stood on its lane. A ride of a player crashes with those of the other zone, traffic included, up to 150 m from the line: see [Crashes](#crashes).
 - **A player who sends nothing for 10 s leaves the world.** A hit that arrives after that takes no health, as for any target that is gone.
 
 **A ride crosses with its driver**, in the same handover. It keeps its ID, the `placed` of its last decision and the bank of its driver, so the driver feels nothing. The handover says which seed the universe made the ride from, since every zone has the same universe.
@@ -563,9 +570,10 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it. Or one ride of the traffic, with the number of the server that it left | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
+| `edge.lanes.12.13` | The rides on the lanes that lead from zone 13 to zone 12, and the newest such message that zone 12 had from there, 20 times per second | Plain NATS: losing one is harmless |
 | `control.load.12` | The load of a zone | Plain NATS |
 
 - Slow modules only listen to `world`. They never see a zone number.
@@ -749,6 +757,31 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 The model is `proofs/driving`. How a ride changes zone is in [Crossing a border](#crossing-a-border).
 
+### The traffic of several zones
+
+The model is `proofs/lane`, and `zone-server/src/shared_lanes.rs` is its code.
+
+**Each junction is whole in one zone.** Rides take turns at a junction without blocking each other because one server sees all who ask. So the line between two zones does not cut the traffic. A lane that leads from a junction of one zone to one of another is cut somewhere in between, at least 30 m after its start and 15 m before its end, and as near the line as that allows. A junction belongs to the zone with most of its ends, together with all those that lanes shorter than 45 m tie to it. Every zone works out the same cuts, from the same lanes and the same layout.
+
+**A ride crosses once its front passes the cut.** Its zone takes it out of the world and hands it over as it does a character, with its seed, its place, its speed and its random numbers, so it goes on as it would have. The next zone drives it once the store has written it down. After a crash, a new server makes new rides, so a record only keeps a second copy from coming in.
+
+**Why no two rides touch.** After the cut, nobody else gets on the lane, and those that are there only drive on. So a late picture shows them too far back, which is safe. The rest follows from the model:
+
+- The zone before keeps a ride that left in the way of those behind it, until the other zone shows a picture made after it took that ride. The answer alone is not enough: the picture in use can be older.
+- Without pictures, it goes by the last one, for as long as it takes. It ignores one that is older than the last.
+- A new server places no ride within 15 m before a cut, where the rear of one that has just crossed can be, nor where one that comes at full speed could not stop.
+- A new server lets no ride go within 15 m of a cut until the other zone says that it has heard it. From then on, that zone takes no ride from the servers before it.
+- A new server takes a ride only from a server that has heard it. Otherwise that server may be dead, and a new one may have rides at the same place.
+
+When a zone has no server, the rides that lead there wait, and those behind them queue.
+
+**Limits.**
+
+- A ride longer than 13 m has no room at a cut, so with several zones the traffic has none.
+- A ride brakes before a cut as if it had to stop at the end of that lane, because only the next zone can grant it the junction there.
+- Where many short lanes follow each other, a zone drives rides on the ground of another. It sees the people there only within 150 m of its own ground, and those farther away are run through without harm.
+- Each zone makes `--traffic` rides when it starts, and nothing evens out their number later.
+
 ### Crashes
 
 A `Crashes` looks at two rides that are near and answers where they are after it, or that nothing happens. The rest of this section is about the one with boxes.
@@ -797,7 +830,7 @@ The design accepts six limits:
 - Two rides that stay pressed together at an angle are pushed once per answer, about every 5 ticks, and not at every tick as in one zone. They end up elsewhere than in one zone, 2.5 m away in half of the crashes and 14 m in one out of ten.
 - What the target meets before the push arrives is only known to its own zone. Three rides in a row at 100 km/h can go through each other when a push takes 150 ms.
 
-Rides of the traffic of two zones still go through each other. The traffic does brake for the rides of players in the other zone, and for those that stand there, as long as they are within 150 m of the line. The traffic does not change zone yet, so farther than that into the other zone, it neither sees nor hits them.
+The traffic brakes for the rides of players in the other zone, and for those that stand there, as long as they are within 150 m of the line. Rides of the traffic keep apart on their lanes, also across zones. One that was pushed off its lane can still go through the traffic of the other zone.
 
 The models are `proofs/crash` for two rides, and `proofs/pile-up` for several that run into the same one.
 
@@ -992,7 +1025,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Eighteen designs are already checked:
+Nineteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
@@ -1009,6 +1042,7 @@ Eighteen designs are already checked:
 | Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
 | Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. The model has no clock: for it, a push that takes 1 s or more was dealt with. When the server that decides dies, two limits are accepted, and one more when the other server dies, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
 | Pile-up | When several rides run into one ride of another zone, every push counts once, and none undoes another. A zone does not decide a crash that a push it knows of has ended | 2 rides that push: 2 crashes and 1 change of zone, or 2 crashes and 1 crash of the other server, or 3 crashes in one zone |
+| Traffic on a shared lane | Two rides are never at the same place on a lane that two zones share, even when each sees the rides of the other late, messages arrive in another order or not at all, and both servers die. A ride that enters the lane gets to its end, unless a server that drives it dies | 2 rides that cross, 1 that a new server places, 1 crash of each server |
 | Ride that crosses | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
