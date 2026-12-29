@@ -583,7 +583,10 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     fn send_blows(&mut self, kernel: &mut impl Kernel, tick: Tick) {
         for blow in kernel.take_blows() {
             let shown_by = self.shown_by.get(&blow.target).map(|&(_, zone)| zone);
-            self.hits.fire(tick, blow.target, blow, shown_by);
+            // Whoever was hit in the picture of a moment ago can have left since. The store will know where it went.
+            let left = || self.passers.just_left(blow.target).then_some(self.zone);
+            self.hits
+                .fire(tick, blow.target, blow, shown_by.or_else(left));
         }
         for push in kernel.take_pushes() {
             let shown_by = self.shown_by.get(&push.target).map(|&(_, zone)| zone);

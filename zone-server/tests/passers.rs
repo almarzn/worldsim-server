@@ -249,11 +249,16 @@ impl Game {
     }
 
     fn tick(&mut self, aim: Option<Vec3>) {
+        self.tick_seeing(self.now, aim);
+    }
+
+    /// The player shoots at what stood there at the tick `seen`.
+    fn tick_seeing(&mut self, seen: u64, aim: Option<Vec3>) {
         let shots = aim.map(|at| {
             self.fired += 1;
             Shot {
                 number: ShotNumber(self.fired),
-                seen: Tick(self.now),
+                seen: Tick(seen),
                 at: Vec3::new(at.x, at.y, at.z + 1.0),
             }
         });
@@ -369,6 +374,28 @@ fn a_shot_at_whoever_changes_zone_counts_once() {
         // Whoever runs is a meter further when one picture is lost, and then the shot misses.
         let (hits, fired) = shoot_and_count(seed, BAD);
         assert!(hits * 10 > fired * 5, "{hits} of {fired}");
+    }
+}
+
+/// `broken-just-left` of the model. The screen still shows it, but no zone does, and the store has never heard of it.
+#[test]
+fn a_shot_at_whoever_has_just_left_counts() {
+    for (seed, late) in (0..20).flat_map(|seed| [(seed, 0), (seed, 2)]) {
+        let faults = if seed == 0 { Faults::NONE } else { BAD };
+        let mut game = Game::new(seed, faults, [1, 0], None);
+        let id = *game.characters().keys().next().expect("one");
+        let mut last = game.characters()[&id];
+        while let Some(&state) = game.characters().get(&id) {
+            last = state;
+            game.wait(1);
+        }
+        // It took one more step before it left.
+        let (seen, mut at) = (game.now, last.position);
+        at.x += last.velocity.x / 20.0;
+        game.wait(late);
+        game.tick_seeing(seen, Some(at));
+        game.wait(12 * SECOND);
+        assert_eq!(game.hits.get(&id), Some(&1), "seed {seed}, {late} later");
     }
 }
 
@@ -639,6 +666,41 @@ fn nobody_shows_twice_in_one_tick() {
         }
     }
     assert!(crossed > 20, "{crossed}");
+}
+
+/// The store took it for the east, but the answer was lost. The clock of the west is ahead.
+#[test]
+fn nobody_shows_twice_when_an_answer_of_the_store_is_lost() {
+    let mut game = Game::new(1, Faults::NONE, [1, 0], None);
+    game.ahead = [7, 0];
+    for zone in [WEST, EAST] {
+        game.start(zone);
+    }
+    let id = *game.characters().keys().next().expect("one");
+    let mut last = game.characters()[&id];
+    while let Some(&state) = game.characters().get(&id) {
+        last = state;
+        game.wait(1);
+    }
+    let shown = game.now + game.ahead[0];
+    let passer = Passer {
+        seed: 0,
+        lived: Record::default().with(1, &last.stance.0).with(2, &0_u16),
+        position: last.position,
+        velocity: last.velocity,
+        heading: last.heading,
+        stance: last.stance,
+        health: last.health,
+        taken: worldsim_zone_server::Taken::default(),
+    };
+    let record = worldsim_snapshots::Record {
+        zone: EAST,
+        epoch: Epoch(2),
+        state: passer.encode(),
+    };
+    game.write(id, record);
+    wait_for(&mut game, id, EAST);
+    assert!(game.now > shown, "in the west until {shown}: {}", game.now);
 }
 
 #[test]

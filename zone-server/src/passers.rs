@@ -55,7 +55,8 @@ enum Copy {
 
 enum Asked {
     Arrive(Box<Crossing>, Delivery),
-    Load,
+    /// Its neighbor still showed it at this tick.
+    Load(Tick),
     /// It is no more.
     Mark,
 }
@@ -81,6 +82,15 @@ impl Passers {
         self.tied = tied;
     }
 
+    /// Whether it left this zone a moment ago. Nobody else may have shown it yet, nor the store have heard of it.
+    pub(crate) fn just_left(&self, character: EntityId) -> bool {
+        self.left.contains_key(&character)
+            || self
+                .known
+                .get(&character)
+                .is_some_and(|known| matches!(known.copy, Copy::Frozen(_)))
+    }
+
     /// The hits that a character took. `Err` for one that is not here: whether it is no more, as far as this zone knows.
     pub(crate) fn taken(
         &mut self,
@@ -92,7 +102,7 @@ impl Passers {
         }
         let elsewhere = self.left.contains_key(&character)
             || self.known.get(&character).is_some_and(|known| {
-                matches!(known.asked, Some(Asked::Arrive(..) | Asked::Load))
+                matches!(known.asked, Some(Asked::Arrive(..) | Asked::Load(_)))
                     || matches!(known.copy, Copy::Arriving(..) | Copy::Frozen(_))
             });
         Err(!elsewhere)
@@ -169,20 +179,23 @@ impl Passers {
                 epoch,
             } => {
                 let known = self.known.entry(entity).or_default();
-                if let Some(Asked::Arrive(_, delivery)) = known.asked.take() {
+                let mut shown = Tick(0);
+                if let Some(Asked::Arrive(crossing, delivery)) = known.asked.take() {
+                    shown = crossing.frozen_at;
                     bus.acknowledge(delivery);
                 }
                 // The answer to an earlier question was lost, by this server or by the one before it.
                 if zone == self.zone && epoch > known.epoch {
-                    known.asked = Some(Asked::Load);
+                    known.asked = Some(Asked::Load(shown));
                     store.ask(Question::Load { entity, zone });
                 }
             }
             Answer::Loaded { entity, record } => {
                 let known = self.known.entry(entity).or_default();
-                let arrives = matches!(known.asked.take(), Some(Asked::Load));
-                if arrives && let Some(passer) = Passer::decode(&record.state) {
-                    let copy = Copy::Arriving(Box::new(passer), Tick(0));
+                if let Some(Asked::Load(shown)) = known.asked.take()
+                    && let Some(passer) = Passer::decode(&record.state)
+                {
+                    let copy = Copy::Arriving(Box::new(passer), shown);
                     self.put(entity, record.epoch, copy, bus, kernel);
                 } else if record.state.is_empty() {
                     self.known.remove(&entity);
