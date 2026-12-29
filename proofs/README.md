@@ -123,6 +123,7 @@ Each variant removes one precaution:
 | `broken-silent-for-gone` | The last zone of a passer-by answers a hit on one that is gone | The shooter’s zone sends the hit for ever, because the store does not say that a passer-by is gone |
 | `broken-forgets-who-left` | A zone says nothing about a passer-by that left it | It answers for it, and the hit is lost |
 | `broken-no-record-stops` | The shooter’s zone goes on when the store has no record of a passer-by | One that never changed zone has none, and the hit is lost |
+| `broken-just-left` | A zone remembers who has just left it | A shot at one that nobody else shows yet is lost |
 | `broken-never-asks` | It asks the store about passers-by too | It sends the hit for ever to the zone that the passer-by left |
 | `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
 | `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |

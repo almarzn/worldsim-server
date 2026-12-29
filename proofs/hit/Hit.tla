@@ -41,6 +41,7 @@ CONSTANTS
     Stored,          \* the target is a player, whom the store knows. FALSE: a passer-by
     AnswerForGone,   \* the zone of a passer-by answers a hit on one that is gone
     RememberLeft,    \* ... but says nothing about one that left for another zone
+    KnowsWhoLeft,    \* a zone that shoots at a passer-by who just left it knows that it had it
     NoRecordGoesOn   \* the shooter's zone goes on when the store has no record of a passer-by
 
 VARIABLES
@@ -70,6 +71,8 @@ Zone(e)  == e % 2
 Gone     == 2
 Nothing  == 3
 NoRecord == 4
+\* No zone has shown the target to the shooter's zone, which had it itself.
+Unknown  == 2
 Numbers  == 1..30
 Lists    == [Shooters -> [knows : SUBSET Numbers, oldest : 0..30]]
 Targets  == [taken : [Shots -> 0..2], lists : Lists]
@@ -83,7 +86,7 @@ IsTarget(t) ==
 TypeOK ==
     /\ epoch \in 0..MaxMoves /\ frozen \in BOOLEAN /\ gone \in BOOLEAN /\ forgets \in BOOLEAN
     /\ IsTarget(target) /\ IsTarget(sent) /\ IsTarget(saved)
-    /\ number \in [Shots -> 0..30] /\ owned \in [Shooters -> 0..1]
+    /\ number \in [Shots -> 0..30] /\ owned \in [Shooters -> 0..2]
     /\ answer \in [Shooters -> 0..4]
     /\ waiting \subseteq Shots /\ lost \subseteq Shots
 
@@ -107,7 +110,9 @@ Fire(s) ==
     /\ number[s] = 0 /\ \A t \in Shots : t < s => number[t] # 0
     /\ number' = [number EXCEPT ![s] = (IF NewLife THEN 10 * (life[p] - 1) ELSE 0) + fired[p] + 1]
     /\ fired' = [fired EXCEPT ![p] = @ + 1] /\ waiting' = waiting \cup {s}
-    /\ \E e \in 0..epoch : owned' = [owned EXCEPT ![p] = Zone(e)]
+    /\ \/ \E e \in 0..epoch : owned' = [owned EXCEPT ![p] = Zone(e)]
+       \/ /\ ~KnowsWhoLeft /\ ~Stored /\ frozen /\ epoch = 0
+          /\ owned' = [owned EXCEPT ![p] = Unknown]
     /\ UNCHANGED <<owner, life, answer, lost, net>>
 
 \* It sends to the last owner it heard of. It also says which is the oldest hit on this target
@@ -137,7 +142,7 @@ Hear(p) ==
     /\ answer[p] # Nothing /\ answer' = [answer EXCEPT ![p] = Nothing]
     /\ owned' = (IF answer[p] \in {Gone, NoRecord} THEN owned ELSE [owned EXCEPT ![p] = answer[p]])
     /\ waiting' = (IF \/ answer[p] = Gone /\ StopForGone
-                      \/ answer[p] = NoRecord /\ ~NoRecordGoesOn THEN {s \in waiting : From(s) # p} ELSE waiting)
+                      \/ answer[p] = NoRecord /\ (~NoRecordGoesOn \/ owned[p] = Unknown) THEN {s \in waiting : From(s) # p} ELSE waiting)
     /\ UNCHANGED <<owner, number, life, fired, lost, net>>
 
 \* It forgets what it was sending, and starts a new life.
