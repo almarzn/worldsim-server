@@ -186,7 +186,7 @@ Each variant removes one precaution:
 | `broken-same-ids` | A new server gives its rides new IDs | Two zones have a ride with the same ID |
 | `broken-decides-again` | Nothing else is decided between two rides before the answer | One contact pushes a ride twice |
 | `broken-old-state` | After the answer, only states of the other ride from then on count | An older state shows a crash that is over, and it counts again |
-| `broken-takes-any-push` | A ride ignores a push decided from a state before its last one | A repeated push counts twice |
+| `broken-takes-any-push` | A ride ignores a push decided from a state before the last one by the same ride | A repeated push counts twice |
 | `broken-forgets-push` | The tick of the last push goes with the ride to its next zone | The next zone takes the same push again |
 | `broken-forgets-pending` | So does the push that waits for an answer | The next zone decides the same crash again |
 | `broken-send-once` in `crash` | A push is sent again until it is answered | One of the two rides is pushed alone |

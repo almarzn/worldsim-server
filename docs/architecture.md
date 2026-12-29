@@ -985,7 +985,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Seventeen designs are already checked:
+Eighteen designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |
