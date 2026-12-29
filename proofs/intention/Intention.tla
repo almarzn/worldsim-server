@@ -45,6 +45,7 @@ CONSTANTS
     RememberLong,   \* ... until the deadline
     RememberLonger, \* ... and a margin more, when the deadline has passed on every clock
     SilentAfter,    \* it no longer says that an intention expired once the deadline has passed
+    CarryAll,       \* what the state of the character says goes with it to its next zone
     SaveFirst,      \* it saves the character before it publishes the outcome
     KeepSending,    \* it publishes the outcome again until the stream has it
     SendInherited   \* it also publishes the outcome it finds in a character it receives or loads
@@ -225,11 +226,12 @@ Forget(z) ==
 ChangeZone(a, b) ==
     /\ a # b /\ Simulates(a) /\ up[b] /\ moves < MaxMoves
     /\ owner' = b
-    /\ saved' = live
+    /\ live' = [live EXCEPT !.forgotten = @ \/ (~CarryAll /\ live.is # "idle")]
+    /\ saved' = live'
     /\ sentOnce' = FALSE
     /\ inherited' = ~SendInherited
     /\ moves' = moves + 1
-    /\ UNCHANGED <<bus, up, known, live, crashedOwing, time, module, afterEnd, crashes, restarts>>
+    /\ UNCHANGED <<bus, up, known, crashedOwing, time, module, afterEnd, crashes, restarts>>
 
 \* The world goes back to the last save. A cut-off server that stops is the
 \* same: what it did since its last save is gone.
