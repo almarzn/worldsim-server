@@ -146,6 +146,9 @@ message Push {
   // Where the crash left the target, and how fast it goes from there.
   Place at = 5;
   Point velocity = 6;
+  // Where the target was taken to be, and how fast it went, had there been no crash.
+  Place at_before = 7;
+  Point velocity_before = 8;
 }
 
 message Point {

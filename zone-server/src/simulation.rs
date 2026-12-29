@@ -709,7 +709,7 @@ impl Simulation {
         };
         self.tick = now.max(Tick(self.tick.0 + 1));
         let tick = self.tick;
-        let abroad = self.abroad();
+        let mut abroad = self.abroad();
         if self.traffic.is_some() {
             let boxes = abroad.iter().map(|one| &one.at);
             in_the_way.extend(boxes.flat_map(outline));
@@ -763,7 +763,7 @@ impl Simulation {
             .step(&self.world, self.body, &mut self.players, tick);
         self.take_pushes_in();
         self.collide(&abroad);
-        self.collide_across(&abroad);
+        self.collide_across(&mut abroad);
         self.contacts.forget(tick);
         self.parked.carry(&self.world, &mut self.players, self.tick);
         self.run_over();
@@ -796,6 +796,7 @@ impl Simulation {
         };
         let universe = inhabitants.universe.as_ref();
         let mut abroad = Vec::new();
+        self.contacts.slide(&self.world);
         for (seen, state) in self.others.rides() {
             let kind = self.kinds.entry(state.kind);
             let Some(ride) = *kind.or_insert_with(|| ride_like(universe, state.kind)) else {
@@ -814,20 +815,29 @@ impl Simulation {
                     state.position.z + velocity.z * time,
                 )
             };
+            let unpushed = RideState {
+                kind: state.kind,
+                position: on(late),
+                velocity,
+                heading: state.heading,
+                lean: state.lean,
+            };
+            let (at, was) = match self.contacts.guess(state.id, seen) {
+                Some(guess) => (guess, guess.state.position),
+                None => (
+                    Placed {
+                        ride,
+                        state: unpushed,
+                    },
+                    on(late.saturating_sub(1)),
+                ),
+            };
             abroad.push(Abroad {
                 id: state.id,
                 seen,
-                at: Placed {
-                    ride,
-                    state: RideState {
-                        kind: state.kind,
-                        position: on(late),
-                        velocity,
-                        heading: state.heading,
-                        lean: state.lean,
-                    },
-                },
-                was: on(late.saturating_sub(1)),
+                at,
+                was,
+                unpushed,
             });
         }
         abroad.sort_by(|a, b| {
@@ -840,7 +850,7 @@ impl Simulation {
     /// Does to the rides here what crashes with those of other zones did to them.
     fn take_pushes_in(&mut self) {
         let parked = &self.parked;
-        // Both rides are here now, so nobody else will answer.
+        // The ride is here now, so nobody else will answer.
         let here = self.contacts.waiting_for(|ride| parked.has(ride));
         for push in &here {
             self.contacts.hear(push, self.tick);
@@ -854,42 +864,50 @@ impl Simulation {
 
     /// Works out who of this zone hits whom of another. The zone of the ride with the lowest ID decides for both, so the
     /// other one leaves it alone.
-    fn collide_across(&mut self, abroad: &[Abroad]) {
+    fn collide_across(&mut self, abroad: &mut [Abroad]) {
         if abroad.is_empty() {
             return;
         }
         let (world, crashes) = (self.world.as_ref(), self.crashes.as_ref());
         let longest = |one: &Abroad| one.at.reach() + one.at.gone(one.was);
         let reach = abroad.iter().map(longest).fold(0.0, f32::max);
+        let places: Vec<f32> = abroad.iter().map(|one| one.at.state.position.x).collect();
+        // Those that a crash moves in this tick stay in their place in the list, less than their own length away.
         let near = |own: &Placed, was: Vec3| {
-            let (x, reach) = (own.state.position.x, reach + own.reach() + own.gone(was));
-            let east = |one: &Abroad| one.at.state.position.x;
-            let first = abroad.partition_point(|one| east(one) < x - reach);
-            abroad[first..]
-                .iter()
-                .take_while(move |one| east(one) <= x + reach)
+            let (x, reach) = (
+                own.state.position.x,
+                2.0 * reach + own.reach() + own.gone(was),
+            );
+            let first = places.partition_point(|&east| east < x - reach);
+            first..places.partition_point(|&east| east <= x + reach)
         };
         let tick = self.tick;
         let contacts = &mut self.contacts;
-        let mut decide = |id: EntityId, own: &Placed, was: Vec3, other: &Abroad| {
+        let mut decide = |id: EntityId, own: &Placed, was: Vec3, other: &mut Abroad| {
             if id >= other.id || !contacts.can_decide(id, other.id, other.seen) {
                 return None;
             }
             let [first, second] = meet(crashes, own, was, &other.at, other.was)?;
-            contacts.decide(Push {
+            let push = Push {
                 by: id,
                 target: other.id,
                 decided: tick,
                 seen: other.seen,
+                before: other.at.state,
                 after: second,
-            });
+            };
+            // Its zone may hear of several pushes in any order, so none counts on another.
+            contacts.decide(push.from(other.unpushed));
+            other.at.state = second;
+            other.was = second.position;
+            contacts.guess_from(other.id, other.at);
             Some(first)
         };
         let ids: Vec<EntityId> = self.parked.boxes().map(|(id, _)| id).collect();
         for id in ids {
             for other in near(&self.parked.at(id), self.parked.from(id)) {
                 let (own, was) = (self.parked.at(id), self.parked.from(id));
-                if let Some(after) = decide(id, &own, was, other) {
+                if let Some(after) = decide(id, &own, was, &mut abroad[other]) {
                     self.parked.knock(world, id, after, tick);
                 }
             }
@@ -902,7 +920,7 @@ impl Simulation {
             let own = shown(traffic, &self.slides, number);
             for other in near(&own, own.state.position) {
                 let own = shown(traffic, &self.slides, number);
-                if let Some(after) = decide(id, &own, own.state.position, other) {
+                if let Some(after) = decide(id, &own, own.state.position, &mut abroad[other]) {
                     self.slides.knock(world, traffic, number, own, after);
                 }
             }

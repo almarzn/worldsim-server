@@ -356,7 +356,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 What ghosts do not do yet:
 
-- **The traffic of one zone goes through that of the other.** Any other two rides crash across the line, see [Crashes](#crashes).
+- **The traffic of one zone goes through that of the other.** A ride of a player crashes with those of the other zone, traffic included, up to 150 m from the line: see [Crashes](#crashes).
 - **A player who sends nothing for 10 s leaves the world.** A hit that arrives after that takes no health, as for any target that is gone.
 
 **A ride crosses with its driver**, in the same handover. It keeps its ID, the `placed` of its last decision and the bank of its driver, so the driver feels nothing. The handover says which seed the universe made the ride from, since every zone has the same universe.
@@ -768,7 +768,10 @@ Two clients each see the other ride a little late. If each worked out the crash 
 
 1. The picture of the other ride is one or two ticks old, so the zone takes the ride to have gone on straight since then.
 2. The push arrives a few ticks after the crash. The ride then goes to where it would be if its own zone had decided: what its driver did in between does not count.
+   It may have met others on that way, so those crash with it too.
 3. After 1 s, a push is answered but moves nothing. Nobody would know where it comes from.
+4. Until its zone shows the push, a ride that was pushed goes on from there in the zone that decided too. So who drives behind hits it where it is, and not where the late picture has it.
+5. When something else pushed the ride that the other zone did not see, both count: the push then changes its place and its speed by as much as the crash did.
 
 | Precaution | Without it |
 | --- | --- |
@@ -778,14 +781,16 @@ Two clients each see the other ride a little late. If each worked out the crash 
 | A ride that a server loads ignores what was decided from a state before that | A late push counts again, since nobody saved which ones the ride took |
 | What is waited for goes with the ride when it changes zone, and so does the tick of its last push | The next zone decides, or takes, the same crash again |
 
-The design accepts four limits:
+The design accepts six limits:
 
 - When the server that decides dies, its own ride goes back to its last save, so its push can be gone while the other ride keeps its own.
 - A push that the dead server left on its way can arrive during the next contact of the two rides. The first ride is then pushed twice.
 - When the server of the other ride dies, that ride can miss a push. If the two still touch, they are pushed once more.
 - When a push takes more than 1 s, only one of the two rides is pushed. With a tenth of the messages lost, that is less than once in a thousand crashes.
+- Two rides that stay pressed together at an angle are pushed once per answer, about every 5 ticks, and not at every tick as in one zone. They end up elsewhere than in one zone, 2.5 m away in half of the crashes and 14 m in one out of ten.
+- What the target meets before the push arrives is only known to its own zone. Three rides in a row at 100 km/h can go through each other when a push takes 150 ms.
 
-Rides of the traffic of two zones still go through each other. The traffic does brake for the rides of players in the other zone, and for those that stand there.
+Rides of the traffic of two zones still go through each other. The traffic does brake for the rides of players in the other zone, and for those that stand there, as long as they are within 150 m of the line. The traffic does not change zone yet, so farther than that into the other zone, it neither sees nor hits them.
 
 The model is `proofs/crash`.
 

@@ -85,6 +85,8 @@ struct Parked {
     home: Option<RideState>,
     /// Whether that place is in this zone, and still its own.
     goes_home: bool,
+    /// When its zone last said where it is, whatever its driver did. States from before that are wrong.
+    knocked: Tick,
     /// Whether someone has ever driven it. A crash of the server loses the others, and the next one stands new ones.
     used: bool,
     /// Since when nobody is aboard.
@@ -164,6 +166,7 @@ impl Parked {
             from: None,
             home: Some(home),
             goes_home: true,
+            knocked: Tick(0),
             used: false,
             left: Tick(0),
             seat: None,
@@ -457,6 +460,7 @@ impl Rides {
         knock(world, &mut parked.at, after);
         parked.slides = true;
         parked.from = None;
+        parked.knocked = tick;
         if let Some(seat) = &mut parked.seat {
             seat.placed = tick;
             seat.velocity = after.velocity;
@@ -472,14 +476,30 @@ impl Rides {
     }
 
     /// Another zone worked out this crash a few ticks ago. The ride is now where it would be if this zone had: what it
-    /// did since then does not count, as for a motion from before a crash.
+    /// did since then does not count, as for a motion from before a crash. If something else pushed it that the other
+    /// zone did not see, it takes both.
     pub(crate) fn push(&mut self, world: &World, push: &Push, tick: Tick) {
-        let Some(kind) = self.all.get(&push.target).map(|own| own.at.state.kind) else {
+        let Some(parked) = self.all.get(&push.target) else {
             return;
         };
-        self.knock(world, push.target, RideState { kind, ..push.after }, tick);
+        let now = parked.at.state;
+        if parked.knocked > push.seen {
+            let both = push.on(&now);
+            self.knock(world, push.target, both, tick);
+            return;
+        }
+        let after = RideState {
+            kind: now.kind,
+            ..push.after
+        };
+        self.knock(world, push.target, after, tick);
+        let from = self.all[&push.target].at.state.position;
         for _ in push.decided.0..tick.0 {
             self.slide(world, push.target);
+        }
+        if let Some(parked) = self.all.get_mut(&push.target) {
+            // It may have met others on this way.
+            parked.from = Some(from);
         }
     }
 
@@ -526,6 +546,9 @@ impl Rides {
         players: &mut BTreeMap<EntityId, Player>,
         tick: Tick,
     ) {
+        for parked in self.all.values_mut() {
+            parked.from = None;
+        }
         for (driver, ride) in self.drivers.clone() {
             let Some(player) = players.get_mut(&driver) else {
                 // It left the zone.
@@ -711,6 +734,7 @@ impl Rides {
             from: None,
             home,
             goes_home,
+            knocked: tick,
             used: true,
             left: tick,
             seat: None,
@@ -756,6 +780,7 @@ impl Rides {
             from: None,
             home,
             goes_home,
+            knocked: drives.placed,
             used: true,
             left: last,
             seat: Some(Seat {
@@ -784,7 +809,6 @@ impl Rides {
         };
         seat.bank = (seat.bank + 1.0).min(MOST_BANKED);
         seat.leap.lasts(TICK);
-        parked.from = None;
         seat.quiet = seat.quiet.saturating_add(1);
         let Some(mut motion) = motion.filter(|motion| motion.placed == seat.placed) else {
             seat.pace = toward(seat.pace, Vec3::default(), 1);

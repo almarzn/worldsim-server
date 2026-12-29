@@ -1,5 +1,8 @@
 //! Rides of two zones that run into each other (`proofs/crash`).
 
+use worldsim_core::{KindId, RideState};
+use worldsim_zone_server::Push;
+
 use super::*;
 
 const NONE: Faults = Faults::NONE;
@@ -413,4 +416,151 @@ fn rides_still_crash_after_servers_died_in_the_middle() {
         assert!(deep < 0.31, "seed {seed}: {deep} m into each other");
     }
     assert!(again >= 10, "{again}");
+}
+
+/// Where a ride is and how fast it goes, along x and y.
+type Slides = ([f32; 2], [f32; 2]);
+
+/// Rides without drivers slide into each other, each on the server that its number says. States and pushes take
+/// one tick to the other servers, but for the pushes of the first ride, which take `late`. Gives where the rides come to rest.
+fn pile_up(rides: &[Slides], servers: &[usize], late: u64) -> Vec<Vec3> {
+    let count = servers.iter().max().expect("a server") + 1;
+    let model = kernel_at(Tick(FIRST), flat(0.0, 0.0), 1);
+    let model = model.ride(model.walkers().next().expect("a ride").state.id);
+    let model = model.expect("a ride");
+    let empty = |_| Simulation::new(still_world(&[]), walker(), Tick(FIRST));
+    let mut zones: Vec<Simulation> = (0..count)
+        .map(empty)
+        .map(|zone| zone.inhabited(Box::new(Roads), 0))
+        .collect();
+    let id = |number: usize| EntityId(FIRST_PARKED + number as u64);
+    let start = FIRST + 5;
+    let mut pushes: Vec<(u64, usize, Push)> = Vec::new();
+    for (number, (&([x, y], [east, north]), &server)) in rides.iter().zip(servers).enumerate() {
+        let mut record = model.clone();
+        (record.position, record.heading, record.home) = (flat(x, y), 0.0, None);
+        assert!(zones[server].stand(id(number), &record));
+        let before = RideState {
+            kind: KindId::default(),
+            position: record.position,
+            velocity: Vec3::default(),
+            heading: 0.0,
+            lean: Lean::default(),
+        };
+        let after = RideState {
+            velocity: flat(east, north),
+            ..before
+        };
+        // Nothing but a push sets a ride in motion that has no driver, once its zone has shown it.
+        let first = Push {
+            by: EntityId(1),
+            target: id(number),
+            decided: Tick(start),
+            seen: Tick(start),
+            before,
+            after,
+        };
+        if after.velocity != before.velocity {
+            pushes.push((start, server, first));
+        }
+    }
+    let mut ends = Vec::new();
+    for now in FIRST + 1..FIRST + 200 {
+        let states = |zone: &Simulation| -> Vec<EntityState> {
+            zone.walkers().map(|walker| walker.state).collect()
+        };
+        let shown: Vec<_> = zones.iter().map(states).collect();
+        for (to, zone) in zones.iter_mut().enumerate() {
+            for (_, states) in shown.iter().enumerate().filter(|&(from, _)| from != to) {
+                zone.show(Tick(now - 1), states);
+            }
+        }
+        for &(_, from, push) in pushes.iter().filter(|(due, ..)| *due == now) {
+            let to = servers[usize::try_from(push.target.0 - FIRST_PARKED).expect("small")];
+            assert!(zones[to].push(push));
+            zones[from].answered(&push, Tick(now));
+        }
+        for (from, zone) in zones.iter_mut().enumerate() {
+            Kernel::step(zone, Tick(now), &[]);
+            let new = zone.take_pushes().into_iter();
+            for push in new {
+                // Only those of the first ride are late, so they can come in any order.
+                let takes = if push.by == id(0) { late } else { 1 };
+                pushes.push((now + takes, from, push));
+            }
+        }
+        let all = || zones.iter().flat_map(states);
+        ends = (0..rides.len())
+            .map(|number| all().find(|state| state.id == id(number)))
+            .map(|state| state.expect("a ride").position)
+            .collect();
+    }
+    ends
+}
+
+/// The rides end about where they do if one server has them all, and never in each other.
+#[test]
+fn several_rides_pile_up_across_the_line_as_in_one_zone() {
+    let still = [0.0, 0.0];
+    let scenes: [(&str, [Slides; 3], [usize; 3]); 5] = [
+        // The first one pushes the second one, which slides into the third one.
+        (
+            "in a row",
+            [
+                ([-7.0, 0.0], [12.0, 0.0]),
+                ([0.0, 0.0], still),
+                ([5.0, 0.0], still),
+            ],
+            [0, 1, 1],
+        ),
+        // The last one bounces off the first one, so it never gets to the one behind.
+        (
+            "behind",
+            [
+                ([0.0, 0.0], still),
+                ([-4.6, 0.0], still),
+                ([7.0, 0.0], [-12.0, 0.0]),
+            ],
+            [0, 0, 1],
+        ),
+        // Two rides of one zone hit it, then two of two zones.
+        (
+            "from two sides",
+            [
+                ([-7.0, 0.0], [12.0, 0.0]),
+                ([0.0, -5.0], [0.0, 12.0]),
+                ([0.0, 0.0], still),
+            ],
+            [0, 0, 1],
+        ),
+        (
+            "from two zones",
+            [
+                ([-7.0, 0.0], [12.0, 0.0]),
+                ([3.0, -6.0], [0.0, 12.0]),
+                ([0.0, 0.0], still),
+            ],
+            [0, 1, 2],
+        ),
+        // The first one pushes the last one in front of the second one.
+        (
+            "into the way",
+            [
+                ([-7.0, 0.0], [20.0, 0.0]),
+                ([5.2, -4.6], [0.0, 12.0]),
+                ([0.0, 0.0], still),
+            ],
+            [0, 0, 1],
+        ),
+    ];
+    for (name, rides, servers) in scenes {
+        let one = pile_up(&rides, &[0; 3], 1);
+        for late in [1, 2, 3, 4, 8] {
+            let several = pile_up(&rides, &servers, late);
+            for (one, several) in one.iter().zip(&several) {
+                let far = (one.x - several.x).hypot(one.y - several.y);
+                assert!(far < 1.0, "{name}, {late} ticks late: {far} m, {several:?}");
+            }
+        }
+    }
 }

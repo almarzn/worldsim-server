@@ -6,7 +6,8 @@ use prost::Message;
 use worldsim_core::{EntityId, RideState, TICKS_PER_SECOND, Tick, Vec3};
 
 use crate::{
-    crash::Placed,
+    World,
+    crash::{Placed, slide},
     shots::LOOKS_BACK,
     traveller::{from_place, from_point, proto, state_to_place, to_point},
 };
@@ -27,11 +28,41 @@ pub struct Push {
     pub decided: Tick,
     /// The state of the target that it was decided from.
     pub seen: Tick,
-    /// Where the crash left the target, and how fast it goes from there.
+    /// Where the target was taken to be, and how fast it went.
+    pub before: RideState,
+    /// Where the crash left it, and how fast it goes from there.
     pub after: RideState,
 }
 
 impl Push {
+    /// The same crash for a target that was elsewhere, at `unpushed`.
+    #[must_use]
+    pub(crate) fn from(self, unpushed: RideState) -> Self {
+        Self {
+            before: unpushed,
+            after: self.on(&unpushed),
+            ..self
+        }
+    }
+
+    /// What the crash does to a target that is there.
+    pub(crate) fn on(&self, now: &RideState) -> RideState {
+        let plus = |now: Vec3, after: Vec3, before: Vec3| {
+            Vec3::new(
+                now.x + after.x - before.x,
+                now.y + after.y - before.y,
+                now.z + after.z - before.z,
+            )
+        };
+        let (before, after) = (&self.before, &self.after);
+        RideState {
+            position: plus(now.position, after.position, before.position),
+            velocity: plus(now.velocity, after.velocity, before.velocity),
+            heading: now.heading + after.heading - before.heading,
+            ..*now
+        }
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         self.to_proto().encode_to_vec()
     }
@@ -48,6 +79,8 @@ impl Push {
             seen: self.seen.0,
             at: Some(state_to_place(&self.after)),
             velocity: Some(to_point(self.after.velocity)),
+            at_before: Some(state_to_place(&self.before)),
+            velocity_before: Some(to_point(self.before.velocity)),
         }
     }
 
@@ -57,6 +90,10 @@ impl Push {
             target: EntityId(from.target),
             decided: Tick(from.decided),
             seen: Tick(from.seen),
+            before: RideState {
+                velocity: from_point(from.velocity_before)?,
+                ..from_place(from.at_before?)?
+            },
             after: RideState {
                 velocity: from_point(from.velocity)?,
                 ..from_place(from.at?)?
@@ -73,6 +110,8 @@ pub(crate) struct Abroad {
     pub(crate) at: Placed,
     /// One tick before.
     pub(crate) was: Vec3,
+    /// Where it would be without what this zone did to it and it does not show yet.
+    pub(crate) unpushed: RideState,
 }
 
 /// What a ride takes along to another zone: `CarryPending` and `CarryPush` of the model.
@@ -116,43 +155,83 @@ impl Met {
     }
 }
 
-/// The key is two rides: the first one is of this zone.
+/// By two rides.
 type Pairs<T> = BTreeMap<(EntityId, EntityId), T>;
 
 /// The variables of the model, for every pair. The ride with the lowest ID is `a` there, and the other one is `b`.
 #[derive(Default)]
 pub(crate) struct Contacts {
-    /// By `a` and `b`: the push of `b` that has no answer yet.
+    /// By `b` and `a`: the push of `b` that has no answer yet.
     pending: Pairs<Push>,
-    /// By `a` and `b`: the states of `b` from before this tick decide nothing.
-    after: Pairs<Tick>,
+    /// By `b`: its states from before this tick decide nothing.
+    after: BTreeMap<EntityId, Tick>,
+    /// By `a` and `b`: the same for the two of them, which goes with `a` to its next zone.
+    both_after: Pairs<Tick>,
     /// By `b` and `a`: the last push that `b` took.
     last: Pairs<Tick>,
     unsent: Vec<Push>,
+    /// The rides of other zones that this one pushed, until they show it.
+    guesses: BTreeMap<EntityId, Placed>,
 }
 
 impl Contacts {
-    /// Whether a state that the zone of `b` showed at `seen` may decide something.
+    /// Whether a state of `b` that its zone showed at `seen` may decide something between the two. Until a push shows in
+    /// it, other rides than the one that pushed go by [`Self::guess`], or wait if there is none.
     pub(crate) fn can_decide(&self, a: EntityId, b: EntityId, seen: Tick) -> bool {
-        let new = |key| self.after.get(&key).is_none_or(|&after| seen >= after);
-        !self.pending.contains_key(&(a, b)) && new((a, b)) && new((ANYONE, b))
+        !self.pending.contains_key(&(b, a))
+            && self
+                .both_after
+                .get(&(a, b))
+                .is_none_or(|&after| seen >= after)
+            && (self.guesses.contains_key(&b) || self.shows_all(b, seen))
+    }
+
+    /// Whether a state of `b` that its zone showed at `seen` has every push that this zone decided.
+    fn shows_all(&self, b: EntityId, seen: Tick) -> bool {
+        all_of(&self.pending, b).next().is_none()
+            && self.after.get(&b).is_none_or(|&after| seen >= after)
+    }
+
+    /// Where a ride is that this zone pushed, as long as its own zone, which showed it last at `seen`, does not know yet.
+    pub(crate) fn guess(&mut self, b: EntityId, seen: Tick) -> Option<Placed> {
+        if self.shows_all(b, seen) {
+            self.guesses.remove(&b);
+        }
+        self.guesses.get(&b).copied()
+    }
+
+    /// One tick of the rides that this zone pushed. Without it, whoever drives behind the one that pushed would hit
+    /// them where they were.
+    pub(crate) fn slide(&mut self, world: &World) {
+        for guess in self.guesses.values_mut() {
+            slide(world, guess);
+        }
+    }
+
+    fn look_after(&mut self, b: EntityId, tick: Tick) {
+        let after = self.after.entry(b).or_insert(tick);
+        *after = tick.max(*after);
+    }
+
+    pub(crate) fn guess_from(&mut self, b: EntityId, at: Placed) {
+        self.guesses.insert(b, at);
     }
 
     pub(crate) fn decide(&mut self, push: Push) {
-        self.pending.insert((push.by, push.target), push);
+        self.pending.insert((push.target, push.by), push);
         self.unsent.push(push);
     }
 
     /// Two rides of this zone ran into each other at `tick`. If one of them leaves, it is over for both all the same.
     pub(crate) fn decided_here(&mut self, a: EntityId, b: EntityId, tick: Tick) {
-        self.after.insert((a, b), tick);
+        self.both_after.insert((a, b), tick);
         self.last.insert((b, a), tick);
     }
 
     /// The pushes to send, but for those that need it no more.
     pub(crate) fn take_unsent(&mut self) -> Vec<Push> {
         let mut unsent = std::mem::take(&mut self.unsent);
-        unsent.retain(|push| self.pending.get(&(push.by, push.target)) == Some(push));
+        unsent.retain(|push| self.pending.get(&(push.target, push.by)) == Some(push));
         unsent
     }
 
@@ -164,10 +243,12 @@ impl Contacts {
 
     /// `Hear` of the model, at `now`.
     pub(crate) fn hear(&mut self, push: &Push, now: Tick) {
-        let pair = (push.by, push.target);
+        let pair = (push.target, push.by);
         if self.pending.get(&pair) == Some(push) {
             self.pending.remove(&pair);
-            self.after.insert(pair, Tick(now.0 + CLOCKS_APART));
+            let after = Tick(now.0 + CLOCKS_APART);
+            self.look_after(push.target, after);
+            self.both_after.insert((push.by, push.target), after);
         }
     }
 
@@ -190,13 +271,13 @@ impl Contacts {
 
     /// The ride leaves the zone after the tick `now`. Until then, this zone knew better than any late picture of it.
     pub(crate) fn leave(&mut self, ride: EntityId, now: Tick) -> Met {
-        self.after.insert((ANYONE, ride), Tick(now.0 + 1));
+        self.look_after(ride, Tick(now.0 + 1));
+        // This zone goes on sending what it decided, and waits for the answer too: the target is still the same.
+        let pending = self.pending.values().filter(|push| push.by == ride);
         Met {
-            pending: take_all(&mut self.pending, ride)
-                .map(|(_, push)| push)
-                .collect(),
-            after: take_all(&mut self.after, ride).collect(),
-            last: take_all(&mut self.last, ride).collect(),
+            pending: pending.copied().collect(),
+            after: all_of(&self.both_after, ride).collect(),
+            last: all_of(&self.last, ride).collect(),
         }
     }
 
@@ -204,36 +285,32 @@ impl Contacts {
         for &push in &met.pending {
             self.decide(push);
         }
-        let with = |all: &[(EntityId, Tick)]| -> Vec<_> {
-            all.iter()
-                .map(|&(other, tick)| ((ride, other), tick))
-                .collect()
-        };
-        self.after.extend(with(&met.after));
-        self.last.extend(with(&met.last));
+        for &(other, tick) in &met.after {
+            self.look_after(other, tick);
+            self.both_after.insert((ride, other), tick);
+        }
+        let last = met.last.iter();
+        self.last
+            .extend(last.map(|&(other, tick)| ((ride, other), tick)));
     }
 
     /// Forgets what changes nothing any more: no state older than 250 ms is looked at, and no push older than 1 s
     /// counts.
     pub(crate) fn forget(&mut self, now: Tick) {
-        self.after.retain(|_, after| after.0 + LOOKS_BACK >= now.0);
+        let ago = |tick: &Tick| now.0.saturating_sub(tick.0);
+        self.after.retain(|_, after| ago(after) <= LOOKS_BACK);
+        let (pending, after) = (&self.pending, &self.after);
+        self.guesses
+            .retain(|&b, _| after.contains_key(&b) || all_of(pending, b).next().is_some());
+        self.both_after.retain(|_, after| ago(after) <= LOOKS_BACK);
         self.last
-            .retain(|_, last| last.0 + TOO_OLD + LOOKS_BACK >= now.0);
+            .retain(|_, last| ago(last) <= TOO_OLD + LOOKS_BACK);
     }
 }
 
-fn take_all<T: Copy>(
-    pairs: &mut Pairs<T>,
-    ride: EntityId,
-) -> impl Iterator<Item = (EntityId, T)> + use<T> {
-    let all: Vec<(EntityId, T)> = pairs
-        .range((ride, ANYONE)..=(ride, EntityId(u64::MAX)))
-        .map(|(&(_, other), &one)| (other, one))
-        .collect();
-    for &(other, _) in &all {
-        pairs.remove(&(ride, other));
-    }
-    all.into_iter()
+fn all_of<T: Copy>(pairs: &Pairs<T>, ride: EntityId) -> impl Iterator<Item = (EntityId, T)> + '_ {
+    let all = pairs.range((ride, ANYONE)..=(ride, EntityId(u64::MAX)));
+    all.map(|(&(_, other), &one)| (other, one))
 }
 
 #[cfg(test)]
@@ -246,18 +323,20 @@ mod tests {
     const B: EntityId = EntityId(2);
 
     fn push(decided: u64, seen: u64) -> Push {
+        let state = RideState {
+            kind: KindId::default(),
+            position: Vec3::default(),
+            velocity: Vec3::default(),
+            heading: 0.0,
+            lean: Lean::default(),
+        };
         Push {
             by: A,
             target: B,
             decided: Tick(decided),
             seen: Tick(seen),
-            after: RideState {
-                kind: KindId::default(),
-                position: Vec3::default(),
-                velocity: Vec3::default(),
-                heading: 0.0,
-                lean: Lean::default(),
-            },
+            before: state,
+            after: state,
         }
     }
 
@@ -293,7 +372,10 @@ mod tests {
         let (mut here, mut there) = (Contacts::default(), Contacts::default());
         here.decide(push(10, 9));
         let met = here.leave(A, Tick(10));
-        assert_eq!(here.take_unsent(), []);
+        assert!(
+            !here.can_decide(EntityId(3), B, Tick(11)),
+            "it still waits too"
+        );
         let met = Met::from_proto(&met.to_proto()).expect("it is right");
         there.come(A, &met);
         assert!(!there.can_decide(A, B, Tick(11)));
