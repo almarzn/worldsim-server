@@ -141,6 +141,14 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         }
     }
 
+    /// Tells this server from those before it: no server had this `number` or a higher one before. Rides of the traffic
+    /// only change zone if each has its own.
+    #[must_use]
+    pub fn numbered(mut self, number: u32) -> Self {
+        self.passers.lanes.server = number;
+        self
+    }
+
     /// The same store holds the lease of the zone.
     pub fn store(&mut self) -> &mut S {
         &mut self.store
@@ -254,7 +262,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             ZoneNews::MustArrive {
                 delivery,
                 message: MustArrive::Handover(edge),
-            } => self.receive(kernel, &edge.payload, delivery),
+            } => self.receive(kernel, &edge, delivery),
             ZoneNews::MustArrive {
                 delivery,
                 message: MustArrive::Hit(edge),
@@ -276,6 +284,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
             }
             ZoneNews::Passing(Passing::Ghosts(edge)) => self.see(kernel, &edge),
+            ZoneNews::Passing(Passing::Lanes(edge)) => self.passers.lanes.see(&edge),
             ZoneNews::Acknowledged(ticket) => {
                 if self.hits.acknowledged(ticket).is_some() {
                     return;
@@ -339,18 +348,18 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     }
 
     /// A handover. One that is not taken now comes again.
-    fn receive(&mut self, kernel: &mut impl Kernel, payload: &[u8], delivery: Delivery) {
+    fn receive(&mut self, kernel: &mut impl Kernel, edge: &Edge, delivery: Delivery) {
         // The store is still loading this zone, so it would load the player a second time. The two answers could not be
         // told apart.
         if !self.ready {
             return;
         }
-        if let Some(crossing) = Crossing::decode(payload) {
+        if let Some(crossing) = Crossing::decode(&edge.payload) {
             let ways = (&mut self.bus, &mut self.store);
-            self.passers.receive(ways, crossing, delivery);
+            self.passers.receive(ways, (edge.from, crossing), delivery);
             return;
         }
-        let Some(mut handover) = Handover::decode(payload) else {
+        let Some(mut handover) = Handover::decode(&edge.payload) else {
             return;
         };
         let entry = self.entries.entry(handover.entity).or_default();
@@ -675,6 +684,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         let tick = kernel.tick();
         // Those that leave now were still here in this tick.
         self.show(kernel);
+        self.passers.show_lanes(&mut self.bus, kernel);
         self.send_blows(kernel, tick);
         self.shown_by
             .retain(|_, (at, _)| tick.0.saturating_sub(at.0) < SHOWN_FOR);

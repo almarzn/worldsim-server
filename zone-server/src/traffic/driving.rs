@@ -6,7 +6,7 @@ use super::{
     STANDSTILL, TICK,
     people::People,
     rider::Rider,
-    road::{Forks, Road},
+    road::{Forks, Occupant, Road},
     seconds,
 };
 
@@ -54,16 +54,15 @@ fn leader(
     lanes: &Lanes,
     forks: &Forks,
     road: &Road,
-    riders: &[Rider],
+    rider: &Rider,
     number: usize,
 ) -> Option<(f32, f32)> {
-    let rider = &riders[number];
     let (head, mut start) = rider.head(lanes);
     let far = rider.front + horizon(rider);
     let mut nearest: Option<(f32, f32)> = None;
-    let mut consider = |rear: f32, one: usize| {
+    let mut consider = |rear: f32, one: &Occupant| {
         if nearest.is_none_or(|(best, _)| rear < best) {
-            nearest = Some((rear, riders[one].speed));
+            nearest = Some((rear, one.speed));
         }
     };
     for (index, &lane) in rider.route.iter().enumerate().skip(head) {
@@ -76,7 +75,7 @@ fn leader(
             f32::NEG_INFINITY
         };
         if let Some(one) = road.next(lane, past, number) {
-            consider(start + one.rear, one.rider);
+            consider(start + one.rear, one);
         }
         // One that took another way has not left this one yet.
         for &(other, until) in forks.beside(lane) {
@@ -86,7 +85,7 @@ fn leader(
                 .find(|one| one.rider != number && start + one.front > rider.front)
                 && one.rear < until
             {
-                consider(start + one.rear, one.rider);
+                consider(start + one.rear, one);
             }
         }
         start += lanes.lane(lane).length();
@@ -112,16 +111,18 @@ fn limit(lanes: &Lanes, rider: &Rider) -> f32 {
     limit
 }
 
+/// `closed` is how far it may go before a zone that takes nobody now, from the start of its route.
+#[expect(clippy::too_many_arguments, reason = "all that a driver looks at")]
 pub(super) fn decide(
     lanes: &Lanes,
     forks: &Forks,
     road: &Road,
     people: &People,
     blocks: &People,
-    riders: &[Rider],
+    rider: &Rider,
     number: usize,
+    closed: Option<f32>,
 ) -> Decision {
-    let rider = &riders[number];
     if rider.held {
         return Decision {
             speed: 0.0,
@@ -140,9 +141,9 @@ pub(super) fn decide(
     let creeps = held_up > PATIENCE;
 
     // Each obstacle: how far its near side is from the front, and how fast it goes.
-    let mut obstacles: [Option<(f32, f32)>; 4] = [None; 4];
+    let mut obstacles: [Option<(f32, f32)>; 5] = [None; 5];
     let mut no_farther = f32::INFINITY;
-    if let Some((rear, speed)) = leader(lanes, forks, road, riders, number) {
+    if let Some((rear, speed)) = leader(lanes, forks, road, rider, number) {
         obstacles[0] = Some((rear - rider.front, speed));
         no_farther = rear - TOUCHING;
     }
@@ -158,6 +159,11 @@ pub(super) fn decide(
     if let Some(away) = block {
         obstacles[3] = Some((away, 0.0));
         no_farther = no_farther.min(rider.front + away - TOUCHING);
+    }
+
+    if let Some(line) = closed {
+        obstacles[4] = Some((line - rider.front + STANDSTILL, 0.0));
+        no_farther = no_farther.min(line);
     }
 
     let mut most = limit(lanes, rider);

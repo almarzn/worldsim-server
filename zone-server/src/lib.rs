@@ -27,6 +27,7 @@ mod random;
 mod rides;
 mod room;
 mod server;
+mod shared_lanes;
 mod shots;
 mod simulation;
 mod slides;

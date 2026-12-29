@@ -27,23 +27,53 @@ pub struct Passer {
     pub errands: Errands,
 }
 
-/// A character on its way to another zone.
+/// What changes zone by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Goer {
+    Character(Box<Passer>),
+    /// One of the traffic, and the number of the server that it left.
+    Ride(Record, u32),
+}
+
+impl Goer {
+    /// Its record in the store.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Character(passer) => passer.encode(),
+            Self::Ride(saved, server) => ride_to_proto(saved, *server).encode_to_vec(),
+        }
+    }
+}
+
+fn ride_to_proto(saved: &Record, server: u32) -> proto::RideOfTraffic {
+    proto::RideOfTraffic {
+        saved: Some(from_record(saved)),
+        server,
+    }
+}
+
+/// A character or a ride on its way to another zone.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Crossing {
     pub(crate) entity: EntityId,
     pub(crate) epoch: Epoch,
     /// The last tick at which the zone before showed it.
     pub(crate) frozen_at: Tick,
-    pub(crate) passer: Passer,
+    pub(crate) goer: Goer,
 }
 
 impl Crossing {
     pub(crate) fn encode(&self) -> Vec<u8> {
+        let (passer, ride) = match &self.goer {
+            Goer::Character(passer) => (Some(passer.to_proto()), None),
+            Goer::Ride(saved, server) => (None, Some(ride_to_proto(saved, *server))),
+        };
         proto::Crossing {
             entity: self.entity.0,
             epoch: self.epoch.0,
             frozen_at: self.frozen_at.0,
-            passer: Some(self.passer.to_proto()),
+            passer,
+            ride,
         }
         .encode_to_vec()
     }
@@ -55,7 +85,11 @@ impl Crossing {
             entity: EntityId(from.entity),
             epoch: Epoch(from.epoch),
             frozen_at: Tick(from.frozen_at),
-            passer: Passer::from_proto(from.passer?)?,
+            goer: match (from.passer, from.ride) {
+                (Some(passer), _) => Goer::Character(Box::new(Passer::from_proto(passer)?)),
+                (None, Some(ride)) => Goer::Ride(to_record(ride.saved?)?, ride.server),
+                (None, None) => return None,
+            },
         })
     }
 }

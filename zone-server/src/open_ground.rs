@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use worldsim_core::{
-    EntityId, EntityState, Errand, Health, KindId, Lean, ShotNumber, StanceId, TICKS_PER_SECOND,
-    Tick, Universe, Vec3, Wish,
+    EntityId, EntityState, Errand, Health, KindId, Lean, LetGo, OnLane, Record, ShotNumber,
+    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish, ZoneId,
 };
 
 use crate::{
@@ -213,6 +213,26 @@ impl Kernel for OpenGround {
     }
 
     fn take_in(&mut self, _: EntityId, _: Passer) {}
+
+    fn has_in_traffic(&self, _: EntityId) -> bool {
+        false
+    }
+
+    fn lane_zones(&self) -> Vec<ZoneId> {
+        Vec::new()
+    }
+
+    fn show_lanes(&self, _: ZoneId) -> Vec<OnLane> {
+        Vec::new()
+    }
+
+    fn see_lanes(&mut self, _: ZoneId, _: bool, _: Vec<OnLane>) {}
+
+    fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)> {
+        Vec::new()
+    }
+
+    fn take_ride_in(&mut self, _: EntityId, _: &Record) {}
 
     fn used_rides(&self) -> Vec<EntityId> {
         Vec::new()

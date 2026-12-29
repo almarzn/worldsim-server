@@ -1,0 +1,182 @@
+//! The lanes that this zone shares with others: what each side shows the other of the rides there.
+//!
+//! It is `proofs/lane` in code, and [`crate::passers`] carries the rides. A ride that left stays in the way of those
+//! behind it until its new zone shows it, and a new server lets no ride leave before the other side says that it hears it.
+
+use std::collections::BTreeMap;
+
+use prost::Message;
+use worldsim_bus::{Edge, Passing, ZoneBus};
+use worldsim_core::{EntityId, OnLane, Tick, ZoneId};
+
+use crate::{Kernel, traveller::proto};
+
+/// Of whichever server of a zone, from its start on. A later one is always higher.
+type Moment = (u32, Tick);
+
+pub(crate) struct SharedLanes {
+    zone: ZoneId,
+    /// The number of this server.
+    pub(crate) server: u32,
+    /// The newest one of each zone. It counts until the next, however long that takes: `KeepLast` of the model.
+    pictures: BTreeMap<ZoneId, Picture>,
+    /// `waits` of the model.
+    gone: Vec<Gone>,
+}
+
+struct Picture {
+    at: Moment,
+    /// The newest picture that this zone had from the other one.
+    heard: Option<Moment>,
+    rides: Vec<OnLane>,
+}
+
+struct Gone {
+    ride: EntityId,
+    to: ZoneId,
+    at: OnLane,
+    /// The first tick after the other zone said that it has the ride.
+    taken: Option<Tick>,
+}
+
+/// Whether to take a ride from a server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Now,
+    /// This server has not heard that one yet.
+    Later,
+    /// It is dead, and rides of the next one may be where this ride would be.
+    Never,
+}
+
+impl SharedLanes {
+    pub(crate) fn new(zone: ZoneId) -> Self {
+        Self {
+            zone,
+            server: 0,
+            pictures: BTreeMap::new(),
+            gone: Vec::new(),
+        }
+    }
+
+    pub(crate) fn takes(&self, from: ZoneId, server: u32) -> Takes {
+        match self.pictures.get(&from).map(|picture| picture.at.0) {
+            Some(heard) if heard == server => Takes::Now,
+            Some(heard) if heard > server => Takes::Never,
+            _ => Takes::Later,
+        }
+    }
+
+    pub(crate) fn leaves(&mut self, ride: EntityId, to: ZoneId, at: OnLane) {
+        self.gone.push(Gone {
+            ride,
+            to,
+            at,
+            taken: None,
+        });
+    }
+
+    /// Pictures come late, or twice. Only a newer one counts.
+    pub(crate) fn see(&mut self, edge: &Edge) {
+        let Some(picture) = Picture::decode(&edge.payload) else {
+            return;
+        };
+        let last = self.pictures.get(&edge.from);
+        if last.is_some_and(|last| last.at >= picture.at) {
+            return;
+        }
+        self.gone.retain(|gone| {
+            let shown = gone.to == edge.from
+                && gone.taken.is_some_and(|taken| {
+                    // It heard this zone after it took the ride.
+                    let heard = picture.heard;
+                    heard.is_some_and(|heard| heard >= (self.server, taken))
+                });
+            !shown
+        });
+        self.pictures.insert(edge.from, picture);
+    }
+
+    /// Before the tick `next`, once the news are in: tells the traffic. `on_its_way` says whether no zone has said yet
+    /// that it took a ride.
+    pub(crate) fn before(
+        &mut self,
+        kernel: &mut impl Kernel,
+        next: Tick,
+        on_its_way: impl Fn(EntityId) -> bool,
+    ) {
+        for gone in &mut self.gone {
+            if gone.taken.is_none() && !on_its_way(gone.ride) {
+                gone.taken = Some(next);
+            }
+        }
+        for zone in kernel.lane_zones() {
+            let picture = self.pictures.get(&zone);
+            let heard = picture.and_then(|picture| picture.heard);
+            let open = heard.is_some_and(|(server, _)| server == self.server);
+            let shown = picture.into_iter().flat_map(|picture| &picture.rides);
+            let gone = self.gone.iter().filter(|gone| gone.to == zone);
+            let rides = shown.chain(gone.map(|gone| &gone.at)).copied().collect();
+            kernel.see_lanes(zone, open, rides);
+        }
+    }
+
+    /// After the tick. All rides that came must be in the world.
+    pub(crate) fn show(&self, bus: &mut impl ZoneBus, kernel: &impl Kernel) {
+        for to in kernel.lane_zones() {
+            let picture = Picture {
+                at: (self.server, kernel.tick()),
+                heard: self.pictures.get(&to).map(|picture| picture.at),
+                rides: kernel.show_lanes(to),
+            };
+            let edge = Edge {
+                from: self.zone,
+                to,
+                payload: picture.encode(),
+            };
+            // One too large would hold thousands of rides. It is as if it was lost, and the rides wait.
+            bus.send(Passing::Lanes(edge)).ok();
+        }
+    }
+}
+
+impl Picture {
+    fn encode(&self) -> Vec<u8> {
+        let moment = |(server, tick): Moment| proto::Moment {
+            server,
+            tick: tick.0,
+        };
+        let ride = |ride: &OnLane| proto::OnLane {
+            lane: ride.lane,
+            rear: ride.rear,
+            front: ride.front,
+            speed: ride.speed,
+        };
+        proto::Lanes {
+            at: Some(moment(self.at)),
+            heard: self.heard.map(moment),
+            rides: self.rides.iter().map(ride).collect(),
+        }
+        .encode_to_vec()
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let from = proto::Lanes::decode(bytes).ok()?;
+        let moment = |moment: proto::Moment| (moment.server, Tick(moment.tick));
+        let ride = |ride: proto::OnLane| {
+            let numbers = [ride.rear, ride.front, ride.speed];
+            let ride = OnLane {
+                lane: ride.lane,
+                rear: ride.rear,
+                front: ride.front,
+                speed: ride.speed,
+            };
+            numbers.iter().all(|it| it.is_finite()).then_some(ride)
+        };
+        Some(Self {
+            at: moment(from.at?),
+            heard: from.heard.map(moment),
+            rides: from.rides.into_iter().map(ride).collect::<Option<_>>()?,
+        })
+    }
+}

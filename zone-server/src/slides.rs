@@ -61,6 +61,15 @@ impl Slides {
         all.map(|(&number, _)| number)
     }
 
+    /// The rides with the numbers `gone`, lowest first and none of them here, have left the traffic.
+    pub(crate) fn move_up(&mut self, gone: &[usize]) {
+        let before = |number| gone.partition_point(|&one| one < number);
+        let slides = std::mem::take(&mut self.0).into_iter();
+        self.0 = slides
+            .map(|(number, slide)| (number - before(number), slide))
+            .collect();
+    }
+
     /// `hit` is where the ride was for everyone, and `after` what the crash did to it.
     pub(crate) fn knock(
         &mut self,

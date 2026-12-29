@@ -3,8 +3,9 @@
 use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
 
 use worldsim_core::{
-    Board, Driving, EntityId, EntityState, Errand, Health, KindId, Motion, Obstacle, Ride,
-    RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    Board, Driving, EntityId, EntityState, Errand, Health, KindId, LetGo, Motion, Obstacle, OnLane,
+    Ride, RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3,
+    Wish, ZoneId,
 };
 use worldsim_navigation::Lanes;
 
@@ -23,7 +24,7 @@ use crate::{
     rides::{Drives, FIRST_PARKED, RideRecord, Rides},
     shots::{LOOKS_BACK, Past, Ray, Record, nearer},
     slides::Slides,
-    traffic::{FIRST_RIDE, Following, makes_sense},
+    traffic::{Cuts, FIRST_RIDE, Following, makes_sense},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -218,6 +219,8 @@ pub struct Simulation {
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
     traffic: Option<Box<dyn Traffic>>,
+    /// The rides of the traffic, in the same order.
+    in_traffic: Vec<EntityId>,
     /// Those that a crash pushed off their lanes.
     slides: Slides,
     /// Those that stand until a player drives them.
@@ -334,6 +337,49 @@ impl Kernel for Simulation {
         }
     }
 
+    fn has_in_traffic(&self, ride: EntityId) -> bool {
+        (FIRST_RIDE..FIRST_PARKED).contains(&ride.0) && self.in_traffic.contains(&ride)
+    }
+
+    fn lane_zones(&self) -> Vec<ZoneId> {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or_else(Vec::new, |traffic| traffic.zones())
+    }
+
+    fn show_lanes(&self, zone: ZoneId) -> Vec<OnLane> {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or_else(Vec::new, |traffic| traffic.show(zone))
+    }
+
+    fn see_lanes(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>) {
+        if let Some(traffic) = &mut self.traffic {
+            traffic.see(zone, open, rides);
+        }
+    }
+
+    fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)> {
+        let Some(traffic) = &mut self.traffic else {
+            return Vec::new();
+        };
+        let gone = traffic.let_go();
+        let numbers: Vec<usize> = gone.iter().map(|one| one.number).collect();
+        self.slides.move_up(&numbers);
+        let ids: Vec<EntityId> = numbers.iter().map(|&one| self.in_traffic[one]).collect();
+        for &number in numbers.iter().rev() {
+            self.in_traffic.remove(number);
+        }
+        ids.into_iter().zip(gone).collect()
+    }
+
+    fn take_ride_in(&mut self, ride: EntityId, saved: &worldsim_core::Record) {
+        if let (Some(traffic), Some(inhabitants)) = (&mut self.traffic, &self.inhabitants)
+            && traffic.take_in(inhabitants.universe.as_ref(), saved)
+        {
+            self.in_traffic.push(ride);
+            drop(self.others.take(ride));
+        }
+    }
+
     fn used_rides(&self) -> Vec<EntityId> {
         self.parked.used()
     }
@@ -395,7 +441,9 @@ impl Kernel for Simulation {
     fn show(&mut self, tick: Tick, others: &[EntityState]) {
         for &state in others {
             // A late picture of one that has come here since.
-            if !self.has(state.id) && !self.parked.has(state.id) {
+            let here =
+                self.has(state.id) || self.parked.has(state.id) || self.has_in_traffic(state.id);
+            if !here {
                 self.others.show(tick, state);
             }
         }
@@ -442,6 +490,7 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            in_traffic: Vec::new(),
             slides: Slides::default(),
             parked: Rides::default(),
             crashes: Box::new(Boxes),
@@ -545,11 +594,21 @@ impl Simulation {
     /// universe there is nothing to ride, and the call does nothing.
     #[must_use]
     pub fn with_traffic(self, lanes: Lanes, rides: usize) -> Self {
+        self.with_traffic_in(lanes, rides, None)
+    }
+
+    /// The same, in one zone among others, where the cuts say. Rides then go on in the next zone.
+    #[must_use]
+    pub fn with_traffic_in(self, lanes: Lanes, rides: usize, zone: Option<(ZoneId, Cuts)>) -> Self {
         let Some(inhabitants) = &self.inhabitants else {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        let traffic = Following::new(universe, lanes, rides, self.world.start);
+        let start = self.world.start;
+        let traffic = match zone {
+            None => Following::new(universe, lanes, rides, start),
+            Some(zone) => Following::in_zone(universe, lanes, rides, start, zone),
+        };
         self.driven_by(Box::new(traffic))
     }
 
@@ -558,6 +617,11 @@ impl Simulation {
     pub fn driven_by(mut self, traffic: Box<dyn Traffic>) -> Self {
         // Their IDs belong to the rides now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
+        let first = FIRST_RIDE + self.numbers;
+        self.in_traffic = (first..)
+            .map(EntityId)
+            .take(traffic.states().len())
+            .collect();
         self.traffic = Some(traffic);
         self
     }
@@ -649,10 +713,8 @@ impl Simulation {
             .traffic
             .iter()
             .flat_map(|traffic| traffic.states().iter().enumerate())
-            .map(|(number, on_lane)| {
-                let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
-                (id, *self.slides.shown(number, on_lane))
-            })
+            .zip(&self.in_traffic)
+            .map(|((number, on_lane), &id)| (id, *self.slides.shown(number, on_lane)))
             .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
@@ -949,7 +1011,7 @@ impl Simulation {
             return;
         };
         for number in 0..traffic.states().len() {
-            let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
+            let id = self.in_traffic[number];
             let own = shown(traffic, &self.slides, number);
             for other in near(&own, own.state.position) {
                 let own = shown(traffic, &self.slides, number);

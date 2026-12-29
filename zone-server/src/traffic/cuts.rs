@@ -4,14 +4,17 @@
 //! leads from a junction of one zone to one of another is cut somewhere in between. Every zone works out the same cuts,
 //! from the same lanes and the same layout.
 
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use worldsim_core::{Vec3, ZoneId};
 use worldsim_navigation::{Lane, LaneId, Lanes};
 
 /// The room on each side of a cut, in meters: for the longest ride, and for the one that comes behind it. A lane without
 /// that much on both sides goes with the junctions at its ends, which are then in one zone.
-const ROOM: f32 = 15.0;
+pub(super) const ROOM: f32 = 15.0;
 /// How finely the line between two zones is looked for along a lane, in meters.
 const STEP: f32 = 1.0;
 
@@ -65,6 +68,17 @@ impl Cuts {
     #[must_use]
     pub fn part(&self, lane: LaneId) -> Part {
         self.0[lane.0 as usize]
+    }
+
+    /// The zones that share lanes with `zone`, in ascending order.
+    pub(super) fn around(&self, zone: ZoneId) -> Vec<ZoneId> {
+        let other = |part: &Part| match *part {
+            Part::Cut(from, _, to) if from == zone => Some(to),
+            Part::Cut(from, _, to) if to == zone => Some(from),
+            Part::Whole(_) | Part::Cut(..) => None,
+        };
+        let around: BTreeSet<ZoneId> = self.0.iter().filter_map(other).collect();
+        around.into_iter().collect()
     }
 }
 

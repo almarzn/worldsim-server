@@ -18,7 +18,7 @@ use worldsim_snapshots::{Lease, NatsStore, NatsStoreOptions, Store};
 use worldsim_urban_rules::Urban;
 use worldsim_world_messages::{Filter, InvalidName, Name, Timestamp};
 use worldsim_zone_server::{
-    Body, Border, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world,
+    Body, Border, Cuts, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world,
 };
 use worldsim_zones::{FixedGrid, ZoneLayout};
 
@@ -257,7 +257,7 @@ impl<'a> Held<'a> {
         let bus = nats.zone(Place::Zone(self.zone));
         Post {
             lease: self.lease,
-            border: Border::new(self.zone, layout, door, bus, self.store),
+            border: Border::new(self.zone, layout, door, bus, self.store).numbered(self.number),
         }
     }
 }
@@ -321,13 +321,15 @@ fn populate(
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
         let town = Box::new(town.patrolled(options.patrol));
         let some = |count| if nobody { 0 } else { count };
+        let cuts = zone
+            .map(|(zone, _, layout)| (zone, Cuts::new(&lanes, |place| layout.grid.owner(place))));
         let mine = zone.map(|(zone, _, layout)| (zone, layout.grid.clone()));
         simulation = simulation
             .inhabited_where(town, some(options.characters), move |place| {
                 mine.as_ref()
                     .is_none_or(|(zone, grid)| grid.owner(place) == *zone)
             })
-            .with_traffic(lanes, some(options.traffic))
+            .with_traffic_in(lanes, some(options.traffic), cuts)
             .with_rides_where(some(options.rides), |place| {
                 zone.is_none_or(|(zone, _, layout)| layout.grid.owner(place) == zone)
             })

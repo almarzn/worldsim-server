@@ -21,7 +21,39 @@ message Crossing {
   uint64 epoch = 2;
   // The last tick at which the zone before showed it.
   uint64 frozen_at = 3;
+  // One of these two. A server too old to know the second does not answer, so it comes again.
   Passer passer = 6;
+  RideOfTraffic ride = 7;
+}
+
+// A ride of the traffic that changes zone, as the traffic tells it. This is also its record in the store, which only keeps
+// a second copy from coming in: a new server makes new rides.
+message RideOfTraffic {
+  Record saved = 1;
+  // The number of the server that it left.
+  uint32 server = 2;
+}
+
+// What a zone shows of the lanes that lead to it from another one, 20 times per second.
+message Lanes {
+  Moment at = 1;
+  // The newest of these that it had from the other zone.
+  optional Moment heard = 2;
+  repeated OnLane rides = 3;
+}
+
+// A tick of one server. Each new server has a higher number.
+message Moment {
+  uint32 server = 1;
+  uint64 tick = 2;
+}
+
+message OnLane {
+  uint32 lane = 1;
+  // In meters from the start of the lane.
+  float rear = 2;
+  float front = 3;
+  float speed = 4;
 }
 
 // All that a zone knows of a character. This is also its record in the store, from the first time that it changes zone.
