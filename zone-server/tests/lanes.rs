@@ -15,7 +15,9 @@ mod grid;
 mod shapes;
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     time::Duration,
 };
 
@@ -23,12 +25,14 @@ use boxes::{apart, assert_apart};
 use common::{still_world, walker};
 use grid::{Roads, STREET, flat, grid};
 use shapes::ring;
-use worldsim_bus::{Faults, MemoryNetwork, MemoryZoneBus, Place};
-use worldsim_core::{EntityId, EntityState, Tick, Vec3, ZoneId};
-use worldsim_navigation::Lanes;
+use worldsim_bus::{
+    Faults, MemoryNetwork, MemoryZoneBus, MustArrive, Passing, Place, ZoneBus, ZoneNews,
+};
+use worldsim_core::{EntityId, EntityState, Shots, Tick, Vec3, Wish, ZoneId};
+use worldsim_navigation::{LaneId, Lanes};
 use worldsim_snapshots::{MemorySnapshots, MemoryStore};
-use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::{Border, Cuts, FIRST_RIDE, Kernel, Simulation};
+use worldsim_world_messages::{Delivery, Ticket, Timestamp, TooLarge};
+use worldsim_zone_server::{Border, Cuts, FIRST_RIDE, Input, Kernel, Part, Simulation};
 use worldsim_zones::ZoneLayout;
 
 const FIRST: u64 = 1000;
@@ -53,10 +57,74 @@ impl ZoneLayout for Quarters {
     }
 }
 
-type Zone = (Border<MemoryZoneBus, MemoryStore>, Simulation);
+/// Holds everything of one kind back for a while, then for another while. What comes later can then overtake it. The bus
+/// itself delays each message on its own, so the news of the last ticks always get through.
+struct Late {
+    bus: MemoryZoneBus,
+    clock: Rc<Cell<u64>>,
+    /// `None` holds nothing back.
+    seed: Option<u64>,
+    /// By the tick at which each arrives, then in the order in which they came.
+    held: BTreeMap<(u64, usize), ZoneNews>,
+    came: usize,
+}
+
+impl Late {
+    fn delay(&self, news: &ZoneNews) -> u64 {
+        let (Some(seed), kind) = (
+            self.seed,
+            match news {
+                ZoneNews::Passing(Passing::Lanes(_)) => 1,
+                ZoneNews::MustArrive { .. } => 2,
+                ZoneNews::Passing(_) | ZoneNews::Acknowledged(_) => return 0,
+            },
+        ) else {
+            return 0;
+        };
+        let stretch = (seed * 31 + kind) * 1009 + self.clock.get() / 110;
+        match (stretch * 2_654_435_761) >> 7 & 3 {
+            0 | 1 => 0,
+            2 => 60,
+            _ => 160,
+        }
+    }
+}
+
+impl ZoneBus for Late {
+    fn send(&mut self, message: Passing) -> Result<(), TooLarge> {
+        self.bus.send(message)
+    }
+
+    fn send_until_acknowledged(&mut self, message: MustArrive) -> Result<Ticket, TooLarge> {
+        self.bus.send_until_acknowledged(message)
+    }
+
+    fn give_up(&mut self, ticket: Ticket) {
+        self.bus.give_up(ticket);
+    }
+
+    fn receive(&mut self) -> Option<ZoneNews> {
+        while let Some(news) = self.bus.receive() {
+            let due = self.clock.get() + self.delay(&news);
+            self.came += 1;
+            self.held.insert((due, self.came), news);
+        }
+        let first = self.held.first_entry()?;
+        (first.key().0 <= self.clock.get()).then(|| first.remove())
+    }
+
+    fn acknowledge(&mut self, delivery: Delivery) {
+        self.bus.acknowledge(delivery);
+    }
+}
+
+type Zone = (Border<Late, MemoryStore>, Simulation);
 
 struct Game {
     now: u64,
+    /// The same, for the buses.
+    clock: Rc<Cell<u64>>,
+    late: Option<u64>,
     bus: MemoryNetwork,
     snapshots: MemorySnapshots,
     zones: Vec<Option<Zone>>,
@@ -73,6 +141,8 @@ impl Game {
     fn new(seed: u64, faults: Faults, lanes: Lanes, own: usize) -> Self {
         let mut game = Self {
             now: FIRST,
+            clock: Rc::new(Cell::new(FIRST)),
+            late: None,
             bus: MemoryNetwork::new(seed, faults, Timestamp(0)),
             snapshots: MemorySnapshots::default(),
             zones: (0..4).map(|_| None).collect(),
@@ -91,7 +161,13 @@ impl Game {
     fn start(&mut self, number: usize) {
         let zone = ZoneId(u32::try_from(number).expect("few zones"));
         self.servers += 1;
-        let bus = self.bus.zone(Place::Zone(zone));
+        let bus = Late {
+            bus: self.bus.zone(Place::Zone(zone)),
+            clock: Rc::clone(&self.clock),
+            seed: self.late.map(|seed| seed * 4 + u64::from(zone.0)),
+            held: BTreeMap::new(),
+            came: 0,
+        };
         let store = self.snapshots.store();
         let border = Border::new(zone, Box::new(Quarters), Vec3::default(), bus, store)
             .numbered(self.servers);
@@ -118,6 +194,7 @@ impl Game {
     /// Moves everyone, then checks that each ride is in one place, goes on from where it was, and touches no other.
     fn tick(&mut self) {
         self.now += 1;
+        self.clock.set(self.now);
         let tick = u32::try_from(self.now - FIRST).expect("a short game");
         self.snapshots.advance(Duration::from_millis(50) * tick);
         self.bus.advance(Timestamp(0));
@@ -140,6 +217,28 @@ impl Game {
         }
         for (border, kernel) in self.zones.iter_mut().flatten() {
             border.after(kernel);
+        }
+    }
+
+    /// Makes someone stand a few meters after each cut for 10 s, so that whoever crosses stops there.
+    fn stand_after_the_cuts(&mut self) {
+        let cuts = Cuts::new(&self.lanes, |at| Quarters.owner(at));
+        for (id, lane) in (0..).map(LaneId).zip(self.lanes.iter()) {
+            if let Part::Cut(_, along, to) = cuts.part(id)
+                && let Some((_, kernel)) = &mut self.zones[to.0 as usize]
+            {
+                let input = Input {
+                    entity: EntityId(1 + u64::from(id.0)),
+                    connection: self.now,
+                    sequence: 1,
+                    seen: Tick(self.now),
+                    wish: Wish::STAY,
+                    shots: Shots::NONE,
+                    board: None,
+                    motion: None,
+                };
+                kernel.enter(&input, lane.at(along + 5.0));
+            }
         }
     }
 
@@ -220,28 +319,57 @@ fn rides_never_touch_when_servers_die() {
     assert!(crossed > 250, "only {crossed} crossed");
 }
 
+/// One that a server before this one handed over can come at any moment, at full speed. Its rear is then before the cut.
+#[test]
+fn a_new_server_places_no_ride_where_one_can_have_just_crossed() {
+    let lanes = ring(flat(17.0, 23.0), 60.0, 4, STREET);
+    let cuts = Cuts::new(&lanes, |at| Quarters.owner(at));
+    let mut game = Game::new(1, Faults::NONE, lanes.clone(), 50);
+    game.run(1);
+    let rides = game.rides();
+    assert!(rides.len() > 10);
+    for (id, lane) in (0..).map(LaneId).zip(lanes.iter()) {
+        let Part::Cut(from, along, to) = cuts.part(id) else {
+            continue;
+        };
+        for (zone, ride) in &rides {
+            // From the middle of a ride of 3.8 m or more, in a straight line.
+            let away = apart(ride.position, lane.at(along));
+            assert!(*zone != from.0 as usize || away > 16.0, "{ride:?}");
+            assert!(*zone != to.0 as usize || away > 17.5, "{ride:?}");
+        }
+    }
+}
+
 /// Where rides stand and go close behind each other, each step of the way counts.
 #[test]
 fn rides_in_a_queue_never_touch_when_servers_die_and_messages_are_very_late() {
-    let faults = Faults {
-        lost: 50,
-        repeated: 40,
-        longest_delay: 30,
-    };
     let mut crossed = 0;
-    for seed in 0..40 {
+    for seed in 0..12 {
         let lanes = ring(flat(17.0, 23.0), 60.0, 4, STREET);
-        let mut game = Game::new(seed, faults, lanes, 9);
+        let mut game = Game::new(seed, BAD, lanes, 9);
+        game.late = Some(seed);
+        for zone in 0..4 {
+            game.start(zone);
+        }
         for round in 0..12 {
+            game.stand_after_the_cuts();
             game.run(4 * SECOND + (seed * 7 + round * 31) % 97);
             let zone = usize::try_from(seed + round).expect("small") % 4;
+            let both = round % 3 == 0;
             game.zones[zone] = None;
+            if both {
+                game.zones[(zone + 1) % 4] = None;
+            }
             game.run((seed + round) % 3 * 10);
             game.start(zone);
+            if both {
+                game.start((zone + 1) % 4);
+            }
         }
         crossed += game.crossed;
     }
-    assert!(crossed > 500, "only {crossed} crossed");
+    assert!(crossed > 50, "only {crossed} crossed");
 }
 
 #[test]

@@ -195,3 +195,80 @@ impl Picture {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: ZoneId = ZoneId(0);
+    const NEXT: ZoneId = ZoneId(1);
+    const RIDE: OnLane = OnLane {
+        lane: 3,
+        rear: 28.0,
+        front: 32.0,
+        speed: 5.0,
+    };
+
+    fn see(lanes: &mut SharedLanes, at: Moment, heard: Option<Moment>, rides: &[OnLane]) {
+        let rides = rides.to_vec();
+        let payload = Picture { at, heard, rides }.encode();
+        lanes.see(&Edge {
+            from: NEXT,
+            to: HERE,
+            payload,
+        });
+    }
+
+    fn server(number: u32) -> SharedLanes {
+        let mut lanes = SharedLanes::new(HERE);
+        lanes.server = number;
+        lanes
+    }
+
+    #[test]
+    fn an_older_picture_changes_nothing() {
+        let mut lanes = server(5);
+        see(&mut lanes, (4, Tick(20)), None, &[RIDE]);
+        see(&mut lanes, (4, Tick(19)), None, &[]);
+        see(&mut lanes, (3, Tick(30)), None, &[]);
+        assert_eq!(lanes.pictures[&NEXT].rides, [RIDE]);
+        see(&mut lanes, (4, Tick(21)), None, &[]);
+        assert_eq!(lanes.pictures[&NEXT].rides, []);
+    }
+
+    /// `broken-take-at-once` of the model, with a picture that a server made before it died.
+    #[test]
+    fn a_new_server_takes_a_ride_only_from_one_that_heard_it() {
+        let mut lanes = server(5);
+        assert!(lanes.takes(NEXT, 4) == Takes::Later);
+        see(&mut lanes, (4, Tick(20)), Some((3, Tick(9))), &[]);
+        assert!(lanes.takes(NEXT, 4) == Takes::Later);
+        see(&mut lanes, (4, Tick(21)), Some((5, Tick(20))), &[]);
+        assert!(lanes.takes(NEXT, 4) == Takes::Now);
+    }
+
+    /// `broken-unheard` of the model.
+    #[test]
+    fn a_ride_of_a_server_with_a_successor_is_never_taken() {
+        let mut lanes = server(3);
+        see(&mut lanes, (4, Tick(20)), Some((3, Tick(9))), &[]);
+        assert!(lanes.takes(NEXT, 4) == Takes::Now);
+        see(&mut lanes, (6, Tick(21)), None, &[]);
+        assert!(lanes.takes(NEXT, 4) == Takes::Never);
+        assert!(lanes.takes(NEXT, 6) == Takes::Later);
+    }
+
+    /// `broken-until-answer` of the model.
+    #[test]
+    fn a_ride_that_left_is_in_the_way_until_the_other_side_shows_what_became_of_it() {
+        let mut lanes = server(3);
+        lanes.leaves(EntityId(1), NEXT, RIDE);
+        see(&mut lanes, (4, Tick(20)), Some((3, Tick(19))), &[]);
+        assert_eq!(lanes.gone.len(), 1, "it is on its way");
+        lanes.gone[0].taken = Some(Tick(22));
+        see(&mut lanes, (4, Tick(21)), Some((3, Tick(21))), &[]);
+        assert_eq!(lanes.gone.len(), 1, "that picture can be from before");
+        see(&mut lanes, (4, Tick(23)), Some((3, Tick(22))), &[]);
+        assert_eq!(lanes.gone.len(), 0);
+    }
+}

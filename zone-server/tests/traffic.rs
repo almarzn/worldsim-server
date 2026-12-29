@@ -21,9 +21,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use boxes::{apart, assert_apart, overlap};
+use boxes::{apart, assert_apart};
 use common::walker;
-use grid::{Roads, STREET, TOP_SPEED, WIDTH, flat, length_of};
+use grid::{Roads, STREET, TOP_SPEED, flat, length_of};
 use shapes::{fork, ring, street, two_rings};
 use worldsim_core::{
     Ability, Character, EntityId, EntityState, KindId, Ride, Shots, Signs, StanceId, Tick, Traffic,

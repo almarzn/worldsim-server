@@ -1,5 +1,6 @@
 //! Small made-up lanes, each for one thing to check.
 
+#![allow(dead_code, reason = "each user takes a part of it")]
 #![allow(clippy::expect_used, reason = "made-up lanes that are wrong fail")]
 
 use std::f32::consts::TAU;
