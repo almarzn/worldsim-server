@@ -2,6 +2,7 @@
 //! groups inside groups, several tasks per state, conditions, events and failures.
 
 use crate::common::{Random, inside, scored_by};
+use worldsim_core::Keep;
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, Condition, FactId, Facts, Input, Pick, Run, Saved, Score, StateDef, Status, TaskId, Tasks,
@@ -179,7 +180,7 @@ impl Record {
     /// when `tree` cannot resume the character. Also returns whether it could.
     fn load(&self, tree: &Tree) -> (Life, Life, bool) {
         let (mut life, mut twin) = (self.life.clone(), self.twin.clone());
-        let restored = tree.restore(&self.saved);
+        let restored = tree.restore(&Saved::found(self.saved.keep().as_ref()).unwrap());
         let resumes = restored.is_ok();
         if !resumes {
             twin.run = Run::default();

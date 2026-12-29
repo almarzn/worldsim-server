@@ -1,6 +1,7 @@
 //! A tiny medieval universe, with horses and bows. No final behavior.
 
 mod mind;
+mod saved;
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;

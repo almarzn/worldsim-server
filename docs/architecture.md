@@ -131,6 +131,7 @@ pub trait Universe {
     fn player(&self) -> KindId;
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn resume(&self, seed: u64, saved: &Record) -> Box<dyn Character>;  // as `save` left it, on another server
     fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride, how it moves and how it is driven, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
     fn look(&self, state: &EntityState) -> LookId;          // what tells it from others of its kind
@@ -149,6 +150,7 @@ pub trait Character {
     fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
     fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
     fn seeks(&self) -> Option<Description>;                      // the kind and the look that it is searching for
+    fn save(&self, now: Tick) -> Record;                         // what it has lived through. Its seed says the rest
 }
 
 /// What drives the rides of one zone. The zone server gives them their IDs.
@@ -477,6 +479,8 @@ A group is never handed over before each member has its record. Saving everyone 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
 The AI is saved by the names of its active states and of their tasks, with the tick of its last change, the results it has not acted on yet, the sequences that the character is busy with, the conditions that have not stopped and whether they have had their turn, and the states left aside after a failure. A condition is named by its state and the state it leads to, so a new version can add others around it. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list and the name of the task there.
+
+**Written so far:** both universes save and resume their characters, as a `Record` of plain fields with numbers. The code of the tick stops there: turning a record into bytes is for the zone server (rules 9 and 20). In the tests, one that goes to another server at random moments does the same as its twin that stays, at every tick. No zone server uses it yet.
 
 **When the AI has changed** between two versions of a server, an active state may be gone, or have other tasks. The new server does not guess. It tells the universe to drop every task that the character still has, then starts that character again from the top of its AI. The character keeps its short memory. What a task did when it started can then happen a second time, since it is a new start.
 

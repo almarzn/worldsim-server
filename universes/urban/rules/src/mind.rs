@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, Driving, EntityId, EntityState, Go, KindId, LookId, Order, Places, Ride,
-    Sense, Sight, Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
+    Ability, Character, Driving, EntityId, EntityState, Go, KindId, LookId, Order, Places, Record,
+    Ride, Sense, Sight, Signs, StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Word,
 };
 
 use crate::officer::Officer;
+use crate::saved;
 use crate::{
     ARMED, BELIEVED, CALLING, CAR, CONFRONTING, ERRANDS, FIRING, FLEEING, HURRYING, OUTFITS,
     PEDESTRIAN, PLAYER, Person, Someone, TOPICS, Threat, USUAL, Urban, WEAPON_REPORTED, World,
@@ -58,6 +59,43 @@ const OUTFIT_DICE: u64 = 0x6f75_7466_6974_0001;
 const CALLER_DICE: u64 = 0x6361_6c6c_6572_0001;
 const OFFICER_DICE: u64 = 0x6f66_6669_6365_0001;
 
+impl Urban {
+    fn officer(&self, seed: u64) -> Officer {
+        Officer::new(Arc::clone(&self.force), seed)
+    }
+
+    fn townsperson(&self, seed: u64) -> Townsperson {
+        let mut dice = Dice(seed);
+        // Few are brave: about one in six is above what it takes to stand up to a weapon.
+        let courage = dice.roll().powi(4);
+        let health = FRAILEST + (1.0 - FRAILEST) * dice.roll();
+        let memories = &self.world.memories;
+        let retention = memories[usize::from(dice.next()) % memories.len()];
+        let stroll = STROLL_SPEED + STROLL_SPREAD * dice.roll();
+        Townsperson {
+            world: Arc::clone(&self.world),
+            person: Person {
+                memory: Memory::new(retention),
+                rumors: Memory::new(retention),
+                courage,
+                health,
+            },
+            health,
+            stroll,
+            screams: Places::default(),
+            run: Run::default(),
+            witness: Witness {
+                caller: Dice(seed ^ CALLER_DICE).roll() < CALLERS,
+                seen: BTreeMap::new(),
+                last_weapon: None,
+                calling_since: None,
+            },
+            confronting: false,
+            words: Words::default(),
+        }
+    }
+}
+
 impl Universe for Urban {
     fn player(&self) -> KindId {
         PLAYER
@@ -78,36 +116,25 @@ impl Universe for Urban {
 
     fn character(&self, seed: u64) -> Box<dyn Character> {
         if Dice(seed ^ OFFICER_DICE).next() % 100 < u16::from(self.officers) {
-            return Box::new(Officer::new(Arc::clone(&self.force), seed));
+            Box::new(self.officer(seed))
+        } else {
+            Box::new(self.townsperson(seed))
         }
-        let mut dice = Dice(seed);
-        // Few are brave: about one in six is above what it takes to stand up to a weapon.
-        let courage = dice.roll().powi(4);
-        let health = FRAILEST + (1.0 - FRAILEST) * dice.roll();
-        let memories = &self.world.memories;
-        let retention = memories[usize::from(dice.next()) % memories.len()];
-        let stroll = STROLL_SPEED + STROLL_SPREAD * dice.roll();
-        Box::new(Townsperson {
-            world: Arc::clone(&self.world),
-            person: Person {
-                memory: Memory::new(retention),
-                rumors: Memory::new(retention),
-                courage,
-                health,
-            },
-            health,
-            stroll,
-            screams: Places::default(),
-            run: Run::default(),
-            witness: Witness {
-                caller: Dice(seed ^ CALLER_DICE).roll() < CALLERS,
-                seen: BTreeMap::new(),
-                last_weapon: None,
-                calling_since: None,
-            },
-            confronting: false,
-            words: Words::default(),
-        })
+    }
+
+    // The record says what it is, whatever the share of officers is by now.
+    fn resume(&self, seed: u64, saved: &Record) -> Box<dyn Character> {
+        if let Some(lived) = saved.get(saved::OFFICER).flatten()
+            && let Some(officer) = self.officer(seed).recall(&lived)
+        {
+            return Box::new(officer);
+        }
+        if let Some(lived) = saved.get(saved::TOWNSPERSON).flatten()
+            && let Some(person) = self.townsperson(seed).recall(&lived)
+        {
+            return Box::new(person);
+        }
+        self.character(seed)
     }
 
     fn look(&self, state: &EntityState) -> LookId {
@@ -222,38 +249,38 @@ impl Dice {
     }
 }
 
-struct Townsperson {
-    world: Arc<World>,
-    person: Person,
+pub(crate) struct Townsperson {
+    pub(crate) world: Arc<World>,
+    pub(crate) person: Person,
     /// What it was born with. The body's health lowers it.
     health: f32,
     /// Its own pace.
     stroll: f32,
     /// Where the screams came from when it began to hurry. It keeps to them, because each new one
-    /// would turn it around, and in a panic they come from everywhere. Whoever saves a character
-    /// saves these too, since a resumed task does not note them again.
-    screams: Places,
-    run: Run,
-    witness: Witness,
+    /// would turn it around, and in a panic they come from everywhere. A resumed task does
+    /// not note them again, so they are saved.
+    pub(crate) screams: Places,
+    pub(crate) run: Run,
+    pub(crate) witness: Witness,
     /// Its last order stood up to a weapon.
-    confronting: bool,
+    pub(crate) confronting: bool,
     words: Words,
 }
 
 /// What it takes to report the weapons that one has seen.
-struct Witness {
+pub(crate) struct Witness {
     /// The kind to call.
     caller: bool,
     /// Each one that it remembers with a weapon. Freed with the memory, so it holds no more.
-    seen: BTreeMap<Someone, Seen>,
+    pub(crate) seen: BTreeMap<Someone, Seen>,
     /// When it last saw any weapon.
-    last_weapon: Option<Tick>,
-    calling_since: Option<Tick>,
+    pub(crate) last_weapon: Option<Tick>,
+    pub(crate) calling_since: Option<Tick>,
 }
 
-struct Seen {
-    sight: Sight,
-    reported: bool,
+pub(crate) struct Seen {
+    pub(crate) sight: Sight,
+    pub(crate) reported: bool,
 }
 
 impl Witness {
@@ -278,6 +305,10 @@ impl Witness {
 impl Character for Townsperson {
     fn kind(&self) -> KindId {
         PEDESTRIAN
+    }
+
+    fn save(&self, now: Tick) -> Record {
+        self.remember(now)
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
