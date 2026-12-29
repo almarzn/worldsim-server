@@ -282,6 +282,11 @@ impl Contacts {
     }
 
     pub(crate) fn come(&mut self, ride: EntityId, met: &Met) {
+        // This zone's guess of a ride does not have what this one did to it elsewhere.
+        let pushed = met.pending.iter().map(|push| push.target);
+        for b in pushed.chain(met.after.iter().map(|&(b, _)| b)) {
+            self.guesses.remove(&b);
+        }
         for &push in &met.pending {
             self.decide(push);
         }
@@ -295,14 +300,15 @@ impl Contacts {
     }
 
     /// Forgets what changes nothing any more: no state older than 250 ms is looked at, and no push older than 1 s
-    /// counts.
+    /// counts. What a ride pushed is kept as long, for the guess of the zone that it goes to.
     pub(crate) fn forget(&mut self, now: Tick) {
         let ago = |tick: &Tick| now.0.saturating_sub(tick.0);
         self.after.retain(|_, after| ago(after) <= LOOKS_BACK);
         let (pending, after) = (&self.pending, &self.after);
         self.guesses
             .retain(|&b, _| after.contains_key(&b) || all_of(pending, b).next().is_some());
-        self.both_after.retain(|_, after| ago(after) <= LOOKS_BACK);
+        self.both_after
+            .retain(|_, after| ago(after) <= TOO_OLD + LOOKS_BACK);
         self.last
             .retain(|_, last| ago(last) <= TOO_OLD + LOOKS_BACK);
     }
@@ -403,6 +409,27 @@ mod tests {
         // A late picture of it from before it was here.
         assert!(!here.can_decide(A, B, Tick(12)));
         assert!(here.can_decide(A, B, Tick(13)));
+    }
+
+    /// `broken-keeps-guess` of `proofs/pile-up`. It pushed the other ride elsewhere, and this zone's guess does not know.
+    #[test]
+    fn a_guess_goes_when_a_ride_comes_that_pushed_the_same_one() {
+        let other = EntityId(3);
+        for answered in [false, true] {
+            let (mut here, mut there) = (Contacts::default(), Contacts::default());
+            here.decide(push(10, 9));
+            there.decide(Push {
+                by: other,
+                ..push(10, 9)
+            });
+            there.guess_from(B, at(0.0, 0.0, 1.0, 0.0));
+            if answered {
+                here.hear(&push(10, 9), Tick(12));
+            }
+            there.come(A, &here.leave(A, Tick(13)));
+            assert!(!there.can_decide(A, B, Tick(20)), "answered: {answered}");
+            assert!(there.guess(B, Tick(20)).is_none());
+        }
     }
 
     /// `broken-loaded-takes-old` of the model.

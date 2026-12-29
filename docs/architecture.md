@@ -352,7 +352,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - A character has no record, but it never leaves its server either. So its zone answers a hit on one that is not there any more.
 - A hit older than 5 s is answered, but takes no health: the target may have gone out and got up since. The model has no clock: for it, such a hit was dealt with.
 
-**Ghosts, as written so far.** At each tick, a zone tells each neighbor about its entities within 150 m of the line or beyond it: someone who crosses stays with its zone for 75 m more, and must see from there as far as a shot goes. A player there can hit them, characters notice them, and the traffic brakes for those on foot. They are not simulated. A zone keeps the pictures of each ghost for 250 ms, apart from those of all others, so a message that is lost or late hides nobody else. One that is not shown for 250 ms is gone. With 2,500 players on each side within 140 m of the line, showing them, taking those of the other side and keeping the players took 1.7 ms per tick in all (half of the ticks, two zones in one program without NATS).
+**Ghosts, as written so far.** At each tick, a zone tells each neighbor about its entities within 150 m of the line or beyond it: someone who crosses stays with its zone for 75 m more, and must see from there as far as a shot goes. A player there can hit them, characters notice them, and the traffic brakes for those on foot. They are not simulated, but for a ride that this zone just pushed: see [Crashes](#crashes). A zone keeps the pictures of each ghost for 250 ms, apart from those of all others, so a message that is lost or late hides nobody else. One that is not shown for 250 ms is gone. With 2,500 players on each side within 140 m of the line, showing them, taking those of the other side and keeping the players took 1.7 ms per tick in all (half of the ticks, two zones in one program without NATS).
 
 What ghosts do not do yet:
 
@@ -719,7 +719,7 @@ A ride at 30 m/s goes 3 m while a packet makes the round trip in 100 ms. So driv
 
 **Late packets are not cheating.** Each driver has a bank of time that gains one tick per tick, up to 10. A motion costs the time that the ride needs for it at 110% of its top speed. Several motions that arrive together after a gap are paid from the bank, and nobody goes faster than the limit for long. A ride whose driver says nothing for 500 ms stands, and may then go on as fast as before. These are starting values.
 
-**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground or falling through the air, and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions and crashes count from the last place that the zone accepted. A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
+**Others see a late ride go on.** Motions leave at an even pace, but some ticks get none and the next one two. Shown as they come, a ride at 25 m/s would stop and jump by 1.25 m. So for up to 4 ticks without a motion, the zone shows it going on at its velocity, along the ground or falling through the air, and up to the next wall. The state does not say that this place is a guess. Shots and characters go by it as well, since it is what a shooter sees. Motions count from the last place that the zone accepted, and so do crashes, except for a ride of another zone: see [Crashes](#crashes). A motion does not say when it left, so a ride still shifts by one tick when its packets become slower or faster.
 
 **A ride may fly.** The state and the motion of a ride carry its real height, how far its front points up (pitch) and how far its left side does (roll). So everyone sees it jump, roll over and land. A few centimeters above the ground are its springs. From 50 cm on it is in the air, and the zone holds it to gravity: no higher than the slope of the last 2 m throws it at the speed that it really goes, plus 2 m/s for its springs, or 6 m/s for 1.5 s after a crash. Then it must come down. Its motions may come up to 500 ms late, as for the bank. A cheat can hang in the air for that long, but not stay there, and cannot take off from flat ground. A refusal or a crash in the air gives it no new height, or it would climb from one to the next.
 
@@ -762,22 +762,22 @@ Two clients each see the other ride a little late. If each worked out the crash 
 
 **A ride that jumps over another one does not touch it.** Boxes have a height, so two rides only crash if neither is above the other. One that lands on another is pushed off it sideways, by up to half of its width. On a slope steeper than about 18 degrees, one ride can drive into the end of another without a crash, since the boxes do not lean.
 
-**All rides of one kind have one size**, because a client only knows the kind.
+**All rides of one kind have one size**, because a client only knows the kind. So does another zone: to learn the size, it has the universe make rides until one has that kind, 1,000 at most. A kind that a universe makes more rarely than that can be missed. Then nobody of the other zone crashes with such a ride, nor brakes for it.
 
-**When two zones each own one of the rides**, the zone of the ride with the lowest ID decides for both. It pushes its own ride at once, and sends the other one's zone where the crash left that ride, until it is answered, as it does for a hit.
+**When two zones each own one of the rides**, the zone of the ride with the lowest ID decides for both. It pushes its own ride at once, and sends the other one's zone where the crash left that ride, until it is answered, as it does for a hit. When the store has no record of the ride, since nobody drove it yet, the push goes to the zone that last showed it. When no zone has shown it for 1 s, the push is dropped.
 
-1. The picture of the other ride is one or two ticks old, so the zone takes the ride to have gone on straight since then.
+1. The picture of the other ride is one or two ticks old, so the zone takes the ride to have gone on straight since then, for 250 ms at most.
 2. The push arrives a few ticks after the crash. The ride then goes to where it would be if its own zone had decided: what its driver did in between does not count.
    It may have met others on that way, so those crash with it too.
 3. After 1 s, a push is answered but moves nothing. Nobody would know where it comes from.
-4. Until its zone shows the push, a ride that was pushed goes on from there in the zone that decided too. So who drives behind hits it where it is, and not where the late picture has it.
+4. Until its zone shows the push, a ride that was pushed goes on from there in the zone that decided too. So who drives behind hits it where it is, and not where the late picture has it. If a ride comes from a third zone that pushed it too, this guess is wrong, and all wait for the next picture.
 5. When something else pushed the ride that the other zone did not see, both count: the push then changes its place and its speed by as much as the crash did.
 
 | Precaution | Without it |
 | --- | --- |
 | No other decision between the two before the answer | The ghost still shows the crash, and it counts again |
 | After the answer, only states of the ghost from then on count. The zone goes by its own clock, plus 2 ticks because clocks differ | An older state shows a crash that is over |
-| A push says which state of the other ride it was decided from. A ride ignores one from before its last push | A repeated push counts twice, and so does a new one after a server crash |
+| A push says which state of the other ride it was decided from. A ride ignores one from before the last push by the same ride | A repeated push counts twice, and so does a new one after a server crash |
 | A ride that a server loads ignores what was decided from a state before that | A late push counts again, since nobody saved which ones the ride took |
 | What is waited for goes with the ride when it changes zone, and so does the tick of its last push | The next zone decides, or takes, the same crash again |
 
@@ -792,7 +792,7 @@ The design accepts six limits:
 
 Rides of the traffic of two zones still go through each other. The traffic does brake for the rides of players in the other zone, and for those that stand there, as long as they are within 150 m of the line. The traffic does not change zone yet, so farther than that into the other zone, it neither sees nor hits them.
 
-The model is `proofs/crash`.
+The models are `proofs/crash` for two rides, and `proofs/pile-up` for several that run into the same one.
 
 ## Game mapping
 
@@ -1000,7 +1000,8 @@ Seventeen designs are already checked:
 | Level of a case | A module without a database that restarts knows how bad an open case is, however long ago it became so | Reads 4 steps back, notes every 2, down for 2, 3 restarts, 14 steps |
 | Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. The zone of the target deals with every shot, unless a crash takes it back or the target is gone for good. No hit is sent for ever. The same for a character, which the store does not know | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal. For a character: 2 shots from two zones, 1 crash of each, 1 removal |
 | Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
-| Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. When the server that decides dies, two limits are accepted, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of the deciding server or rides that part by themselves |
+| Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. The model has no clock: for it, a push that takes 1 s or more was dealt with. When the server that decides dies, two limits are accepted, and one more when the other server dies, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
+| Pile-up | When several rides run into one ride of another zone, every push counts once, and none undoes another. A zone does not decide a crash that a push it knows of has ended | 2 rides that push: 2 crashes and 1 change of zone, or 2 crashes and 1 crash of the other server, or 3 crashes in one zone |
 | Ride that crosses | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |
