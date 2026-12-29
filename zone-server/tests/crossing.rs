@@ -11,7 +11,7 @@ mod common;
 
 use std::{
     cell::Cell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -24,12 +24,26 @@ use worldsim_bus::{
 use worldsim_core::{EntityId, Shots, TICKS_PER_SECOND, Tick, Vec3, Wish, ZoneId};
 use worldsim_snapshots::{Answer, Lease, MemorySnapshots, MemoryStore, Question, Record, Store};
 use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::{Body, Border, Input, Kernel, OpenGround, Simulation, Traveller};
+use worldsim_zone_server::{
+    Area, Atlas, Body, Border, Input, Kernel, OpenGround, Simulation, Traveller,
+};
 use worldsim_zones::ZoneLayout;
 
 /// Three zones side by side, narrower than any real one so that players cross often.
-#[derive(Clone, Copy)]
-struct Strips;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Strips {
+    /// How far east the lines are, in meters. A new map moves them.
+    east: i16,
+}
+
+impl Strips {
+    fn read(map: &[u8]) -> Self {
+        let east = map.try_into().expect("a map");
+        Self {
+            east: i16::from_le_bytes(east),
+        }
+    }
+}
 
 const WIDTH: f32 = 160.0;
 const ZONES: [ZoneId; 3] = [ZoneId(0), ZoneId(1), ZoneId(2)];
@@ -46,9 +60,10 @@ const GOES_BACK_AFTER_A_CUT: u64 = GOES_BACK + 3 * TICKS_PER_SECOND;
 
 impl ZoneLayout for Strips {
     fn owner(&self, position: Vec3) -> ZoneId {
-        if position.x < -WIDTH / 2.0 {
+        let x = position.x - f32::from(self.east);
+        if x < -WIDTH / 2.0 {
             ZONES[0]
-        } else if position.x < WIDTH / 2.0 {
+        } else if x < WIDTH / 2.0 {
             ZONES[1]
         } else {
             ZONES[2]
@@ -70,6 +85,8 @@ struct Program<K> {
     store: Option<MemoryStore>,
     lease: Lease,
     zone: Option<(Border<MemoryZoneBus, MemoryStore>, K)>,
+    /// Set with the lease, and the map that it uses.
+    atlas: Option<(Atlas, Strips)>,
     /// Until this tick, it cannot reach the store.
     cut_until: u64,
 }
@@ -95,6 +112,9 @@ struct Town<K> {
     failed: bool,
     /// Whether servers can also be cut off, and not only die.
     cuts: bool,
+    /// Draws the maps, and dies too. Without it, there is only the first one.
+    coordinator: Option<MemoryStore>,
+    maps: BTreeSet<i16>,
     crossings: usize,
     homes: BTreeMap<EntityId, ZoneId>,
 }
@@ -111,9 +131,13 @@ impl<K: Kernel> Town<K> {
             screens: BTreeMap::new(),
             failed: false,
             cuts: seed % 2 == 1,
+            coordinator: None,
+            maps: BTreeSet::new(),
             crossings: 0,
             homes: BTreeMap::new(),
         };
+        let first = Strips::default().east.to_le_bytes();
+        town.snapshots.store().draw_first(&first);
         // One for each zone, and one to spare.
         for _ in 0..=ZONES.len() {
             let program = town.program();
@@ -127,6 +151,7 @@ impl<K: Kernel> Town<K> {
             store: Some(self.snapshots.store()),
             lease: Lease::new(ZONES.to_vec()),
             zone: None,
+            atlas: None,
             cut_until: 0,
         }
     }
@@ -159,11 +184,40 @@ impl<K: Kernel> Town<K> {
         let now = self.time();
         self.snapshots.advance(now);
         self.bus.advance(Timestamp(0));
+        self.draw();
         let inputs = self.inputs();
         for number in 0..self.programs.len() {
             self.run(number, now, &inputs);
         }
         self.look();
+    }
+
+    /// Draws one map after the other, as soon as the store lets it.
+    fn draw(&mut self) {
+        if self.coordinator.is_none() {
+            return;
+        }
+        let east = i16::try_from(self.random(300)).expect("small") - 150;
+        let number = self.now;
+        let Some(store) = &mut self.coordinator else {
+            return;
+        };
+        while let Some(answer) = store.answer() {
+            if let Answer::Held {
+                at,
+                drawn: Some(last),
+                ..
+            } = answer
+            {
+                store.ask(Question::Draw {
+                    after: last.number,
+                    map: east.to_le_bytes().to_vec(),
+                    now: at,
+                });
+            }
+        }
+        let zone = ZoneId(u32::MAX);
+        store.ask(Question::Hold { zone, number });
     }
 
     /// Everyone walks to one end of the world, then to the other, and tells every server.
@@ -216,8 +270,24 @@ impl<K: Kernel> Town<K> {
                 return;
             }
             let mut inputs = inputs.to_vec();
+            let (atlas, map) = program.atlas.as_mut().expect("a server with a zone");
+            if let Some(next) = atlas.turn(tick) {
+                *map = Strips::read(&next);
+                border.redraw(Box::new(*map), tick);
+                kernel.redraw(Area {
+                    owns: Box::new(|_| true),
+                    start: None,
+                    characters: 0,
+                });
+            }
             for answer in border.before(kernel, tick, &mut inputs) {
                 program.lease.hear(now, &answer);
+                if let Answer::Held {
+                    drawn: Some(drawn), ..
+                } = &answer
+                {
+                    atlas.hear(drawn);
+                }
             }
             if let Some(question) = program.lease.question(now) {
                 border.store().ask(question);
@@ -227,15 +297,23 @@ impl<K: Kernel> Town<K> {
             store.cut_off(cut);
             while let Some(answer) = store.answer() {
                 program.lease.hear(now, &answer);
+                if let Answer::Held {
+                    drawn: Some(drawn), ..
+                } = answer
+                {
+                    let (atlas, map) = Atlas::new(drawn, tick);
+                    program.atlas = Some((atlas, Strips::read(&map)));
+                }
             }
             if let Some(question) = program.lease.question(now) {
                 store.ask(question);
             }
             if let Some(zone) = program.lease.zone(now)
+                && let Some((_, map)) = program.atlas
                 && let Some(store) = program.store.take()
             {
                 let bus = self.bus.zone(Place::Zone(zone));
-                let border = Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
+                let border = Border::new(zone, Box::new(map), Vec3::default(), bus, store);
                 program.zone = Some((border, (self.new_kernel)(tick)));
             }
         }
@@ -249,10 +327,14 @@ impl<K: Kernel> Town<K> {
         } else {
             GOES_BACK
         };
+        let mut map = None;
         for program in &mut self.programs {
             let Some((border, kernel)) = &mut program.zone else {
                 continue;
             };
+            let own = program.atlas.as_ref().map(|&(_, map)| map);
+            assert_eq!(own, *map.get_or_insert(own), "two maps at once");
+            self.maps.extend(own.map(|map| map.east));
             let zone = program
                 .lease
                 .zone(TICK * u32::try_from(self.now).expect("a short run"));
@@ -330,9 +412,19 @@ fn simulation(loaded: Tick) -> Simulation {
     Simulation::new(world(&geometry, runner()), runner(), loaded)
 }
 
+/// The players walk while the lines move under them.
+fn on_moving_lines<K: Kernel>(seed: u64, new_kernel: fn(Tick) -> K) -> Town<K> {
+    let mut town = Town::new(seed, BAD, new_kernel);
+    town.coordinator = Some(town.snapshots.store());
+    town
+}
+
 /// Two minutes with a failure every 8 s on average, then 40 s for everyone to come back.
 fn with_failures<K: Kernel>(seed: u64, new_kernel: fn(Tick) -> K) -> (u64, usize) {
-    let mut town = Town::new(seed, BAD, new_kernel);
+    fail(seed, Town::new(seed, BAD, new_kernel))
+}
+
+fn fail<K: Kernel>(seed: u64, mut town: Town<K>) -> (u64, usize) {
     for _ in 0..120 * TICKS_PER_SECOND {
         if town.random(8 * TICKS_PER_SECOND) == 0 {
             town.fail();
@@ -366,6 +458,29 @@ fn a_player_walks_through_every_zone_without_a_jump() {
     }
     walks(open_ground);
     walks(simulation);
+}
+
+#[test]
+fn a_new_map_makes_nobody_jump() {
+    fn walks<K: Kernel>(seed: u64, new_kernel: fn(Tick) -> K) {
+        let mut town = on_moving_lines(seed, new_kernel);
+        for _ in 0..120 * TICKS_PER_SECOND {
+            town.tick();
+        }
+        assert!(town.maps.len() >= 11, "only {} maps", town.maps.len());
+        assert!(town.crossings > 100, "only {} crossings", town.crossings);
+    }
+    (0..6).for_each(|seed| walks(seed, open_ground));
+    walks(6, simulation);
+}
+
+#[test]
+fn nobody_is_lost_or_doubled_when_servers_fail_under_moving_lines() {
+    let run = |seed| fail(seed, on_moving_lines(seed, open_ground));
+    let crossings: usize = (0..16).map(|seed| run(seed).1).sum();
+    assert!(crossings > 500, "only {crossings} crossings");
+    assert_eq!(run(3), run(3));
+    fail(100, on_moving_lines(100, simulation));
 }
 
 #[test]
@@ -403,7 +518,13 @@ impl Pair {
     fn zone(&self, zone: ZoneId) -> Zone {
         let bus = self.bus.zone(Place::Zone(zone));
         let store = self.snapshots.store();
-        let border = Border::new(zone, Box::new(Strips), Vec3::default(), bus, store);
+        let border = Border::new(
+            zone,
+            Box::new(Strips::default()),
+            Vec3::default(),
+            bus,
+            store,
+        );
         (border, open_ground(Tick(self.now)))
     }
 
@@ -486,7 +607,13 @@ fn a_new_server_takes_nobody_before_its_own_players_are_back() {
         done: false,
     };
     let bus = pair.bus.zone(Place::Zone(ZONES[2]));
-    let border = Border::new(ZONES[2], Box::new(Strips), Vec3::default(), bus, late);
+    let border = Border::new(
+        ZONES[2],
+        Box::new(Strips::default()),
+        Vec3::default(),
+        bus,
+        late,
+    );
     let mut east = (border, open_ground(Tick(pair.now)));
     let zone_of_it = |pair: &Pair| pair.snapshots.record(WALKER).map(|record| record.zone);
     for tick in 0..200 {
@@ -511,7 +638,7 @@ fn a_late_server_still_saves_everyone_on_time() {
     let bus = bus.zone(Place::Zone(ZONES[1]));
     let mut border = Border::new(
         ZONES[1],
-        Box::new(Strips),
+        Box::new(Strips::default()),
         Vec3::default(),
         bus,
         snapshots.store(),

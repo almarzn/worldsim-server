@@ -9,10 +9,10 @@ use worldsim_bus::{Edge, MustArrive, ZoneBus};
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::{ZoneLayout, crosses_to};
 
 use crate::{
     Errands, FIRST_RIDE, Kernel, Taken,
+    ground::{Ground, MOST_LEAVING},
     inhabitants::FIRST_CHARACTER,
     passer::{Crossing, Passer},
 };
@@ -260,7 +260,7 @@ impl Passers {
         &mut self,
         (bus, store): (&mut impl ZoneBus, &mut impl Store),
         kernel: &mut impl Kernel,
-        layout: &dyn ZoneLayout,
+        ground: &Ground,
         mut errands: impl FnMut(EntityId) -> Errands,
     ) {
         let tick = kernel.tick();
@@ -279,29 +279,32 @@ impl Passers {
             .walkers()
             .map(|walker| walker.state)
             .filter(|state| is_passer(state.id))
-            .filter_map(|state| Some((state.id, crosses_to(layout, self.zone, state.position)?)))
+            .filter_map(|state| Some((state.id, ground.goes_to(state.position, tick)?)))
             .collect();
+        let mut left = 0;
         for (id, to) in crossed {
-            self.hand_over(bus, kernel, (id, to), &mut errands);
+            if left < MOST_LEAVING && self.hand_over(bus, kernel, (id, to), &mut errands) {
+                left += 1;
+            }
         }
     }
 
-    /// `CrossBorder` of the model.
+    /// `CrossBorder` of the model. Whether it left.
     fn hand_over(
         &mut self,
         bus: &mut impl ZoneBus,
         kernel: &mut impl Kernel,
         (id, to): (EntityId, ZoneId),
         errands: &mut impl FnMut(EntityId) -> Errands,
-    ) {
+    ) -> bool {
         let known = self.known.get(&id);
         if known.is_some_and(|known| known.asked.is_some()) {
-            return;
+            return false;
         }
         let epoch = known.map_or(Epoch::FIRST, |known| known.epoch).next();
         // Whoever is down stays.
         let Some(mut passer) = kernel.let_go(id) else {
-            return;
+            return false;
         };
         passer.taken = self.taken.remove(&id).unwrap_or_default();
         passer.errands = errands(id);
@@ -323,6 +326,7 @@ impl Passers {
             known.epoch = epoch;
             known.copy = Copy::Frozen(ticket);
         }
+        true
     }
 }
 

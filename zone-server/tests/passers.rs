@@ -20,7 +20,9 @@ use worldsim_core::{
 };
 use worldsim_snapshots::{Epoch, MemorySnapshots, MemoryStore, Question, Store};
 use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::{Body, Border, FIRST_CHARACTER, Input, Kernel, Passer, Simulation};
+use worldsim_zone_server::{
+    Area, Body, Border, FIRST_CHARACTER, Input, Kernel, Passer, Simulation,
+};
 use worldsim_zones::ZoneLayout;
 
 const WEST: ZoneId = ZoneId(0);
@@ -37,12 +39,17 @@ const BAD: Faults = Faults {
 };
 
 /// The line goes from south to north through the origin.
-#[derive(Clone, Copy)]
-struct Halves;
+#[derive(Clone, Copy, Default)]
+struct Halves {
+    /// The 60 m west of the line are in the east too. Their middle is nearer to the line than anyone goes before it
+    /// changes zone by itself.
+    strip: bool,
+}
 
 impl ZoneLayout for Halves {
     fn owner(&self, position: Vec3) -> ZoneId {
-        if position.x < 0.0 { WEST } else { EAST }
+        let line = if self.strip { -60.0 } else { 0.0 };
+        if position.x < line { WEST } else { EAST }
     }
 
     fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
@@ -153,6 +160,9 @@ struct Game {
     played: bool,
     /// How far the clock of each zone is ahead, in ticks.
     ahead: [u64; 2],
+    map: Halves,
+    /// What the gateways heard in the last tick, before anyone left.
+    shown: BTreeMap<EntityId, EntityState>,
     /// The hits that took health from each character, in either zone.
     hits: BTreeMap<EntityId, u32>,
 }
@@ -171,6 +181,8 @@ impl Game {
             harm: 1,
             played: true,
             ahead: [0, 0],
+            map: Halves::default(),
+            shown: BTreeMap::new(),
             hits: BTreeMap::new(),
         };
         let mut nowhere = Simulation::new(still_world(&[]), runner(), Tick(FIRST));
@@ -199,7 +211,8 @@ impl Game {
     fn start(&mut self, zone: ZoneId) {
         let bus = self.bus.zone(Place::Zone(zone));
         let store = self.snapshots.store();
-        let border = Border::new(zone, Box::new(Halves), Vec3::default(), bus, store);
+        let map = self.map;
+        let border = Border::new(zone, Box::new(map), Vec3::default(), bus, store);
         let mut world = still_world(&[]);
         world.start = Vec3::new(if zone == WEST { -20.0 } else { 20.0 }, 0.0, 0.0);
         let own = self.own[zone.0 as usize];
@@ -208,11 +221,37 @@ impl Game {
         let pacers = Box::new(Pacers { harm: self.harm });
         let mut kernel = Simulation::new(world, runner(), Tick(now))
             .numbered(self.servers)
-            .inhabited_where(pacers, own, move |at| Halves.owner(at) == zone);
+            .inhabited_where(pacers, own, move |at| map.owner(at) == zone);
         if let Some(most) = self.room {
             kernel = kernel.with_room(most);
         }
         self.zones[zone.0 as usize] = Some((border, kernel));
+    }
+
+    /// From the next tick on, the strip is in the other zone, and `own` characters live in each one.
+    fn redraw(&mut self, own: [usize; 2]) {
+        self.map.strip = !self.map.strip;
+        self.own = own;
+        let map = self.map;
+        for (zone, running) in [WEST, EAST].into_iter().zip(&mut self.zones) {
+            if let Some((border, kernel)) = running {
+                border.redraw(Box::new(map), Tick(self.now + 1));
+                kernel.redraw(Area {
+                    owns: Box::new(move |at| map.owner(at) == zone),
+                    start: Some(Vec3::new(if zone == WEST { -80.0 } else { 20.0 }, 0.0, 0.0)),
+                    characters: own[zone.0 as usize],
+                });
+            }
+        }
+    }
+
+    fn zone_of(&self, entity: EntityId) -> Option<ZoneId> {
+        let zones = [WEST, EAST].into_iter().zip(&self.zones);
+        let mut has = zones.filter(|(_, zone)| {
+            let (_, kernel) = zone.as_ref().expect("a zone");
+            kernel.walkers().any(|walker| walker.state.id == entity)
+        });
+        has.next().map(|(zone, _)| zone)
     }
 
     fn input(&self, shots: Shots) -> Input {
@@ -267,6 +306,7 @@ impl Game {
         let tick = u32::try_from(self.now - FIRST).expect("a short game");
         self.snapshots.advance(Duration::from_millis(50) * tick);
         self.bus.advance(Timestamp(0));
+        self.shown.clear();
         for (zone, ahead) in self.zones.iter_mut().zip(self.ahead) {
             let Some((border, kernel)) = zone else {
                 continue;
@@ -277,6 +317,13 @@ impl Game {
             Kernel::step(kernel, now, &inputs);
             for harm in kernel.harms() {
                 *self.hits.entry(harm.target).or_default() += 1;
+            }
+            for walker in kernel.walkers() {
+                let state = walker.state;
+                if state.id.0 >= FIRST_CHARACTER {
+                    let twice = self.shown.insert(state.id, state);
+                    assert!(twice.is_none(), "{:?} shows twice", state.id);
+                }
             }
             border.after(kernel);
         }
@@ -299,14 +346,20 @@ struct Watch {
 
 impl Watch {
     fn look(&mut self, game: &Game, longest_away: u64) {
-        for (id, state) in game.characters() {
+        for (&id, &state) in &game.shown {
             if let Some((before, at)) = self.last.get(&id) {
                 let away = game.now - at;
                 assert!(away <= longest_away, "{id:?} was away for {away} ticks");
                 let turned = state.stance.0 - before.stance.0;
-                assert!(turned <= 1, "{id:?} forgot: {before:?}, then {state:?}");
+                // One that has just appeared has not thought yet, and shows no stance of its own.
+                let is_new = before.velocity == Vec3::default() && before.stance == StanceId(0);
+                assert!(
+                    turned <= 1 || is_new && turned == 2,
+                    "{id:?} forgot: {before:?}, then {state:?}"
+                );
                 let far = (state.position.x - before.position.x).abs();
-                assert!(far < 2.0, "{id:?} jumped {far} m");
+                // One tick at 20 m/s, and an `f32` is a little off.
+                assert!(far < 1.001, "{id:?} jumped {far} m");
                 self.crossed += u32::from((before.position.x < 0.0) != (state.position.x < 0.0));
             }
             self.last.insert(id, (state, game.now));
@@ -339,6 +392,79 @@ fn whoever_changes_zone_goes_on_as_if_nothing_had_happened() {
         crossed += watch.crossed;
     }
     assert!(crossed > 500, "{crossed}");
+}
+
+/// It is less than 60 m from the line, so it would never go by itself.
+#[test]
+fn whoever_is_on_ground_given_away_goes_with_it() {
+    for seed in 0..10 {
+        let mut game = Game::new(seed, Faults::NONE, [40, 6], None);
+        game.wait(2 * SECOND);
+        let all = game.characters();
+        let on_strip = |state: &&EntityState| (-55.0..-5.0).contains(&state.position.x);
+        let mut going: Vec<EntityId> = all
+            .values()
+            .filter(on_strip)
+            .map(|state| state.id)
+            .collect();
+        going.push(SHOOTER);
+        going.retain(|&id| game.zone_of(id) == Some(WEST));
+        assert!(going.len() > 5, "seed {seed}: only {}", going.len());
+        game.redraw([40 - going.len() + 1, 6 + going.len() - 1]);
+        let mut watch = Watch::default();
+        for _ in 0..SECOND {
+            game.wait(1);
+            watch.look(&game, 4);
+            going.retain(|&id| game.zone_of(id) != Some(EAST));
+        }
+        assert_eq!(going, [], "seed {seed}");
+    }
+}
+
+/// `own` says how many live in each zone, and a new map changes that. None comes on top of those who move.
+#[test]
+fn a_zone_makes_as_many_characters_as_its_map_says() {
+    let mut game = Game::new(1, BAD, [10, 2], Some(1000));
+    game.wait(2 * SECOND);
+    let count = |game: &Game| [game.count(WEST), game.count(EAST)];
+    assert_eq!(count(&game).iter().sum::<usize>(), 12);
+    game.redraw([3, 15]);
+    for _ in 0..9 * SECOND {
+        game.wait(1);
+        assert!(count(&game).iter().sum::<usize>() <= 12);
+    }
+    game.wait(30 * SECOND);
+    assert!(game.characters().len() >= 18, "{:?}", count(&game));
+}
+
+#[test]
+fn a_ground_that_changes_hands_all_the_time_loses_and_doubles_nobody() {
+    for seed in 0..8 {
+        let mut game = Game::new(seed, BAD, [6, 6], None);
+        let mut watch = Watch::default();
+        let mut own = BTreeSet::new();
+        for number in 0..120 * SECOND {
+            if number % (10 * SECOND) == 5 * SECOND {
+                game.redraw([6, 6]);
+            }
+            game.wait(1);
+            watch.look(&game, AWAY);
+            if own.is_empty() {
+                own = game.characters().into_keys().collect();
+            }
+            // In the last ones only: whoever its server had is gone with it.
+            if seed >= 4 && number % (13 * SECOND) == 12 * SECOND {
+                let zone = if number % 2 == 0 { WEST } else { EAST };
+                game.zones[zone.0 as usize] = None;
+                game.start(zone);
+                own.clear();
+            }
+        }
+        let seen_at = |id| game.now - watch.last[id].1;
+        let lost: Vec<_> = own.iter().filter(|id| seen_at(id) > AWAY).collect();
+        assert!(lost.is_empty(), "seed {seed}: {lost:?}");
+        assert!(watch.crossed > 50, "seed {seed}: {}", watch.crossed);
+    }
 }
 
 /// Each shot aims at the character nearest to where one changes zone.

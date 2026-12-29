@@ -12,10 +12,11 @@ use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, ZoneId}
 use worldsim_network::{FromZone, ZoneEntity};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
+use worldsim_zones::ZoneLayout;
 
 use crate::{
     Blow, Drives, Errands, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,
+    ground::{Ground, MOST_LEAVING},
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
     keeper::{Arrival, Keeper, Settled, is_ride},
@@ -38,9 +39,9 @@ const MOST_ASKED: usize = 200;
 /// The players of one zone. `B` carries them to the neighbors, and `S` keeps them.
 pub struct Border<B, S> {
     zone: ZoneId,
-    layout: Box<dyn ZoneLayout>,
-    /// Whether new players appear here.
-    door: bool,
+    ground: Ground,
+    /// Where new players appear. The zone that owns it lets them in.
+    start: Vec3,
     bus: B,
     store: S,
     entries: BTreeMap<EntityId, Entry>,
@@ -126,8 +127,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         store.ask(Question::LoadAll { zone });
         Self {
             zone,
-            door: layout.owner(start) == zone,
-            layout,
+            ground: Ground::new(zone, layout),
+            start,
             bus,
             store,
             entries: BTreeMap::new(),
@@ -139,6 +140,12 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             pushes: Sending::default(),
             passers: Passers::new(zone),
         }
+    }
+
+    /// The world is split like this from the tick `now` on, in every zone. Whoever is on ground that this zone gave away
+    /// goes to its new zone, a few in each tick. Call it before [`before`](Self::before), and tell the kernel too.
+    pub fn redraw(&mut self, layout: Box<dyn ZoneLayout>, now: Tick) {
+        self.ground.redraw(layout, now);
     }
 
     /// The same store holds the lease of the zone.
@@ -228,7 +235,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 Some(Outside::Arriving(..)) | None => false,
             };
         }
-        if !self.door || !self.ready || id.0 >= FIRST_CHARACTER || *asked >= MOST_ASKED {
+        if !self.ground.owns(self.start)
+            || !self.ready
+            || id.0 >= FIRST_CHARACTER
+            || *asked >= MOST_ASKED
+        {
             return false;
         }
         let entry = self.entries.entry(id).or_default();
@@ -628,7 +639,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         let mut near: BTreeMap<ZoneId, Vec<ZoneEntity>> = BTreeMap::new();
         for walker in kernel.walkers() {
             let state = walker.state;
-            for zone in shown_to(self.layout.as_ref(), self.zone, state.position) {
+            for zone in self.ground.shown_to(state.position) {
                 near.entry(zone).or_default().push(ZoneEntity {
                     state,
                     controlled: None,
@@ -695,6 +706,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             })
             .collect();
         let mut with_driver = BTreeSet::new();
+        let mut left = 0;
         for (state, connection) in players {
             let id = state.id;
             let Some(entry) = self.entries.get_mut(&id) else {
@@ -707,14 +719,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             if entry.asked.is_some() {
                 continue;
             }
-            let layout = self.layout.as_ref();
             // To get in a ride, it goes to the zone that has the ride, or stays with it.
             let crosses = match kernel.wants(id) {
                 Some(Wanted::Here) => None,
                 Some(Wanted::Elsewhere(ride)) => self.shown_by.get(&ride).map(|&(_, zone)| zone),
-                None => crosses_to(layout, self.zone, state.position),
+                None => self.ground.goes_to(state.position, tick),
             };
-            if let Some(to) = crosses {
+            if let Some(to) = crosses
+                && left < MOST_LEAVING
+            {
                 let ride_epoch = state.aboard.map(|ride| self.rides.leaves_with(ride));
                 if ride_epoch == Some(None) {
                     // The store still writes about its ride. It takes a few milliseconds.
@@ -735,6 +748,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         drives,
                     };
                     self.hand_over(to, &handover);
+                    left += 1;
                 }
                 continue;
             }
@@ -752,8 +766,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         }
         self.save_the_sleepers(tick);
         let ways = (&mut self.bus, &mut self.store);
-        self.passers
-            .after(ways, kernel, self.layout.as_ref(), errands);
+        self.passers.after(ways, kernel, &self.ground, errands);
         // Until then, the store may still be reading what is written now.
         if self.ready {
             self.rides.save(&mut self.store, kernel, &with_driver);

@@ -1,6 +1,6 @@
 //! What the zone server asks of whatever moves its entities.
 
-use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
+use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe, Vec3};
 
 use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
 
@@ -10,6 +10,16 @@ pub enum Wanted {
     Here,
     /// Another zone has it.
     Elsewhere(EntityId),
+}
+
+/// What a zone has of the world, from one map to the next.
+pub struct Area {
+    /// Whether a position is in it.
+    pub owns: Box<dyn Fn(Vec3) -> bool + Send>,
+    /// Where entities appear. `None` if there is no place for it, and then no character does.
+    pub start: Option<Vec3>,
+    /// How many characters live in it.
+    pub characters: usize,
 }
 
 /// The entities of a zone, one tick at a time. [`crate::Server`] tells the gateways about them, and [`crate::Link`] the
@@ -26,6 +36,9 @@ pub trait Kernel {
 
     /// Everyone, each once.
     fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_;
+
+    /// From the next tick on, the zone has this area. Whoever is elsewhere stays until another zone takes it.
+    fn redraw(&mut self, area: Area);
 
     /// Whose characters live here, if any do.
     fn universe(&self) -> Option<&dyn Universe>;

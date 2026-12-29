@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Blow, Body, Controlled, Drives, Input, Kernel, Passer, Push, RideRecord, Said, Taken,
+    Area, Blow, Body, Controlled, Drives, Input, Kernel, Passer, Push, RideRecord, Said, Taken,
     Traveller, Walker, Wanted,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
@@ -176,6 +176,10 @@ impl Kernel for OpenGround {
             state: player.state,
             controlled: Some(player.controlled),
         })
+    }
+
+    fn redraw(&mut self, area: Area) {
+        self.start = area.start.unwrap_or(self.start);
     }
 
     fn universe(&self) -> Option<&dyn Universe> {

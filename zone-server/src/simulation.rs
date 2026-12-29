@@ -9,7 +9,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, Passer, Push, Traveller, Wanted, World,
+    Area, Blow, Body, Harm, Judge, Kernel, Passer, Push, Traveller, Wanted, World,
     contacts::{Abroad, Contacts},
     crash::{Boxes, Crashes, Placed, TICK, meet, share, steps},
     crew::{Crew, Move},
@@ -246,6 +246,15 @@ pub struct Simulation {
 }
 
 impl Kernel for Simulation {
+    fn redraw(&mut self, area: Area) {
+        if let Some(start) = area.start {
+            self.places.move_to(start);
+        }
+        if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.redraw(&self.world, self.body, area);
+        }
+    }
+
     fn step(&mut self, now: Tick, inputs: &[Input]) {
         Self::step(self, now, inputs);
     }
@@ -430,10 +439,10 @@ impl Simulation {
     pub fn new(world: World, body: Body, loaded: Tick) -> Self {
         Self {
             numbers: 0,
+            places: Places::new(body, world.start),
             world: Arc::new(world),
             body,
             crew: Crew::default(),
-            places: Places::new(body),
             loaded,
             tick: loaded,
             players: BTreeMap::new(),
