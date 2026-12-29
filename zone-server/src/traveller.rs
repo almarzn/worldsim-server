@@ -6,7 +6,7 @@ use worldsim_core::{
 };
 use worldsim_snapshots::Epoch;
 
-use crate::{Drives, Leap, hits::Taken};
+use crate::{Drives, Leap, RideRecord, hits::Taken};
 
 /// The generated protobuf types.
 pub(crate) mod proto {
@@ -182,7 +182,8 @@ pub(crate) struct Handover {
     /// The last tick at which the zone before showed it.
     pub(crate) frozen_at: Tick,
     pub(crate) traveller: Traveller,
-    pub(crate) drives: Option<Drives>,
+    /// The ride has an epoch of its own.
+    pub(crate) drives: Option<(Drives, Epoch)>,
 }
 
 impl Handover {
@@ -192,7 +193,10 @@ impl Handover {
             epoch: self.epoch.0,
             frozen_at: self.frozen_at.0,
             traveller: Some(self.traveller.to_proto()),
-            drives: self.drives.as_ref().map(drives_to_proto),
+            drives: self
+                .drives
+                .as_ref()
+                .map(|(drives, epoch)| drives_to_proto(drives, *epoch)),
         }
         .encode_to_vec()
     }
@@ -205,14 +209,71 @@ impl Handover {
             frozen_at: Tick(from.frozen_at),
             traveller: Traveller::from_proto(from.traveller?)?,
             drives: match from.drives {
-                Some(drives) => Some(drives_from_proto(&drives)?),
+                Some(drives) => Some((drives_from_proto(&drives)?, Epoch(drives.epoch))),
                 None => None,
             },
         })
     }
 }
 
-fn drives_to_proto(drives: &Drives) -> proto::Drives {
+impl RideRecord {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        proto::Ride {
+            seed: self.seed,
+            at: Some(to_place(self.position, self.heading, self.lean)),
+            home: self.home.as_ref().map(home_to_place),
+        }
+        .encode_to_vec()
+    }
+
+    /// `None` for bytes that say nothing that makes sense, and for those of a ride that is no more, which are empty.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let from = proto::Ride::decode(bytes).ok()?;
+        let at = from_place(from.at?)?;
+        Some(Self {
+            seed: from.seed,
+            position: at.position,
+            heading: at.heading,
+            lean: at.lean,
+            home: from.home.and_then(from_place),
+        })
+    }
+}
+
+fn to_place(position: Vec3, heading: f32, lean: Lean) -> proto::Place {
+    proto::Place {
+        position: Some(to_point(position)),
+        heading,
+        pitch: lean.pitch,
+        roll: lean.roll,
+    }
+}
+
+fn home_to_place(home: &RideState) -> proto::Place {
+    to_place(home.position, home.heading, home.lean)
+}
+
+/// Of a ride that stands.
+fn from_place(from: proto::Place) -> Option<RideState> {
+    let numbers = [from.heading, from.pitch, from.roll];
+    let position = from_point(from.position)?;
+    numbers
+        .iter()
+        .all(|number| number.is_finite())
+        .then_some(RideState {
+            // The universe says it, from the seed.
+            kind: KindId::default(),
+            position,
+            velocity: Vec3::default(),
+            heading: from.heading,
+            lean: Lean {
+                pitch: from.pitch,
+                roll: from.roll,
+            },
+        })
+}
+
+fn drives_to_proto(drives: &Drives, epoch: Epoch) -> proto::Drives {
     let Drives { state, leap, .. } = drives;
     proto::Drives {
         id: drives.id.0,
@@ -239,6 +300,8 @@ fn drives_to_proto(drives: &Drives) -> proto::Drives {
             thrown: leap.thrown,
         }),
         touches: drives.touches.iter().map(|id| id.0).collect(),
+        epoch: epoch.0,
+        home: drives.home.as_ref().map(home_to_place),
     }
 }
 
@@ -273,6 +336,7 @@ fn drives_from_proto(from: &proto::Drives) -> Option<Drives> {
                 roll: from.roll,
             },
         },
+        home: from.home.and_then(from_place),
         slides: from.slides,
         at: Tick(from.at),
         leaves: from.leaves,

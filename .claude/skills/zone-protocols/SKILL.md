@@ -22,7 +22,7 @@ Some designs can lose, duplicate or separate entities, cut a player off, or repe
 | `proofs/connection/Connection.tla` | Only another device puts a player out | "Gateways" |
 | `proofs/driving/Driving.tla` | A motion from before a correction never undoes it, and the client and the zone end up with the ride at one place | "Driving" |
 | `proofs/crash/Crash.tla` | One contact never pushes a ride twice, no ride is pushed alone, every contact ends | "Crashes" |
-| `proofs/ride/Ride.tla` | A ride is never there twice, and it is where its driver is | "Crossing a border", "A ride crosses with its driver" |
+| `proofs/ride/Ride.tla` | A ride is never there twice, never lost, and it is where its driver is | "Crossing a border", "A ride crosses with its driver" |
 | `proofs/intention/Intention.tla` | One outcome for each intention, carried out at most once, and no zone says something false | "Bus" and "Intentions" |
 | `proofs/stream-memory/StreamMemory.tla` | A module without a database knows its intentions again before it sends another, and silence is real | "Police" |
 | `proofs/case-level/CaseLevel.tla` | How bad a case is outlives the module that decided it | "Police" |
@@ -59,7 +59,7 @@ Never remove a promise, a message loss or a zone to make a run pass.
 |---|---|---|
 | `state-tree` | `Tree` in `core/src/ai/run.rs`, and `score` in `core/src/ai/tree.rs`. `core/tests/ai/choices.rs` plays the same tree, `oracle.rs` and `settles.rs` play random ones. `core/src/ai/traps.rs` refuses the trees that break its promises | `de44fab` |
 | `hit` | `hits.rs`, and `is_hit`, `found` and `send_hits` in `border.rs`, both in `zone-server/src`. `zone-server/tests/across.rs` plays it on a bad bus, with a target that changes zone and servers that die. A target frozen or on its way in is not tested on purpose | the commit that adds `hits.rs` |
-| `ride` | `leave`, `come` and `go_home` in `rides.rs`, `release` and `admit` in `simulation.rs`, and `hand_over` in `border.rs`, all in `zone-server/src`. `zone-server/tests/riding.rs` plays it on a bad bus, with two drivers and servers that die | the commit that adds `riding.rs` |
+| `ride` | All of `keeper.rs`, `leave`, `come`, `stand` and `go_home` in `rides.rs`, `receive`, `take_player` and `stands_alone` in `border.rs`, all in `zone-server/src`. `zone-server/tests/riding.rs` plays it on a bad bus, with two drivers and servers that die | the commit that adds `keeper.rs` |
 | `reaction` | `Tree::next`, `lead`, `end`, `follow_to`, `lead_to`, `set_aside`, `forget_stopped` and `start` in `core/src/ai/run.rs`. `core/tests/ai/reaction.rs` plays its stories, `oracle.rs` plays it on random trees | `de44fab` |
 | `ai-save` | `step`, `save` and `restore` in `core/src/ai/run.rs` and `core/src/ai/script.rs`. `core/tests/ai/exhaustive.rs` and `random_trees.rs` play the same story. The store and the zone server do not exist yet, so nothing there checks the age of a save, the short memory or other entities | `de44fab` |
 | `memory` | `learn`, `forget_faded` and `all` in `core/src/ai/memory.rs` | `4055742` |

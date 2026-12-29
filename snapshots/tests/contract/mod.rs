@@ -146,6 +146,8 @@ fn enters(number: u32) -> Question {
 
 pub fn a_new_server_loads_its_zone_and_no_other(bench: &mut impl Bench) {
     let mut store = bench.store();
+    // It waits for a zone while the others write.
+    let spare = bench.store();
     let nothing = ask(bench, &mut store, Question::LoadAll { zone: WEST }, 1);
     assert_eq!(nothing, [Answer::AllLoaded]);
     for number in 0..299 {
@@ -153,24 +155,25 @@ pub fn a_new_server_loads_its_zone_and_no_other(bench: &mut impl Bench) {
     }
     assert_eq!(ask(bench, &mut store, enters(299), 300).len(), 300);
 
-    let mut new = bench.store();
-    let mut loaded = ask(bench, &mut new, Question::LoadAll { zone: WEST }, 101);
-    assert_eq!(loaded.pop(), Some(Answer::AllLoaded));
-    loaded.sort_by_key(|answer| {
-        if let Answer::Loaded { entity, .. } = answer {
-            entity.0
-        } else {
-            u64::MAX
-        }
-    });
-    let expected: Vec<Answer> = (0..300)
-        .step_by(3)
-        .map(|number: u32| Answer::Loaded {
-            entity: EntityId(u64::from(number)),
-            record: record(WEST, 2, &number.to_string()),
-        })
-        .collect();
-    assert_eq!(loaded, expected);
+    for (mut new, epoch) in [(spare, 2), (bench.store(), 3)] {
+        let mut loaded = ask(bench, &mut new, Question::LoadAll { zone: WEST }, 101);
+        assert_eq!(loaded.pop(), Some(Answer::AllLoaded));
+        loaded.sort_by_key(|answer| {
+            if let Answer::Loaded { entity, .. } = answer {
+                entity.0
+            } else {
+                u64::MAX
+            }
+        });
+        let expected: Vec<Answer> = (0..300)
+            .step_by(3)
+            .map(|number: u32| Answer::Loaded {
+                entity: EntityId(u64::from(number)),
+                record: record(WEST, epoch, &number.to_string()),
+            })
+            .collect();
+        assert_eq!(loaded, expected);
+    }
 }
 
 type Servers<B> = [(<B as Bench>::Store, Lease); 2];

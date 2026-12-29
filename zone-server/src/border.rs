@@ -4,7 +4,7 @@
 //! It also tells the neighbors about what is near the line, and carries hits across. It is `proofs/handover` in code. It never waits (rules 9 and 20): the program calls it before and after each tick,
 //! and what takes longer is answered later. Until then, a player that arrives is not in the world.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_bus::{Edge, MustArrive, Passing, ZoneBus, ZoneNews};
 use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, ZoneId};
@@ -14,15 +14,16 @@ use worldsim_world_messages::{Delivery, Ticket};
 use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
 
 use crate::{
-    Drives, Input, Kernel, Taken, Traveller, Wanted,
+    Drives, Input, Kernel, RideRecord, Taken, Traveller, Wanted,
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
+    keeper::{Arrival, Keeper, Settled, is_ride},
     traveller::Handover,
 };
 
-/// Each player is saved this often, if something changed: 2.5 s. With the 3 s for which a server goes
+/// Each player and each ride is saved this often, if something changed: 2.5 s. With the 3 s for which a server goes
 /// on when it is cut off, the world goes back by less than 6 s.
-const SAVE_EVERY: u64 = 5 * TICKS_PER_SECOND / 2;
+pub(crate) const SAVE_EVERY: u64 = 5 * TICKS_PER_SECOND / 2;
 /// Another zone has the player, or it is on its way there. Ask again after this long, if its gateway still sends its
 /// input here.
 const ASK_AGAIN_AFTER: u64 = TICKS_PER_SECOND;
@@ -40,6 +41,7 @@ pub struct Border<B, S> {
     bus: B,
     store: S,
     entries: BTreeMap<EntityId, Entry>,
+    rides: Keeper,
     /// Those on their way to a neighbor.
     leaving: BTreeMap<Ticket, EntityId>,
     /// Everything that the server before this one had is here.
@@ -102,6 +104,8 @@ struct Arriving {
 
 enum Asked {
     Enter,
+    /// About the ride of the handover first, then about the player.
+    Ride(Box<Handover>, Delivery),
     Arrive(Box<Handover>, Delivery),
     Load,
     Save(Vec<u8>, u64),
@@ -124,6 +128,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             bus,
             store,
             entries: BTreeMap::new(),
+            rides: Keeper::new(zone),
             leaving: BTreeMap::new(),
             ready: false,
             shown_by: BTreeMap::new(),
@@ -171,7 +176,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 && arriving.shown < next
                 && let Some(Outside::Arriving(arriving)) = here.outside.take()
             {
+                let ride = arriving.drives.as_ref().map(|drives| drives.id);
                 kernel.admit(id, arriving.traveller, arriving.drives);
+                if let Some(ride) = ride {
+                    self.rides.came(kernel, ride);
+                }
             }
         }
         let mut asked = 0;
@@ -234,7 +243,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             ZoneNews::MustArrive {
                 delivery,
                 message: MustArrive::Handover(edge),
-            } => self.receive(&edge.payload, delivery),
+            } => self.receive(kernel, &edge.payload, delivery),
             ZoneNews::MustArrive {
                 delivery,
                 message: MustArrive::Hit(edge),
@@ -305,22 +314,40 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     }
 
     /// A handover. One that is not taken now comes again.
-    fn receive(&mut self, payload: &[u8], delivery: Delivery) {
+    fn receive(&mut self, kernel: &mut impl Kernel, payload: &[u8], delivery: Delivery) {
         // The store is still loading this zone, so it would load the player a second time. The two answers could not be
         // told apart.
         if !self.ready {
             return;
         }
-        let Some(handover) = Handover::decode(payload) else {
+        let Some(mut handover) = Handover::decode(payload) else {
             return;
         };
         let entry = self.entries.entry(handover.entity).or_default();
         if entry.asked.is_some() {
             return;
         }
+        if let Some((drives, epoch)) = &handover.drives {
+            let driver = handover.entity;
+            match self.rides.arrive(&mut self.store, driver, drives, *epoch) {
+                Arrival::Asked => {
+                    entry.asked = Some(Asked::Ride(Box::new(handover), delivery));
+                    return;
+                }
+                Arrival::Busy => return,
+                Arrival::Old => handover.drives = None,
+            }
+        }
+        self.take_player(kernel, handover, delivery);
+    }
+
+    /// The store has answered for the ride of a handover, if it has one. `drives` is still there if this zone took it.
+    fn take_player(&mut self, kernel: &mut impl Kernel, handover: Handover, delivery: Delivery) {
+        let entry = self.entries.entry(handover.entity).or_default();
         // The store has at least the epoch of the copy that is here.
         if entry.epoch() >= handover.epoch {
             self.bus.acknowledge(delivery);
+            self.stands_alone(kernel, handover);
             return;
         }
         self.store.ask(Question::Take {
@@ -334,9 +361,42 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         entry.asked = Some(Asked::Arrive(Box::new(handover), delivery));
     }
 
-    /// Gives back what is not about a player.
+    /// A new server of the zone before has the player, and this zone the ride.
+    fn stands_alone(&mut self, kernel: &mut impl Kernel, handover: Handover) {
+        if let Some((drives, _)) = handover.drives {
+            kernel.stand(drives.id, &RideRecord::from(&drives));
+            self.rides.came(kernel, drives.id);
+        }
+    }
+
+    /// The store has answered for the ride of a handover.
+    fn settled(&mut self, kernel: &mut impl Kernel, ride: Settled) {
+        let entry = self.entries.entry(ride.driver).or_default();
+        match entry.asked.take() {
+            Some(Asked::Ride(mut handover, delivery)) => {
+                if !ride.taken {
+                    handover.drives = None;
+                }
+                self.take_player(kernel, *handover, delivery);
+            }
+            asked => entry.asked = asked,
+        }
+    }
+
+    /// Gives back what is about neither a player nor a ride.
     fn hear(&mut self, answer: Answer, kernel: &mut impl Kernel, next: Tick) -> Option<Answer> {
         match answer {
+            Answer::Taken { entity }
+            | Answer::Refused { entity, .. }
+            | Answer::Loaded { entity, .. }
+            | Answer::NotLoaded { entity }
+            | Answer::Saved { entity, .. }
+                if is_ride(entity) =>
+            {
+                if let Some(ride) = self.rides.hear(answer, &mut self.store, kernel) {
+                    self.settled(kernel, ride);
+                }
+            }
             Answer::Held { .. } | Answer::NotHeld { .. } => return Some(answer),
             Answer::AllLoaded => self.ready = true,
             Answer::Found { entity, zone } => self.found(kernel, next, entity, zone),
@@ -353,7 +413,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         let outside = Outside::Arriving(Box::new(Arriving {
                             traveller,
                             shown: handover.frozen_at,
-                            drives: handover.drives,
+                            drives: handover.drives.map(|(drives, _)| drives),
                         }));
                         self.put(
                             entity,
@@ -361,7 +421,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         );
                         self.bus.acknowledge(delivery);
                     }
-                    Some(Asked::Load | Asked::Save(..)) | None => {}
+                    Some(Asked::Ride(..) | Asked::Load | Asked::Save(..)) | None => {}
                 }
             }
             Answer::Refused {
@@ -370,13 +430,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 epoch,
             } => {
                 let entry = self.entries.entry(entity).or_default();
-                if let Some(Asked::Arrive(_, delivery)) = entry.asked.take() {
-                    self.bus.acknowledge(delivery);
-                }
+                let asked = entry.asked.take();
                 // The answer to an earlier save was lost, by this server or by the one before it.
                 if zone == self.zone && epoch > entry.epoch() {
                     entry.asked = Some(Asked::Load);
                     self.store.ask(Question::Load { entity, zone });
+                }
+                if let Some(Asked::Arrive(handover, delivery)) = asked {
+                    self.bus.acknowledge(delivery);
+                    self.stands_alone(kernel, *handover);
                 }
             }
             Answer::Loaded { entity, record } => {
@@ -400,7 +462,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     Outside::Arriving(arriving) => arriving.traveller.connection,
                     Outside::New | Outside::Asleep(_) => 0,
                 };
-                kernel.release(entity);
+                kernel.remove(entity);
                 let here = Here::new(record.epoch, record.state, connection, outside);
                 self.put(entity, here);
             }
@@ -418,7 +480,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         here.connection = connection;
                     } else {
                         // Another zone has it, so what is here is a copy too many.
-                        kernel.release(entity);
+                        kernel.remove(entity);
                         entry.copy = Copy::None;
                     }
                 }
@@ -526,15 +588,16 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 here.outside = Some(Outside::Asleep(traveller.asleep(tick)));
             }
         }
-        let players: Vec<(EntityId, Vec3, u64)> = kernel
+        let players: Vec<(EntityState, u64)> = kernel
             .walkers()
             .filter_map(|walker| {
                 let connection = walker.controlled?.connection;
-                let state = walker.state;
-                Some((state.id, state.position, connection))
+                Some((walker.state, connection))
             })
             .collect();
-        for (id, position, connection) in players {
+        let mut with_driver = BTreeSet::new();
+        for (state, connection) in players {
+            let id = state.id;
             let Some(entry) = self.entries.get_mut(&id) else {
                 continue;
             };
@@ -550,12 +613,21 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             let crosses = match kernel.wants(id) {
                 Some(Wanted::Here) => None,
                 Some(Wanted::Elsewhere(ride)) => self.shown_by.get(&ride).map(|&(_, zone)| zone),
-                None => crosses_to(layout, self.zone, position),
+                None => crosses_to(layout, self.zone, state.position),
             };
             if let Some(to) = crosses {
+                let ride_epoch = state.aboard.map(|ride| self.rides.leaves_with(ride));
+                if ride_epoch == Some(None) {
+                    // The store still writes about its ride. It takes a few milliseconds.
+                    continue;
+                }
                 let epoch = here.epoch.next();
                 if let Some((mut traveller, drives)) = kernel.release(id) {
                     traveller.taken = std::mem::take(&mut here.taken);
+                    let drives = drives.zip(ride_epoch.flatten());
+                    if let Some((drives, _)) = &drives {
+                        self.rides.forget(drives.id);
+                    }
                     let handover = Handover {
                         entity: id,
                         epoch,
@@ -574,11 +646,16 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 continue;
             }
             *save_at = Tick(tick.0 + SAVE_EVERY);
+            with_driver.extend(state.aboard);
             if let Some(traveller) = kernel.traveller(id) {
                 self.save(id, traveller);
             }
         }
         self.save_the_sleepers(tick);
+        // Until then, the store may still be reading what is written now.
+        if self.ready {
+            self.rides.save(&mut self.store, kernel, &with_driver);
+        }
     }
 
     fn hand_over(&mut self, to: ZoneId, handover: &Handover) {

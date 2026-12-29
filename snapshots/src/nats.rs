@@ -312,11 +312,12 @@ impl Buckets {
 
     /// Those whose record has this zone. It reads the whole store. `None` if the reading was cut short.
     async fn all_of(&self, zone: ZoneId) -> Option<Vec<EntityId>> {
-        let status = self.entities.status().await.ok()?;
-        if status.values() == 0 {
+        // Not `status`: it says what was there when this server connected, and a spare may have waited for hours.
+        let state = self.entities.stream.get_info().await.ok()?.state;
+        if state.messages == 0 {
             return Some(Vec::new());
         }
-        let last = status.info.state.last_sequence;
+        let last = state.last_sequence;
         let mut entries = self.entities.watch_with_history(">").await.ok()?;
         let mut mine = Vec::new();
         loop {
