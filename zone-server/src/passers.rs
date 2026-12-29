@@ -3,7 +3,7 @@
 //! It is `proofs/handover` in code, for an entity that the store hears of only when it first arrives somewhere. After a
 //! crash, a new server makes new characters, so it takes out of the world those that the store gives it back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use worldsim_bus::{Edge, MustArrive, ZoneBus};
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
@@ -12,7 +12,7 @@ use worldsim_world_messages::{Delivery, Ticket};
 use worldsim_zones::{ZoneLayout, crosses_to};
 
 use crate::{
-    FIRST_RIDE, Kernel, Taken,
+    Errands, FIRST_RIDE, Kernel, Taken,
     inhabitants::FIRST_CHARACTER,
     passer::{Crossing, Passer},
 };
@@ -27,8 +27,8 @@ pub(crate) struct Passers {
     leaving: BTreeMap<Ticket, EntityId>,
     /// Those that another zone has taken, and when it said so.
     left: BTreeMap<EntityId, Tick>,
-    /// Those that a slow module asked something of. What they were asked does not go with them, so they stay.
-    tied: BTreeSet<EntityId>,
+    /// What those that have just arrived were asked elsewhere.
+    errands: Vec<(EntityId, Errands)>,
     /// The hits that the characters of this zone took from others.
     taken: BTreeMap<EntityId, Taken>,
 }
@@ -73,13 +73,13 @@ impl Passers {
             known: BTreeMap::new(),
             leaving: BTreeMap::new(),
             left: BTreeMap::new(),
-            tied: BTreeSet::new(),
+            errands: Vec::new(),
             taken: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn tie(&mut self, tied: BTreeSet<EntityId>) {
-        self.tied = tied;
+    pub(crate) fn take_errands(&mut self) -> Vec<(EntityId, Errands)> {
+        std::mem::take(&mut self.errands)
     }
 
     /// Whether it left this zone a moment ago. Nobody else may have shown it yet, nor the store have heard of it.
@@ -117,6 +117,10 @@ impl Passers {
                     std::mem::replace(&mut known.copy, Copy::Here)
             {
                 self.taken.insert(id, std::mem::take(&mut passer.taken));
+                let errands = std::mem::take(&mut passer.errands);
+                if !errands.is_empty() {
+                    self.errands.push((id, errands));
+                }
                 kernel.take_in(id, *passer);
             }
         }
@@ -256,6 +260,7 @@ impl Passers {
         (bus, store): (&mut impl ZoneBus, &mut impl Store),
         kernel: &mut impl Kernel,
         layout: &dyn ZoneLayout,
+        mut errands: impl FnMut(EntityId) -> Errands,
     ) {
         let tick = kernel.tick();
         self.left
@@ -272,11 +277,11 @@ impl Passers {
         let crossed: Vec<(EntityId, ZoneId)> = kernel
             .walkers()
             .map(|walker| walker.state)
-            .filter(|state| is_passer(state.id) && !self.tied.contains(&state.id))
+            .filter(|state| is_passer(state.id))
             .filter_map(|state| Some((state.id, crosses_to(layout, self.zone, state.position)?)))
             .collect();
         for (id, to) in crossed {
-            self.hand_over(bus, kernel, id, to);
+            self.hand_over(bus, kernel, (id, to), &mut errands);
         }
     }
 
@@ -285,8 +290,8 @@ impl Passers {
         &mut self,
         bus: &mut impl ZoneBus,
         kernel: &mut impl Kernel,
-        id: EntityId,
-        to: ZoneId,
+        (id, to): (EntityId, ZoneId),
+        errands: &mut impl FnMut(EntityId) -> Errands,
     ) {
         let known = self.known.get(&id);
         if known.is_some_and(|known| known.asked.is_some()) {
@@ -298,6 +303,7 @@ impl Passers {
             return;
         };
         passer.taken = self.taken.remove(&id).unwrap_or_default();
+        passer.errands = errands(id);
         let crossing = Crossing {
             entity: id,
             epoch,

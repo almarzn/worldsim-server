@@ -38,6 +38,41 @@ message Passer {
   uint32 health = 7;
   // The hits that it took from other zones.
   repeated Taken taken = 8;
+  // What modules asked of it. A server too old to know this may let it do the same again, which changes nothing.
+  Errands errands = 9;
+}
+
+// What a zone knows of the intentions for one character.
+message Errands {
+  repeated TakenIntention taken = 1;
+  repeated Asked asked = 2;
+}
+
+message TakenIntention {
+  // 16 bytes.
+  bytes id = 1;
+  uint64 forgotten_at_ms = 2;
+  // How it ended, if it did.
+  optional OnTheBus outcome = 3;
+}
+
+// What one module asks of the character.
+message Asked {
+  string module = 1;
+  // The newest of its intentions.
+  uint64 newest_sent_at_ms = 2;
+  bytes newest = 3;
+  uint64 forgotten_at_ms = 4;
+  // The one without an outcome.
+  optional OnTheBus job = 5;
+  // The first tick at which the character no longer carries it out. Missing if it has not started.
+  optional uint64 until = 6;
+}
+
+// A message as the `world` branch of the bus has it.
+message OnTheBus {
+  string subject = 1;
+  bytes payload = 2;
 }
 
 // Plain fields, whose numbers and meanings belong to whoever wrote them.

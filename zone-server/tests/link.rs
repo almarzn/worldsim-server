@@ -345,17 +345,9 @@ fn an_errand_waits_for_a_character_that_changes_zone() {
     let sent = bench.ask(ASK);
     bench.run(100);
     assert!(bench.ending(&sent).is_empty(), "nobody has it");
-    assert!(bench.link.tied().is_empty());
     bench.simulation.take_in(character(0), gone);
-    bench.run(2);
-    assert_eq!(bench.link.tied(), BTreeSet::from([character(0)]));
     bench.run(30);
     assert_eq!(bench.ending(&sent), [Ending::Done]);
-    // The next zone would carry it out again if it came again.
-    let tied = bench.link.tied();
-    assert_eq!(tied, BTreeSet::from([character(0)]));
-    bench.run(80 * 20);
-    assert!(bench.link.tied().is_empty());
 }
 
 /// Another zone may have the character, so nobody here answers for it.
@@ -737,4 +729,43 @@ fn each_intention_gets_one_ending_on_a_bad_bus() {
     for ending in ["Done", "Failed", "Expired"] {
         assert!(totals.get(ending).is_some_and(|&n| n > 100), "{totals:?}");
     }
+}
+
+/// Its zone dies just after it has given the character away, and `modules` are those of the next one.
+fn next_zone(bench: &mut Bench, modules: Vec<Name>) {
+    let errands = bench.link.leave(character(0));
+    let bus = bench
+        .network
+        .world(Reader::Since(START), &[Filter::intentions()]);
+    bench.link = Link::new(bus, modules, &bench.simulation).expect("good names");
+    bench.link.come(character(0), errands);
+}
+
+/// `broken-silent-heir` of the model.
+#[test]
+fn the_next_zone_says_how_it_ended_if_the_one_before_could_not() {
+    let mut bench = Bench::new(1, Faults::NONE);
+    let sent = bench.ask(ASK);
+    while bench.apiary.script().done.is_empty() {
+        bench.round();
+    }
+    assert_eq!(bench.ending(&sent), []);
+    next_zone(&mut bench, vec![name("keepers")]);
+    bench.run(80 * 20);
+    assert_eq!(bench.ending(&sent), [Ending::Done]);
+    assert_eq!(bench.asked(), [(character(0), 1)]);
+}
+
+#[test]
+fn a_zone_that_does_not_know_the_module_says_that_it_failed() {
+    let mut bench = Bench::new(1, Faults::NONE);
+    let sent = bench.ask(Ask {
+        takes: 100.0,
+        ..ASK
+    });
+    bench.run(20);
+    assert_eq!(bench.asked(), [(character(0), 1)]);
+    next_zone(&mut bench, vec![name("gardeners")]);
+    bench.run(20);
+    assert_eq!(bench.ending(&sent), [Ending::Failed]);
 }

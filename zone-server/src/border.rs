@@ -15,7 +15,7 @@ use worldsim_world_messages::{Delivery, Ticket};
 use worldsim_zones::{ZoneLayout, crosses_to, shown_to};
 
 use crate::{
-    Blow, Drives, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,
+    Blow, Drives, Errands, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
     keeper::{Arrival, Keeper, Settled, is_ride},
@@ -146,9 +146,10 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         &mut self.store
     }
 
-    /// The characters that slow modules asked something of, see [`crate::Link::tied`]. They stay in this zone.
-    pub fn tie(&mut self, characters: BTreeSet<EntityId>) {
-        self.passers.tie(characters);
+    /// The characters that have just arrived with something that a module asked of them, for [`crate::Link::come`]. Call it
+    /// after [`before`](Self::before), or their next zone never hears of it.
+    pub fn take_errands(&mut self) -> Vec<(EntityId, Errands)> {
+        self.passers.take_errands()
     }
 
     /// Whether the players of the server before this one are back.
@@ -662,6 +663,15 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     /// Call it after the tick, once the gateways have its states: hands over those that crossed, and saves the others by
     /// turns. Tells the neighbors what they must know.
     pub fn after(&mut self, kernel: &mut impl Kernel) {
+        self.after_with(kernel, |_| Errands::default());
+    }
+
+    /// The same, with what the modules asked of each character that leaves now: see [`crate::Link::leave`].
+    pub fn after_with(
+        &mut self,
+        kernel: &mut impl Kernel,
+        errands: impl FnMut(EntityId) -> Errands,
+    ) {
         let tick = kernel.tick();
         // Those that leave now were still here in this tick.
         self.show(kernel);
@@ -740,7 +750,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         }
         self.save_the_sleepers(tick);
         let ways = (&mut self.bus, &mut self.store);
-        self.passers.after(ways, kernel, self.layout.as_ref());
+        self.passers
+            .after(ways, kernel, self.layout.as_ref(), errands);
         // Until then, the store may still be reading what is written now.
         if self.ready {
             self.rides.save(&mut self.store, kernel, &with_driver);

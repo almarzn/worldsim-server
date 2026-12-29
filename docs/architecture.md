@@ -563,7 +563,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body and the hits that it took | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
@@ -597,6 +597,7 @@ An intention reaches every zone server. The one that has the character carries i
 | A zone keeps every intention until it stops carrying it out, and a new server reads the recent ones again | Nobody carries it out |
 | A zone carries nothing out in the last 15 s | The character does what the module gave up on |
 | The saved state of the character says how the intention ended, until 15 s after the deadline | It is carried out twice, or a zone whose clock is behind says that something done has expired |
+| All of that goes with the character when it changes zone | The next zone starts it again |
 | A zone ends nothing once the deadline has passed | It forgot that the character did it, and says that it expired |
 | A zone saves the character, then publishes the outcome until the bus has it. The next server does the same | A crash undoes what the module was told, or the module hears nothing |
 
@@ -608,7 +609,7 @@ The check of the clock is not in the model. The tests of the bus cover it: witho
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
 
-**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. A character that was asked something stays with its server until the end of that is forgotten, 15 s after the deadline, even far past the line. An intention for a character that is elsewhere is kept, because the character may be on its way. As characters are not saved between two crossings, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
+**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. An intention for a character that is elsewhere is kept until its deadline, because the character may be on its way. What a character was asked crosses the line with it: the errand that it is on, those that wait, and how each one ended, until 15 s after the deadline. The next zone says again how they ended, because the zone before may have died too early to say it. If it does not know a module or a kind of errand, it says that the intention failed. As characters are not saved between two crossings, a new server has new people, and what the old ones were asked ends in silence. It still reads the intentions of the last 10 minutes, because one of them can be for a character on its way to it.
 
 ### Police
 

@@ -424,26 +424,6 @@ fn servers_that_die_double_nobody_and_bring_nobody_back() {
     }
 }
 
-#[test]
-fn whoever_was_asked_something_stays() {
-    let mut game = Game::new(1, Faults::NONE, [4, 0], None);
-    let all: BTreeSet<EntityId> = game.characters().into_keys().collect();
-    let (border, _) = game.zones[0].as_mut().expect("a zone");
-    border.tie(all.clone());
-    game.wait(30 * SECOND);
-    assert_eq!(game.count(EAST), 0);
-    let (border, _) = game.zones[0].as_mut().expect("a zone");
-    border.tie(BTreeSet::new());
-    let mut came = BTreeSet::new();
-    for _ in 0..30 * SECOND {
-        game.wait(1);
-        let (_, east) = game.zones[1].as_ref().expect("a zone");
-        came.extend(east.walkers().map(|walker| walker.state.id));
-    }
-    // With those that took their places.
-    assert!(came.is_superset(&all));
-}
-
 /// Its neighbor fills the places of those that left, so without this the crowd would only grow. With nobody there, no
 /// player makes anyone go.
 #[test]
@@ -623,6 +603,7 @@ fn whoever_the_store_has_for_a_zone_comes_there() {
         stance: StanceId(40),
         health: Health::FULL,
         taken: worldsim_zone_server::Taken::default(),
+        errands: worldsim_zone_server::Errands::default(),
     };
     let record = worldsim_snapshots::Record {
         zone: EAST,
@@ -692,6 +673,7 @@ fn nobody_shows_twice_when_an_answer_of_the_store_is_lost() {
         stance: last.stance,
         health: last.health,
         taken: worldsim_zone_server::Taken::default(),
+        errands: worldsim_zone_server::Errands::default(),
     };
     let record = worldsim_snapshots::Record {
         zone: EAST,
@@ -719,6 +701,7 @@ fn a_record_comes_back_from_its_bytes() {
         stance: StanceId(3),
         health: Health::new(42).expect("a health"),
         taken: worldsim_zone_server::Taken::default(),
+        errands: worldsim_zone_server::Errands::default(),
     };
     assert_eq!(Passer::decode(&passer.encode()), Some(passer));
     assert_eq!(Passer::decode(&[]), None);

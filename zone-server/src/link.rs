@@ -2,12 +2,9 @@
 //!
 //! It never waits (rule 9) and reads no clock: the program gives it the time, before and after each tick. It follows the
 //! zone side of `proofs/intention`, without saving: a new server has new people, and what the old ones were asked ends in
-//! silence, which a module counts as expired. A character that was asked something does not change zone.
+//! silence, which a module counts as expired. What a character was asked goes with it when it changes zone.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use worldsim_bus::WorldBus;
 use worldsim_core::{
@@ -16,12 +13,20 @@ use worldsim_core::{
 };
 use worldsim_world_messages::{
     CharacterId, Duty, Ending, Event, EventId, EventType, Intention, IntentionId, InvalidName,
-    MARGIN, Name, Outcome, Position, Report, Sighting, Timestamp, WorldMessage, WorldNews,
+    Lifetime, MARGIN, Name, Outcome, Position, Report, Sighting, Timestamp, WorldMessage,
+    WorldNews,
 };
 
-use crate::{Kernel, Said};
+use crate::{Errands, Kernel, Said, errands};
 
 const TICK_MILLIS: u64 = 1000 / TICKS_PER_SECOND;
+
+/// `ReadAgain` of the model: from when on a server that starts at `started` reads the intentions. Its own characters are
+/// new, but one who comes from another zone can have been asked something while it was on its way.
+#[must_use]
+pub fn asked_since(started: Timestamp) -> Timestamp {
+    started.before(Lifetime::MAX)
+}
 
 /// The bus of one zone server, and what its characters have been asked to do.
 pub struct Link<B> {
@@ -33,11 +38,18 @@ pub struct Link<B> {
     /// By the [`ErrandKind`] of the universe.
     errands: Vec<Name>,
     /// Every intention taken, until its end is forgotten. One that comes again changes nothing.
-    taken: BTreeMap<IntentionId, Timestamp>,
-    /// Those for characters that are not here, until these come or nobody carries them out any more.
+    taken: BTreeMap<IntentionId, Taken>,
+    /// Those for characters that are not here, until these come or the deadline has passed.
     elsewhere: BTreeMap<IntentionId, Intention>,
     /// By character, then by the rank of the module. The first one with a job has the character.
     asked: BTreeMap<(EntityId, usize), Asked>,
+}
+
+struct Taken {
+    character: EntityId,
+    forgotten_at: Timestamp,
+    /// `None` until it ends.
+    outcome: Option<Outcome>,
 }
 
 /// What one module asks of one character.
@@ -86,10 +98,10 @@ impl<B: WorldBus> Link<B> {
 
     /// Call it before the tick: takes what came, and sends characters on errands.
     pub fn before(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
-        self.taken.retain(|_, forgotten_at| clock < *forgotten_at);
+        self.taken.retain(|_, taken| clock < taken.forgotten_at);
         self.run_out(clock);
         self.elsewhere
-            .retain(|_, intention| intention.duty_at(clock) == Duty::CarryOut);
+            .retain(|_, intention| intention.duty_at(clock) != Duty::Drop);
         let come = |_: &IntentionId, intention: &mut Intention| {
             simulation.has_character(EntityId(intention.character.0))
         };
@@ -113,10 +125,97 @@ impl<B: WorldBus> Link<B> {
         self.hand_out(simulation, clock);
     }
 
-    /// The characters that a module asked something of, until the end of that is forgotten. What they were asked does not
-    /// go with them, so they must not change zone.
-    pub fn tied(&self) -> BTreeSet<EntityId> {
-        self.asked.keys().map(|&(character, _)| character).collect()
+    /// `ChangeZone` of the model: the character leaves, after [`after`](Self::after). This zone forgets what it was
+    /// asked.
+    pub fn leave(&mut self, character: EntityId) -> Errands {
+        let taken = self
+            .taken
+            .extract_if(.., |_, taken| taken.character == character)
+            .map(|(id, taken)| errands::Taken {
+                id,
+                forgotten_at: taken.forgotten_at,
+                outcome: taken.outcome,
+            });
+        let ranks = (character, 0)..=(character, usize::MAX);
+        let asked = self
+            .asked
+            .extract_if(ranks, |_, _| true)
+            .map(|((_, rank), asked)| errands::Asked {
+                module: self.modules[rank].clone(),
+                newest: asked.newest,
+                forgotten_at: asked.forgotten_at,
+                job: asked.job.map(|job| (job.intention, job.until)),
+            });
+        Errands {
+            taken: taken.collect(),
+            asked: asked.collect(),
+        }
+    }
+
+    /// The character has come with what it was asked in other zones. Call it before [`after`](Self::after).
+    pub fn come(&mut self, character: EntityId, errands: Errands) {
+        for taken in errands.taken {
+            // The zone before may have died before the bus had it.
+            if let Some(outcome) = &taken.outcome {
+                publish(&mut self.bus, &WorldMessage::Outcome(outcome.clone()));
+            }
+            let errands::Taken {
+                id,
+                forgotten_at,
+                outcome,
+            } = taken;
+            self.taken.insert(
+                id,
+                Taken {
+                    character,
+                    forgotten_at,
+                    outcome,
+                },
+            );
+        }
+        for asked in errands.asked {
+            let rank = self.modules.iter().position(|it| *it == asked.module);
+            let job = asked.job.and_then(|(intention, until)| {
+                let Some((_, kind, errand)) = self.understand(&intention) else {
+                    // The modules or the universe of this server are others.
+                    self.say(&intention, Ending::Failed);
+                    return None;
+                };
+                Some(Job {
+                    intention,
+                    kind,
+                    errand,
+                    until,
+                })
+            });
+            if let Some(rank) = rank {
+                self.asked.insert(
+                    (character, rank),
+                    Asked {
+                        newest: asked.newest,
+                        forgotten_at: asked.forgotten_at,
+                        job,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The rank of its module, and what it asks. `None` if this server does not know one of them.
+    fn understand(
+        &self,
+        intention: &Intention,
+    ) -> Option<(usize, ErrandKind, worldsim_world_messages::Errand)> {
+        let mut modules = self.modules.iter();
+        let rank = modules.position(|module| *module == intention.module)?;
+        let mut kinds = (0..).zip(&self.errands);
+        let (kind, _) = kinds.find(|(_, name)| **name == intention.intention_type.name)?;
+        let errand = worldsim_world_messages::Errand::decode(&intention.body).ok()?;
+        Some((rank, ErrandKind(kind), errand))
+    }
+
+    fn say(&mut self, intention: &Intention, ending: Ending) {
+        say(&mut self.bus, &mut self.taken, intention, ending);
     }
 
     /// Call it after the tick: publishes what the characters said, and how errands ended.
@@ -144,13 +243,13 @@ impl<B: WorldBus> Link<B> {
 
     /// Ends what has run out of time.
     fn run_out(&mut self, clock: Timestamp) {
-        let bus = &mut self.bus;
+        let (bus, taken) = (&mut self.bus, &mut self.taken);
         self.asked.retain(|_, asked| {
             if let Some(job) = &asked.job {
                 match job.intention.duty_at(clock) {
                     Duty::CarryOut => {}
                     Duty::Expire => {
-                        say(bus, &job.intention, Ending::Expired);
+                        say(bus, taken, &job.intention, Ending::Expired);
                         asked.job = None;
                     }
                     Duty::Drop => asked.job = None,
@@ -160,7 +259,7 @@ impl<B: WorldBus> Link<B> {
         });
     }
 
-    fn take(&mut self, simulation: &impl Kernel, intention: Intention, clock: Timestamp) {
+    fn take(&mut self, simulation: &impl Kernel, mut intention: Intention, clock: Timestamp) {
         let character = EntityId(intention.character.0);
         if self.taken.contains_key(&intention.id) {
             return;
@@ -175,24 +274,24 @@ impl<B: WorldBus> Link<B> {
             return;
         }
         let forgotten_at = intention.end_forgotten_at();
-        self.taken.insert(intention.id, forgotten_at);
+        self.taken.insert(
+            intention.id,
+            Taken {
+                character,
+                forgotten_at,
+                outcome: None,
+            },
+        );
         if duty == Duty::Expire {
-            say(&mut self.bus, &intention, Ending::Expired);
+            say(&mut self.bus, &mut self.taken, &intention, Ending::Expired);
             return;
         }
-        let rank = self
-            .modules
-            .iter()
-            .position(|module| *module == intention.module);
-        let kind = (0..)
-            .zip(&self.errands)
-            .find(|(_, name)| **name == intention.intention_type.name)
-            .map(|(number, _)| ErrandKind(number));
-        let errand = worldsim_world_messages::Errand::decode(&intention.body);
-        let (Some(rank), Some(kind), Ok(errand)) = (rank, kind, errand) else {
-            say(&mut self.bus, &intention, Ending::Failed);
+        let Some((rank, kind, errand)) = self.understand(&intention) else {
+            say(&mut self.bus, &mut self.taken, &intention, Ending::Failed);
             return;
         };
+        // Only what is understood, so that all of it fits in one message when the character changes zone.
+        intention.body = errand.encode();
         let sent = (intention.sent_at, intention.id);
         let asked = self.asked.entry((character, rank)).or_insert(Asked {
             newest: sent,
@@ -200,7 +299,7 @@ impl<B: WorldBus> Link<B> {
             job: None,
         });
         if sent < asked.newest {
-            say(&mut self.bus, &intention, Ending::Failed);
+            say(&mut self.bus, &mut self.taken, &intention, Ending::Failed);
             return;
         }
         asked.newest = sent;
@@ -212,7 +311,12 @@ impl<B: WorldBus> Link<B> {
             until: None,
         };
         if let Some(older) = asked.job.replace(job) {
-            say(&mut self.bus, &older.intention, Ending::Failed);
+            say(
+                &mut self.bus,
+                &mut self.taken,
+                &older.intention,
+                Ending::Failed,
+            );
         }
     }
 
@@ -226,7 +330,12 @@ impl<B: WorldBus> Link<B> {
             if busy == Some(character) {
                 // It waits for the higher one to end, unless it had started.
                 if job.until.is_some() {
-                    say(&mut self.bus, &job.intention, Ending::Failed);
+                    say(
+                        &mut self.bus,
+                        &mut self.taken,
+                        &job.intention,
+                        Ending::Failed,
+                    );
                     asked.job = None;
                 }
                 continue;
@@ -234,7 +343,12 @@ impl<B: WorldBus> Link<B> {
             if job.until.is_none() {
                 let errand = job.for_character(clock, simulation.tick());
                 if !simulation.ask(character, &errand) {
-                    say(&mut self.bus, &job.intention, Ending::Failed);
+                    say(
+                        &mut self.bus,
+                        &mut self.taken,
+                        &job.intention,
+                        Ending::Failed,
+                    );
                     asked.job = None;
                     continue;
                 }
@@ -261,7 +375,7 @@ impl<B: WorldBus> Link<B> {
             });
             if let Some(job) = current {
                 let ending = if done { Ending::Done } else { Ending::Failed };
-                say(&mut self.bus, &job.intention, ending);
+                say(&mut self.bus, &mut self.taken, &job.intention, ending);
             }
         }
     }
@@ -354,15 +468,21 @@ fn sighting(sight: Sight, (clock, tick): (Timestamp, Tick)) -> Option<Sighting> 
     })
 }
 
-fn say(bus: &mut impl WorldBus, intention: &Intention, ending: Ending) {
-    publish(
-        bus,
-        &WorldMessage::Outcome(Outcome {
-            intention: intention.id,
-            about: intention.about.clone(),
-            ending,
-        }),
-    );
+fn say(
+    bus: &mut impl WorldBus,
+    taken: &mut BTreeMap<IntentionId, Taken>,
+    intention: &Intention,
+    ending: Ending,
+) {
+    let outcome = Outcome {
+        intention: intention.id,
+        about: intention.about.clone(),
+        ending,
+    };
+    publish(bus, &WorldMessage::Outcome(outcome.clone()));
+    if let Some(taken) = taken.get_mut(&intention.id) {
+        taken.outcome = Some(outcome);
+    }
 }
 
 fn publish(bus: &mut impl WorldBus, message: &WorldMessage) {
