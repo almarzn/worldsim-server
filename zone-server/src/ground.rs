@@ -34,6 +34,10 @@ impl Ground {
         self.layout.owner(position) == self.zone
     }
 
+    pub(crate) fn owner(&self, position: Vec3) -> ZoneId {
+        self.layout.owner(position)
+    }
+
     /// The other zones that must hear of an entity here.
     pub(crate) fn shown_to(&self, position: Vec3) -> Vec<ZoneId> {
         shown_to(self.layout.as_ref(), self.zone, position)

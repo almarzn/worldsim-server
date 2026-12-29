@@ -48,7 +48,7 @@ pub use harm::{Blow, Harm};
 pub use hits::Taken;
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK, Said};
 pub use judge::{Judge, Leap, Limits, Speeds};
-pub use kernel::{Area, Kernel, Wanted};
+pub use kernel::{Area, Kernel, Owns, Wanted};
 pub use link::{Link, asked_since};
 pub use open_ground::OpenGround;
 pub use pace::Pace;

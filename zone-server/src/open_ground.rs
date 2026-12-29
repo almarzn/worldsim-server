@@ -226,7 +226,15 @@ impl Kernel for OpenGround {
         None
     }
 
-    fn stand(&mut self, _: EntityId, _: &RideRecord) -> bool {
+    fn strays(&self) -> Vec<EntityId> {
+        Vec::new()
+    }
+
+    fn part(&mut self, _: EntityId) -> Option<RideRecord> {
+        None
+    }
+
+    fn stand(&mut self, _: EntityId, _: &RideRecord, _: bool) -> bool {
         false
     }
 

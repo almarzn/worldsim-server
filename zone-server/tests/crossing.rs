@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -275,7 +276,7 @@ impl<K: Kernel> Town<K> {
                 *map = Strips::read(&next);
                 border.redraw(Box::new(*map), tick);
                 kernel.redraw(Area {
-                    owns: Box::new(|_| true),
+                    owns: Arc::new(|_| true),
                     start: None,
                     characters: 0,
                 });

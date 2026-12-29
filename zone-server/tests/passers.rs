@@ -10,6 +10,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::still_world;
@@ -237,7 +238,7 @@ impl Game {
             if let Some((border, kernel)) = running {
                 border.redraw(Box::new(map), Tick(self.now + 1));
                 kernel.redraw(Area {
-                    owns: Box::new(move |at| map.owner(at) == zone),
+                    owns: Arc::new(move |at| map.owner(at) == zone),
                     start: Some(Vec3::new(if zone == WEST { -80.0 } else { 20.0 }, 0.0, 0.0)),
                     characters: own[zone.0 as usize],
                 });
@@ -431,7 +432,7 @@ fn a_zone_makes_as_many_characters_as_its_map_says() {
     for characters in [9, 2, 0, 4] {
         let before = zone.characters();
         zone.redraw(Area {
-            owns: Box::new(|_| true),
+            owns: Arc::new(|_| true),
             start: Some(Vec3::default()),
             characters,
         });

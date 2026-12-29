@@ -8,7 +8,7 @@ use worldsim_core::{
 };
 
 use crate::{
-    Area, Body, Passer, World,
+    Area, Body, Owns, Passer, World,
     ground::CEDES_FOR,
     harm::Life,
     notice::Noteworthy,
@@ -219,7 +219,7 @@ pub(crate) struct Inhabitants {
     /// How many this zone makes. Those that come from its neighbors are on top.
     own: usize,
     /// Where this zone makes them.
-    suits: Suits,
+    suits: Owns,
     /// With no player to be near to, the next ones appear around this place.
     start: Vec3,
     /// Since a new map, others may still come from the zones around, or go there. Until then, in ticks lived through,
@@ -248,8 +248,6 @@ pub(crate) struct Inhabitants {
     /// In the last tick, one character after another, and in the order in which each one said it.
     said: Vec<Said>,
 }
-
-type Suits = Box<dyn Fn(Vec3) -> bool + Send>;
 
 /// Near the start, and from where one can walk to where entities appear.
 fn anchor(world: &World, body: Body, start: Vec3) -> Option<Vec3> {
@@ -283,7 +281,7 @@ impl Inhabitants {
     pub(crate) fn new(
         universe: Box<dyn Universe>,
         (first, count): (u64, usize),
-        suits: Suits,
+        suits: Owns,
         world: &World,
         body: Body,
     ) -> Self {
@@ -294,7 +292,7 @@ impl Inhabitants {
             for index in 0..count as u64 {
                 let mut random = Random::new(PLACE, index);
                 let Some(position) = (0..PLACE_TRIES)
-                    .find_map(|_| place(world, body, anchor, start, &suits, &mut random))
+                    .find_map(|_| place(world, body, anchor, start, suits.as_ref(), &mut random))
                 else {
                     continue;
                 };

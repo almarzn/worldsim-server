@@ -250,6 +250,7 @@ impl Kernel for Simulation {
         if let Some(start) = area.start {
             self.places.move_to(start);
         }
+        self.parked.redraw(area.owns.clone(), self.tick);
         if let Some(inhabitants) = &mut self.inhabitants {
             inhabitants.redraw(&self.world, self.body, area);
         }
@@ -351,12 +352,22 @@ impl Kernel for Simulation {
         self.parked.record(ride)
     }
 
-    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool {
+    fn strays(&self) -> Vec<EntityId> {
+        self.parked.strays()
+    }
+
+    fn part(&mut self, ride: EntityId) -> Option<RideRecord> {
+        self.parked.part(ride)
+    }
+
+    fn stand(&mut self, ride: EntityId, record: &RideRecord, brings_place: bool) -> bool {
         let Some(inhabitants) = &self.inhabitants else {
             return false;
         };
         let universe = inhabitants.universe.as_ref();
-        let stands = self.parked.stand(universe, ride, record, self.tick);
+        let stands = self
+            .parked
+            .stand(universe, ride, (record, brings_place), self.tick);
         if stands {
             drop(self.others.take(ride));
             self.contacts.loaded(ride, self.tick);
@@ -490,7 +501,7 @@ impl Simulation {
         mut self,
         universe: Box<dyn Universe>,
         characters: usize,
-        suits: impl Fn(Vec3) -> bool + Send + 'static,
+        suits: impl Fn(Vec3) -> bool + Send + Sync + 'static,
     ) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
@@ -498,7 +509,7 @@ impl Simulation {
         let inhabitants = Inhabitants::new(
             universe,
             (first, characters),
-            Box::new(suits),
+            Arc::new(suits),
             &self.world,
             self.body,
         );
@@ -581,12 +592,17 @@ impl Simulation {
 
     /// The same, but only at the places for which `owns` is true: two zones must not stand a ride at the same one.
     #[must_use]
-    pub fn with_rides_where(mut self, rides: usize, owns: impl Fn(Vec3) -> bool) -> Self {
+    pub fn with_rides_where(
+        mut self,
+        rides: usize,
+        owns: impl Fn(Vec3) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.parked.owns = Arc::new(owns);
         let Some(inhabitants) = &self.inhabitants else {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        self.parked.place(universe, &self.world, rides, owns);
+        self.parked.place(universe, &self.world, rides);
         self
     }
 

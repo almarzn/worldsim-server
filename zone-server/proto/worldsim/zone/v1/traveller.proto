@@ -24,6 +24,16 @@ message Crossing {
   Passer passer = 6;
 }
 
+// A ride that changes zone alone, in place of a handover: the ground of its place has gone to the other zone.
+message Moving {
+  // In the fields of a handover too.
+  uint64 entity = 1;
+  uint64 epoch = 2;
+  // The last tick at which the zone before showed it.
+  uint64 frozen_at = 3;
+  Ride ride = 7;
+}
+
 // All that a zone knows of a character. This is also its record in the store, from the first time that it changes zone.
 // That of one that is no more is empty.
 message Passer {

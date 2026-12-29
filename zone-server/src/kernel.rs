@@ -1,5 +1,7 @@
 //! What the zone server asks of whatever moves its entities.
 
+use std::sync::Arc;
+
 use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe, Vec3};
 
 use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
@@ -12,10 +14,13 @@ pub enum Wanted {
     Elsewhere(EntityId),
 }
 
+/// Whether a position is on the ground of a zone.
+pub type Owns = Arc<dyn Fn(Vec3) -> bool + Send + Sync>;
+
 /// What a zone has of the world, from one map to the next.
 pub struct Area {
     /// Whether a position is in it.
-    pub owns: Box<dyn Fn(Vec3) -> bool + Send>,
+    pub owns: Owns,
     /// Where entities appear. `None` if there is no place for it, and then no character does.
     pub start: Option<Vec3>,
     /// How many characters live in it.
@@ -78,9 +83,15 @@ pub trait Kernel {
     /// What to save of a ride. `None` if it is not here.
     fn ride(&self, ride: EntityId) -> Option<RideRecord>;
 
-    /// Puts a ride back, with nobody aboard. It takes its place again from the one that a new server stood there. False
-    /// if the universe knows no such ride.
-    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool;
+    /// The rides that stand in their places with nobody aboard, on the ground of another zone.
+    fn strays(&self) -> Vec<EntityId>;
+
+    /// Takes such a ride out, to hand it to another zone with its place. `None` if it is no longer one.
+    fn part(&mut self, ride: EntityId) -> Option<RideRecord>;
+
+    /// Puts a ride back, with nobody aboard. It takes its place again from the one that a new server stood there. With `brings_place`,
+    /// the zone before gave its place away with it. False if the universe knows no such ride.
+    fn stand(&mut self, ride: EntityId, record: &RideRecord, brings_place: bool) -> bool;
 
     /// Takes an entity out: another zone has it. The ride of a player stays, and the driver of a ride is on
     /// foot.

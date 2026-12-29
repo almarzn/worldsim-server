@@ -22,7 +22,7 @@ use crate::{
     keeper::{Arrival, Keeper, Settled, is_ride},
     passer::Crossing,
     passers::{Passers, is_passer},
-    traveller::Handover,
+    traveller::{Handover, Moving},
 };
 
 /// Each player and each ride is saved this often, if something changed: 2.5 s. With the 3 s for which a server goes
@@ -201,6 +201,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             }
         }
         self.passers.before(kernel, next);
+        self.rides.before(kernel, next);
         let mut asked = 0;
         inputs.retain(|input| self.lets_in(kernel, next, input, &mut asked));
         others
@@ -293,7 +294,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
                 if let Some(push) = self.pushes.acknowledged(ticket) {
                     kernel.answered(&push, next);
-                } else if self.passers.acknowledged(ticket, next) {
+                } else if self.passers.acknowledged(ticket, next) || self.rides.acknowledged(ticket)
+                {
                 } else if let Some(id) = self.leaving.remove(&ticket)
                     && let Some(entry) = self.entries.get_mut(&id)
                     && matches!(entry.copy, Copy::Frozen { ticket: of, .. } if of == ticket)
@@ -361,6 +363,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             self.passers.receive(ways, crossing, delivery);
             return;
         }
+        if let Some(moving) = Moving::decode(payload) {
+            let ways = (&mut self.bus, &mut self.store);
+            self.rides.receive(ways, moving, delivery);
+            return;
+        }
         let Some(mut handover) = Handover::decode(payload) else {
             return;
         };
@@ -405,7 +412,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     /// A new server of the zone before has the player, and this zone the ride.
     fn stands_alone(&mut self, kernel: &mut impl Kernel, handover: Handover) {
         if let Some((drives, _)) = handover.drives {
-            kernel.stand(drives.id, &RideRecord::from(&drives));
+            kernel.stand(drives.id, &RideRecord::from(&drives), false);
             self.rides.came(kernel, drives.id);
         }
     }
@@ -434,7 +441,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             | Answer::Saved { entity, .. }
                 if is_ride(entity) =>
             {
-                if let Some(ride) = self.rides.hear(answer, &mut self.store, kernel) {
+                let ways = (&mut self.bus, &mut self.store);
+                if let Some(ride) = self.rides.hear(answer, ways, kernel) {
                     self.settled(kernel, ride);
                 }
             }
@@ -769,6 +777,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         self.passers.after(ways, kernel, &self.ground, errands);
         // Until then, the store may still be reading what is written now.
         if self.ready {
+            self.rides.part(&mut self.bus, kernel, &self.ground);
             self.rides.save(&mut self.store, kernel, &with_driver);
         }
     }

@@ -322,15 +322,14 @@ fn populate(
         let town = Box::new(town.patrolled(options.patrol));
         let some = |count| if nobody { 0 } else { count };
         let mine = zone.map(|(zone, _, layout)| (zone, layout.grid.clone()));
+        let owns = move |place| {
+            mine.as_ref()
+                .is_none_or(|(zone, grid)| grid.owner(place) == *zone)
+        };
         simulation = simulation
-            .inhabited_where(town, some(options.characters), move |place| {
-                mine.as_ref()
-                    .is_none_or(|(zone, grid)| grid.owner(place) == *zone)
-            })
+            .inhabited_where(town, some(options.characters), owns.clone())
             .with_traffic(lanes, some(options.traffic))
-            .with_rides_where(some(options.rides), |place| {
-                zone.is_none_or(|(zone, _, layout)| layout.grid.owner(place) == zone)
-            })
+            .with_rides_where(some(options.rides), owns)
             .with_room(options.room);
     }
     Ok(simulation.on_threads(options.threads)?)
