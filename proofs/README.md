@@ -22,7 +22,8 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
-| `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of either server breaks this in ways that the design accepts | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
+| `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of either server breaks this in ways that the design accepts. The model has no clock: for it, a push that takes 1 s or more was dealt with | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
+| `pile-up/` | Several rides run into one ride of another zone. Every push counts once and none undoes another, no zone decides a crash that a push it knows of has ended, and every contact ends | 2 rides that push, in one zone or two: 2 contacts and 1 change of zone, or 2 contacts and 1 crash of the other server. In one zone: 3 contacts |
 | `ride/` | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included. One that was taken out of the world stays out | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
@@ -190,6 +191,11 @@ Each variant removes one precaution:
 | `broken-forgets-pending` | So does the push that waits for an answer | The next zone decides the same crash again |
 | `broken-send-once` in `crash` | A push is sent again until it is answered | One of the two rides is pushed alone |
 | `broken-loaded-takes-old` | A ride that a server loads ignores what was decided before | A push that is repeated counts twice |
+| `broken-takes-its-place` | A push that did not see another one adds to it | The second push undoes the first one |
+| `broken-one-last` | A ride compares a push with the last one by the same ride | The push of a second ride is ignored, and that ride is pushed twice |
+| `broken-no-guess` | A zone goes by where its own pushes left the ride | It decides a crash that is over |
+| `broken-others-go-on` | A zone without a guess waits for the next picture | It decides a crash that is over |
+| `broken-keeps-guess` | A guess goes when a ride comes that pushed the same one elsewhere | The ride that comes hits it again |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by who never crossed a border: nothing was saved, and a new one takes its place.
 
