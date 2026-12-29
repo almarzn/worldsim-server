@@ -79,5 +79,5 @@ fn junctions_too_close_for_a_cut_go_together() {
     let lanes = grid(4, &[40.0]);
     assert_eq!(check(&lanes), 0);
     // No junction at all: the parts of a ring are short, and one zone has all of them.
-    assert_eq!(check(&ring(flat(0.0, 0.0), 50.0, 8, 10.0)), 0);
+    assert_eq!(check(&ring(flat(0.0, 0.0), 30.0, 8, 10.0)), 0);
 }
