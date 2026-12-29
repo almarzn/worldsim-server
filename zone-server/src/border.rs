@@ -437,7 +437,9 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 let ways = (&mut self.bus, &mut self.store);
                 self.passers.hear(answer, ways, kernel);
             }
-            Answer::Held { .. } | Answer::NotHeld { .. } => return Some(answer),
+            Answer::Held { .. } | Answer::NotHeld { .. } | Answer::Drawn { .. } => {
+                return Some(answer);
+            }
             Answer::AllLoaded => self.ready = true,
             Answer::Found { entity, zone } => self.found(kernel, next, entity, zone),
             Answer::Taken { entity } => {

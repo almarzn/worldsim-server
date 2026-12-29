@@ -212,6 +212,7 @@ impl Keeper {
             Answer::Held { .. }
             | Answer::NotHeld { .. }
             | Answer::Found { .. }
+            | Answer::Drawn { .. }
             | Answer::AllLoaded => None,
         }
     }

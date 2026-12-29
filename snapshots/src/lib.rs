@@ -5,10 +5,12 @@
 //!
 //! No call waits, so the zone server can make any of them between two ticks (rule 20).
 
+mod drawn;
 mod lease;
 mod memory;
 mod nats;
 
+pub use drawn::{Drawn, MAP_COUNTS_AFTER};
 pub use lease::{Lease, RENEW_EVERY, STOP_AFTER};
 pub use memory::{MemorySnapshots, MemoryStore};
 pub use nats::{NatsStore, NatsStoreError, NatsStoreOptions};
@@ -68,6 +70,13 @@ pub enum Question {
     Find { entity: EntityId },
     /// The same as [`Question::Load`] for all those of the zone.
     LoadAll { zone: ZoneId },
+    /// Draws the map that comes after the one of number `after`, for all servers. Refused if that is not the last one, or
+    /// if it does not count yet at `now`, a time that the clock of the store has reached.
+    Draw {
+        after: u64,
+        map: Vec<u8>,
+        now: Duration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +85,8 @@ pub enum Answer {
         number: u64,
         /// The time on the clock of the store, which all zones share, since the Unix epoch.
         at: Duration,
+        /// The last map, read after the question was asked. `None` if nobody drew one yet.
+        drawn: Option<Drawn>,
     },
     /// Another server has the zone.
     NotHeld { number: u64 },
@@ -100,6 +111,8 @@ pub enum Answer {
     },
     /// Every [`Answer::Loaded`] of a [`Question::LoadAll`] has come.
     AllLoaded,
+    /// The answer to a [`Question::Draw`]. The next [`Answer::Held`] says which map there is.
+    Drawn { done: bool },
 }
 
 /// What a question does to the record of an entity.

@@ -221,6 +221,7 @@ impl Passers {
             Answer::Held { .. }
             | Answer::NotHeld { .. }
             | Answer::Found { .. }
+            | Answer::Drawn { .. }
             | Answer::AllLoaded => {}
         }
     }
