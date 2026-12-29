@@ -19,6 +19,8 @@ use crate::{
     hits::{Hit, Sending},
     inhabitants::FIRST_CHARACTER,
     keeper::{Arrival, Keeper, Settled, is_ride},
+    passer::Crossing,
+    passers::{Passers, is_passer},
     traveller::Handover,
 };
 
@@ -51,8 +53,7 @@ pub struct Border<B, S> {
     shown_by: BTreeMap<EntityId, (Tick, ZoneId)>,
     hits: Sending<Blow>,
     pushes: Sending<Push>,
-    /// The hits that the characters of this zone took from others.
-    taken: BTreeMap<EntityId, Taken>,
+    passers: Passers,
 }
 
 /// What the zone knows of one player.
@@ -136,13 +137,18 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             shown_by: BTreeMap::new(),
             hits: Sending::default(),
             pushes: Sending::default(),
-            taken: BTreeMap::new(),
+            passers: Passers::new(zone),
         }
     }
 
     /// The same store holds the lease of the zone.
     pub fn store(&mut self) -> &mut S {
         &mut self.store
+    }
+
+    /// The characters that slow modules asked something of, see [`crate::Link::tied`]. They stay in this zone.
+    pub fn tie(&mut self, characters: BTreeSet<EntityId>) {
+        self.passers.tie(characters);
     }
 
     /// Whether the players of the server before this one are back.
@@ -186,6 +192,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
             }
         }
+        self.passers.before(kernel, next);
         let mut asked = 0;
         inputs.retain(|input| self.lets_in(kernel, next, input, &mut asked));
         others
@@ -274,6 +281,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
                 if let Some(push) = self.pushes.acknowledged(ticket) {
                     kernel.answered(&push, next);
+                } else if self.passers.acknowledged(ticket, next) {
                 } else if let Some(id) = self.leaving.remove(&ticket)
                     && let Some(entry) = self.entries.get_mut(&id)
                     && matches!(entry.copy, Copy::Frozen { ticket: of, .. } if of == ticket)
@@ -305,11 +313,10 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     fn is_hit(&mut self, kernel: &mut impl Kernel, next: Tick, from: ZoneId, hit: Hit) -> bool {
         let target = hit.target;
         let taken = if target.0 >= FIRST_CHARACTER {
-            // A character never leaves its server, so one that is not here is no more.
-            if !kernel.has_character(target) {
-                return true;
+            match self.passers.taken(kernel, target) {
+                Ok(taken) => taken,
+                Err(is_no_more) => return is_no_more,
             }
-            self.taken.entry(target).or_default()
         } else {
             let Some(Entry {
                 copy: Copy::Here(here),
@@ -335,6 +342,11 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         // The store is still loading this zone, so it would load the player a second time. The two answers could not be
         // told apart.
         if !self.ready {
+            return;
+        }
+        if let Some(crossing) = Crossing::decode(payload) {
+            let ways = (&mut self.bus, &mut self.store);
+            self.passers.receive(ways, crossing, delivery);
             return;
         }
         let Some(mut handover) = Handover::decode(payload) else {
@@ -414,6 +426,16 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     self.settled(kernel, ride);
                 }
             }
+            Answer::Taken { entity }
+            | Answer::Refused { entity, .. }
+            | Answer::Loaded { entity, .. }
+            | Answer::NotLoaded { entity }
+            | Answer::Saved { entity, .. }
+                if is_passer(entity) =>
+            {
+                let ways = (&mut self.bus, &mut self.store);
+                self.passers.hear(answer, ways, kernel);
+            }
             Answer::Held { .. } | Answer::NotHeld { .. } => return Some(answer),
             Answer::AllLoaded => self.ready = true,
             Answer::Found { entity, zone } => self.found(kernel, next, entity, zone),
@@ -458,31 +480,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                     self.stands_alone(kernel, *handover);
                 }
             }
-            Answer::Loaded { entity, record } => {
-                self.entries.entry(entity).or_default().asked = None;
-                let outside = if record.state.is_empty() {
-                    Outside::New
-                } else {
-                    // A record that a later version wrote stays in the store, for a server that can read it.
-                    let traveller = Traveller::decode(&record.state)?.after_a_crash(next);
-                    if traveller.asleep_since.is_some() {
-                        Outside::Asleep(traveller)
-                    } else {
-                        Outside::Arriving(Box::new(Arriving {
-                            traveller,
-                            shown: Tick(0),
-                            drives: None,
-                        }))
-                    }
-                };
-                let connection = match &outside {
-                    Outside::Arriving(arriving) => arriving.traveller.connection,
-                    Outside::New | Outside::Asleep(_) => 0,
-                };
-                kernel.remove(entity);
-                let here = Here::new(record.epoch, record.state, connection, outside);
-                self.put(entity, here);
-            }
+            Answer::Loaded { entity, record } => self.loaded(kernel, next, entity, record),
             Answer::NotLoaded { entity } => {
                 self.entries.entry(entity).or_default().asked = None;
             }
@@ -504,6 +502,36 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             }
         }
         None
+    }
+
+    /// A player that this zone had before.
+    fn loaded(&mut self, kernel: &mut impl Kernel, next: Tick, entity: EntityId, record: Record) {
+        self.entries.entry(entity).or_default().asked = None;
+        let outside = if record.state.is_empty() {
+            Outside::New
+        } else {
+            // A record that a later version wrote stays in the store, for a server that can read it.
+            let Some(traveller) = Traveller::decode(&record.state) else {
+                return;
+            };
+            let traveller = traveller.after_a_crash(next);
+            if traveller.asleep_since.is_some() {
+                Outside::Asleep(traveller)
+            } else {
+                Outside::Arriving(Box::new(Arriving {
+                    traveller,
+                    shown: Tick(0),
+                    drives: None,
+                }))
+            }
+        };
+        let connection = match &outside {
+            Outside::Arriving(arriving) => arriving.traveller.connection,
+            Outside::New | Outside::Asleep(_) => 0,
+        };
+        kernel.remove(entity);
+        let here = Here::new(record.epoch, record.state, connection, outside);
+        self.put(entity, here);
     }
 
     /// The store says which zone has the target of some hits or pushes.
@@ -555,7 +583,10 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     fn send_blows(&mut self, kernel: &mut impl Kernel, tick: Tick) {
         for blow in kernel.take_blows() {
             let shown_by = self.shown_by.get(&blow.target).map(|&(_, zone)| zone);
-            self.hits.fire(tick, blow.target, blow, shown_by);
+            // Whoever was hit in the picture of a moment ago can have left since. The store will know where it went.
+            let left = || self.passers.just_left(blow.target).then_some(self.zone);
+            self.hits
+                .fire(tick, blow.target, blow, shown_by.or_else(left));
         }
         for push in kernel.take_pushes() {
             let shown_by = self.shown_by.get(&push.target).map(|&(_, zone)| zone);
@@ -637,7 +668,6 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
         self.send_blows(kernel, tick);
         self.shown_by
             .retain(|_, (at, _)| tick.0.saturating_sub(at.0) < SHOWN_FOR);
-        self.taken.retain(|&id, _| kernel.has_character(id));
         for (id, traveller) in kernel.take_left() {
             if let Some(entry) = self.entries.get_mut(&id)
                 && let Copy::Here(here) = &mut entry.copy
@@ -709,6 +739,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             }
         }
         self.save_the_sleepers(tick);
+        let ways = (&mut self.bus, &mut self.store);
+        self.passers.after(ways, kernel, self.layout.as_ref());
         // Until then, the store may still be reading what is written now.
         if self.ready {
             self.rides.save(&mut self.store, kernel, &with_driver);

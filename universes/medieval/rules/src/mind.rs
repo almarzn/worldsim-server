@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use worldsim_core::ai::{Ai, Input, Memory, Run, Score, Status, TaskId, Tasks, Trace};
 use worldsim_core::{
-    Ability, Character, Driving, EntityId, EntityState, Go, KindId, Order, Places, Ride, Sense,
-    Signs, StanceId, Tick, Universe, Vec3,
+    Ability, Character, Driving, EntityId, EntityState, Go, KindId, Order, Places, Record, Ride,
+    Sense, Signs, StanceId, Tick, Universe, Vec3,
 };
 
 use crate::{
@@ -35,9 +35,9 @@ const QUIVER: u16 = 12;
 
 /// Where a drawn blade was. Of two that are as sure and as recent, the nearer is kept.
 #[derive(Clone, Copy)]
-struct Blade {
-    distance: f32,
-    place: Vec3,
+pub(crate) struct Blade {
+    pub(crate) distance: f32,
+    pub(crate) place: Vec3,
 }
 
 impl Ord for Blade {
@@ -65,6 +65,29 @@ impl PartialEq for Blade {
 
 impl Eq for Blade {}
 
+impl Medieval {
+    fn born(&self, seed: u64) -> Inhabitant {
+        let mut dice = Dice(seed);
+        // One in ten keeps watch.
+        let guard = dice.roll() < 0.1;
+        let courage = dice.roll();
+        Inhabitant {
+            world: Arc::clone(&self.world),
+            kind: if guard { GUARD } else { VILLAGER },
+            villager: Villager {
+                threat: 0.0,
+                threat_distance: 0.0,
+                courage: if guard { 0.6 + 0.4 * courage } else { courage },
+                health: 1.0,
+                has_horse: !guard && dice.roll() < 0.2,
+                arrows: if guard { QUIVER } else { 0 },
+            },
+            blades: Memory::new(self.world.memory),
+            run: Run::default(),
+        }
+    }
+}
+
 impl Universe for Medieval {
     fn player(&self) -> KindId {
         PLAYER
@@ -88,24 +111,15 @@ impl Universe for Medieval {
     }
 
     fn character(&self, seed: u64) -> Box<dyn Character> {
-        let mut dice = Dice(seed);
-        // One in ten keeps watch.
-        let guard = dice.roll() < 0.1;
-        let courage = dice.roll();
-        Box::new(Inhabitant {
-            world: Arc::clone(&self.world),
-            kind: if guard { GUARD } else { VILLAGER },
-            villager: Villager {
-                threat: 0.0,
-                threat_distance: 0.0,
-                courage: if guard { 0.6 + 0.4 * courage } else { courage },
-                health: 1.0,
-                has_horse: !guard && dice.roll() < 0.2,
-                arrows: if guard { QUIVER } else { 0 },
-            },
-            blades: Memory::new(self.world.memory),
-            run: Run::default(),
-        })
+        Box::new(self.born(seed))
+    }
+
+    fn resume(&self, seed: u64, saved: &Record) -> Box<dyn Character> {
+        Box::new(
+            self.born(seed)
+                .recall(saved)
+                .unwrap_or_else(|| self.born(seed)),
+        )
     }
 
     fn ride(&self, seed: u64) -> Option<Ride> {
@@ -154,17 +168,21 @@ impl Dice {
     }
 }
 
-struct Inhabitant {
-    world: Arc<World>,
+pub(crate) struct Inhabitant {
+    pub(crate) world: Arc<World>,
     kind: KindId,
     villager: Villager,
-    blades: Memory<EntityId, Blade>,
-    run: Run,
+    pub(crate) blades: Memory<EntityId, Blade>,
+    pub(crate) run: Run,
 }
 
 impl Character for Inhabitant {
     fn kind(&self) -> KindId {
         self.kind
+    }
+
+    fn save(&self, now: Tick) -> Record {
+        self.remember(now)
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {

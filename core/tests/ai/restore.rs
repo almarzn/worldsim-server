@@ -1,4 +1,5 @@
 use crate::common::{Character, names, scored_by};
+use worldsim_core::Keep;
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, Pick, Place, RestoreError, Saved, SavedErrand, SavedState, Score, StateDef, Status, Tree,
@@ -69,7 +70,9 @@ fn a_run_restored_elsewhere_makes_the_same_choices() {
     let saved = tree.save(&original.run);
     assert_eq!(saved.place, states(&["root", "g", "b"]));
     restored.set("y", 0.9);
-    restored.run = tree.restore(&saved).unwrap();
+    restored.run = tree
+        .restore(&Saved::found(saved.keep().as_ref()).unwrap())
+        .unwrap();
     assert_eq!(restored.run.since(), original.run.since());
 
     let original_log = rest_of_the_story(&mut original, &tree);

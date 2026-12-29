@@ -7,7 +7,7 @@ use prost::Message;
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
 use worldsim_world_messages::Ticket;
 
-use crate::{Blow, inhabitants::FIRST_CHARACTER, traffic::FIRST_RIDE, traveller::proto};
+use crate::{Blow, passers::is_passer, traveller::proto};
 
 /// If nobody answers for this long, the target may have changed zone, so the store says where it is: 250 ms.
 const ASK_AFTER: u64 = TICKS_PER_SECOND / 4;
@@ -151,11 +151,6 @@ impl<T> Default for Sending<T> {
 impl<T: Copy> Sending<T> {
     /// One in the tick `now`. `owner` is the zone that showed the target last.
     pub(crate) fn fire(&mut self, now: Tick, target: EntityId, what: T, owner: Option<ZoneId>) {
-        // A character stays with its server. If that one is gone, so is the character.
-        let character = (FIRST_CHARACTER..FIRST_RIDE).contains(&target.0);
-        if character && owner.is_none() {
-            return;
-        }
         self.last = (self.last + 1).max(now.0 * PER_TICK);
         let aimed = self.targets.entry(target).or_insert(AllAt {
             owner,
@@ -163,7 +158,6 @@ impl<T: Copy> Sending<T> {
             asked: false,
             ask_at: match owner {
                 None => now,
-                Some(_) if character => Tick(u64::MAX),
                 Some(_) => Tick(now.0 + ASK_AFTER),
             },
         });
@@ -240,6 +234,12 @@ impl<T: Copy> Sending<T> {
         let Some(aimed) = self.targets.get_mut(&target) else {
             return Vec::new();
         };
+        // The store does not know a character that never changed zone. The zone that showed it says whether it is gone.
+        let zone = if is_passer(target) {
+            zone.or(aimed.owner)
+        } else {
+            zone
+        };
         aimed.asked = false;
         aimed.ask_at = Tick(now.0 + ASK_AGAIN_AFTER);
         if zone.is_some() && zone == aimed.owner {
@@ -279,6 +279,21 @@ mod tests {
             what: blow,
             number,
             oldest,
+        }
+    }
+
+    /// `broken-no-record-stops` of the model. The store does not know a character that never changed zone.
+    #[test]
+    fn a_hit_on_a_passer_by_goes_on_without_a_record() {
+        for (target, goes_on) in [(EntityId(2), false), (EntityId(1 << 52), true)] {
+            let mut sending = Sending::default();
+            sending.fire(Tick(5), target, hit(0, 0).what, Some(NORTH));
+            let due = sending.due(WEST);
+            assert_eq!(due[0].0, NORTH);
+            sending.sent(due[0].1, Ticket(1));
+            let stopped = sending.hear(Tick(9), target, None);
+            assert_eq!(stopped.is_empty(), goes_on);
+            assert_eq!(!sending.to(target).is_empty(), goes_on);
         }
     }
 

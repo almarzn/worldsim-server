@@ -4,6 +4,7 @@
 //! without leaving its server. What tasks did to the world must be the same for both.
 
 use crate::common::{names, scored_by};
+use worldsim_core::Keep;
 use worldsim_core::Tick;
 use worldsim_core::ai::{
     Ai, FactId, Facts, Input, Pick, Run, Saved, Score, Script, StateDef, Status, TaskId, Tasks,
@@ -103,7 +104,9 @@ fn record(ai: &dyn Ai, life: &Life, twin: &Life) -> Record {
 
 fn load(ai: &dyn Ai, record: &Record) -> Life {
     Life {
-        run: ai.restore(&record.saved).unwrap(),
+        run: ai
+            .restore(&Saved::found(record.saved.keep().as_ref()).unwrap())
+            .unwrap(),
         did: record.did.clone(),
     }
 }

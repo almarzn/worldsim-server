@@ -3,7 +3,7 @@
 //! The universe says what a character wants, the zone server how it gets there: a universe knows neither the walls nor
 //! the paths, and the zone server knows neither what a character is nor why it runs.
 
-use crate::{EntityState, KindId, StanceId, Tick, Vec3};
+use crate::{EntityState, KindId, Record, StanceId, Tick, Vec3};
 
 pub trait Universe: Send {
     /// What a player is.
@@ -18,6 +18,12 @@ pub trait Universe: Send {
 
     /// A new character. The same `seed` gives the same one (rule 23).
     fn character(&self, seed: u64) -> Box<dyn Character>;
+
+    /// The character of this `seed` as [`Character::save`] left it, on another server or after a crash. It then does as
+    /// one that never left. A record that makes no sense gives a new character.
+    fn resume(&self, seed: u64, _saved: &Record) -> Box<dyn Character> {
+        self.character(seed)
+    }
 
     /// Something that goes along the lanes. The same `seed` gives the same one (rule 23). `None` if nothing does.
     fn ride(&self, seed: u64) -> Option<Ride> {
@@ -182,6 +188,12 @@ pub trait Character: Send {
     /// What it has to say since the last call, one thing at a time. Asked after it has thought.
     fn tell(&mut self) -> Option<Word> {
         None
+    }
+
+    /// What its next server must know of it at `now` that its seed does not say, for [`Universe::resume`]. Asked once
+    /// [`tell`](Self::tell) has nothing more to give. A later version must still read what an earlier one wrote.
+    fn save(&self, _now: Tick) -> Record {
+        Record::default()
     }
 
     /// Who it is searching for. It then also notices whoever fits, even without any [`Signs`],

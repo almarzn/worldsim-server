@@ -9,7 +9,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, Push, Traveller, Wanted, World,
+    Blow, Body, Harm, Judge, Kernel, Passer, Push, Traveller, Wanted, World,
     contacts::{Abroad, Contacts},
     crash::{Boxes, Crashes, Placed, TICK, meet, share, steps},
     crew::{Crew, Move},
@@ -323,6 +323,17 @@ impl Kernel for Simulation {
         self.players.insert(id, player);
     }
 
+    fn let_go(&mut self, character: EntityId) -> Option<Passer> {
+        self.inhabitants.as_mut()?.let_go(character, self.tick)
+    }
+
+    fn take_in(&mut self, character: EntityId, passer: Passer) {
+        if let Some(inhabitants) = &mut self.inhabitants {
+            self.past.add(character, self.others.take(character));
+            inhabitants.take_in(character, &passer);
+        }
+    }
+
     fn used_rides(&self) -> Vec<EntityId> {
         self.parked.used()
     }
@@ -347,6 +358,10 @@ impl Kernel for Simulation {
     fn remove(&mut self, entity: EntityId) {
         if self.players.remove(&entity).is_some() {
             self.parked.is_left(entity, self.tick);
+        } else if let Some(inhabitants) = &mut self.inhabitants
+            && inhabitants.has(entity)
+        {
+            inhabitants.remove(entity);
         } else {
             self.parked.remove(entity, self.tick);
             // The zone that has it knows what it met.
@@ -455,11 +470,29 @@ impl Simulation {
     /// Makes `universe` say what the players are, and fills the world around its start with up to
     /// `characters` characters. One for which no place is found is left out.
     #[must_use]
-    pub fn inhabited(mut self, universe: Box<dyn Universe>, characters: usize) -> Self {
+    pub fn inhabited(self, universe: Box<dyn Universe>, characters: usize) -> Self {
+        self.inhabited_where(universe, characters, |_| true)
+    }
+
+    /// The same, but characters only appear in the places that suit: those that this zone owns. Else it would make them
+    /// for its neighbors without end.
+    #[must_use]
+    pub fn inhabited_where(
+        mut self,
+        universe: Box<dyn Universe>,
+        characters: usize,
+        suits: impl Fn(Vec3) -> bool + Send + 'static,
+    ) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
         let first = FIRST_CHARACTER + self.numbers;
-        let inhabitants = Inhabitants::new(universe, first, characters, &self.world, self.body);
+        let inhabitants = Inhabitants::new(
+            universe,
+            (first, characters),
+            Box::new(suits),
+            &self.world,
+            self.body,
+        );
         self.inhabitants = Some(inhabitants);
         self
     }

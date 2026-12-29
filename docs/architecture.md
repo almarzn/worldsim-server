@@ -131,6 +131,7 @@ pub trait Universe {
     fn player(&self) -> KindId;
     fn player_stance(&self, wished: StanceId) -> StanceId;  // the last word on what a player asks for
     fn character(&self, seed: u64) -> Box<dyn Character>;
+    fn resume(&self, seed: u64, saved: &Record) -> Box<dyn Character>;  // as `save` left it, on another server
     fn ride(&self, seed: u64) -> Option<Ride>;              // the size of a ride, how it moves and how it is driven, if anything rides
     fn signs(&self, state: &EntityState) -> Signs;          // from how far it is seen and heard
     fn look(&self, state: &EntityState) -> LookId;          // what tells it from others of its kind
@@ -149,6 +150,7 @@ pub trait Character {
     fn ask(&mut self, now: Tick, errand: &Errand) -> bool;       // a module wants something. False if it never does that
     fn tell(&mut self) -> Option<Word>;                          // what slow modules should hear
     fn seeks(&self) -> Option<Description>;                      // the kind and the look that it is searching for
+    fn save(&self, now: Tick) -> Record;                         // what it has lived through. Its seed says the rest
 }
 
 /// What drives the rides of one zone. The zone server gives them their IDs.
@@ -192,7 +194,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
-**Characters stay in one zone for now.** The zone server makes them when it starts, near the start of the map, as many as `--characters` says. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. They are not saved and not handed over. One that walks past the line stays with its server, and so does a ride of the traffic. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
+**Each zone makes its characters.** It does so when it starts, near the start of the map, as many as `--characters` says, and only on its own ground: else it would make them for its neighbors without end. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. One that walks past the line changes zone, see [Crossing a border](#crossing-a-border). A ride of the traffic stays with its server. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
 
 **Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
@@ -204,7 +206,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room or are all out of reach, see below. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
 
-**Characters follow the players.** `--characters` is a number for the whole zone, too small to fill a large map. So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves. A zone knows its own players, and those of its neighbors within 150 m of the line: someone who looks across from farther can see a character of the other side disappear.
+**Characters follow the players.** `--characters` is how many a zone makes by itself, too few to fill a large map. Those that arrive from a neighbor come on top: see [Crossing a border](#crossing-a-border). So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves, and those on top go. A zone knows its own players, and those of its neighbors within 150 m of the line: someone who looks across from farther can see a character of the other side disappear.
 
 **Rides go by themselves, and also stay in one zone for now.** The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
 
@@ -338,7 +340,9 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 3. **It crosses the line:** A freezes it and sends the full handover, epoch 8, again and again until B acknowledges. B saves it in the snapshot store, then simulates it. A frozen character sees and hears nothing, so it never knows what happened around it at that moment. A hit is not lost, see below.
 4. **On the other side:** B simulates it and sends its state to A, which now holds the ghost.
 
-**Written so far: players, each one alone in its group, with the ride that they drive.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. A player sees both sides, because the gateway listens to both zones, and shots cross the line, see below.
+**Written so far: players and characters, each one alone in its group, and the ride that a player drives.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. A player sees both sides, because the gateway listens to both zones, and shots cross the line, see below.
+
+**A character takes its whole mind along:** what it remembers, how it is hurt, and where it is in its AI. It keeps its ID. The zone that it leaves makes another one in its place, and the zone that it reaches has one more than `--characters` says. One of those on top is not replaced when it dies or makes way, and goes at once when there is no player to see it. In two trials with the real programs and NATS on one machine, four zones and 60 bots, characters changed zone 55 times in 4 minutes. Nobody showed them for one tick as a rule. With five servers killed, the longest was 2.1 s, for one that went to a zone while a spare took it over. No character was in two zones.
 
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
@@ -349,7 +353,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 - Each hit also says which is the oldest one on this target that the shooter’s zone still sends. The target forgets the numbers of that zone before that one, and refuses them from then on: a late copy does not count.
 - The numbers of a zone always grow. A zone that restarts takes numbers that it has never used.
 - A hit goes to the last owner that the shooter’s zone heard of: the zone that showed the ghost. A zone that does not have the target says nothing. While nobody answers, the shooter’s zone asks the store who has the target, 250 ms after the shot and then every second, outside the tick, and sends the hit there. It can be itself. If the store has no record, or the marker of a removed entity, it stops sending. Otherwise it would send for ever. This design had the wrong zone ask the store and answer with the new owner, until the code was written: one message less does the same.
-- A character has no record, but it never leaves its server either. So its zone answers a hit on one that is not there any more.
+- A character has no record until it first changes zone. So when the store has none, the shooter’s zone goes on. It can also be the zone that the character has just left: the screen of a player still shows it, and no other zone does yet. That zone keeps the hit until the store says who took the character. The last zone that had the character answers a hit on one that is no more, and the marker in the store says which zone that is. A zone says nothing for 10 s about one that left it: by then, a hit is too old to take health. A new server does not know who left the one before it, so it can answer for them. Such a hit is lost, like others in a crash.
 - A hit older than 5 s is answered, but takes no health: the target may have gone out and got up since. The model has no clock: for it, such a hit was dealt with.
 
 **Ghosts, as written so far.** At each tick, a zone tells each neighbor about its entities within 150 m of the line or beyond it: someone who crosses stays with its zone for 75 m more, and must see from there as far as a shot goes. A player there can hit them, characters notice them, and the traffic brakes for those on foot. They are not simulated, but for a ride that this zone just pushed: see [Crashes](#crashes). A zone keeps the pictures of each ghost for 250 ms, apart from those of all others, so a message that is lost or late hides nobody else. One that is not shown for 250 ms is gone. With 2,500 players on each side within 140 m of the line, showing them, taking those of the other side and keeping the players took 1.7 ms per tick in all (half of the ticks, two zones in one program without NATS).
@@ -453,7 +457,7 @@ Each zone server saves what matters to the players every 2.5 seconds. When it di
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
-**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. It loads the rides that someone has driven too. New passers-by and other rides appear. A player who drove is on foot in the place of its ride, and gets in again. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
+**Written so far:** the first step, then a spare takes the lease itself and loads the players of the zone. It loads the rides that someone has driven too. New passers-by and other rides appear, and those that the store still has are marked as removed. A player who drove is on foot in the place of its ride, and gets in again. A server that has lost its zone ends, and the service manager of the machine must start it again: it is then the spare. The store keeps one copy of each record so far, on one NATS server: three copies come with three machines.
 
 **In a trial** with the real programs and one NATS server on one machine, 60 bots stood in a zone whose server was killed with `kill -9`. They were back after 5.0 s, at most 9 m from where they had been. A server that was only frozen for 8 s lost its zone to the spare, and stopped before its next tick when it went on.
 
@@ -470,13 +474,15 @@ In four more trials, one player drove back and forth across the line between two
 | Players | Every 2.5 s, if something changed |
 | Rides that a player has driven | The same, together with whoever drives them |
 | Characters tied to a player: in a fight with one, or carrying out an intention | Every 2.5 s, if something changed, and when an intention ends |
-| Passers-by | Only when they come close to a border, or join a group |
+| Passers-by | Only when they arrive in another zone, or join a group |
 
-A group is never handed over before each member has its record. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by loaded after a crash gets a new place, otherwise they would all come back in a line along the border. Saves are spread over the 2.5 seconds, so they never all leave on the same tick.
+A group is never handed over before each member has its record. Only a character alone is: the zone that takes it writes its first record before it simulates it. Saving everyone at a border keeps a single crossing protocol, and nobody is ever simulated twice. A passer-by that the store still has after a crash does not come back: a new one takes its place elsewhere, otherwise they would all come back in a line along the border. Saves are spread over the 2.5 seconds, so they never all leave on the same tick.
 
 **One record per group and one per entity, never one per zone.** For a character, the state in its record includes where it is in its AI, and its short memory, so that it does not forget a player by crossing a border. All of it comes from the same tick. “Everything in zone 3” is a question to the store, not a file. A file per zone would be wrong as soon as one entity crosses a border.
 
 The AI is saved by the names of its active states and of their tasks, with the tick of its last change, the results it has not acted on yet, the sequences that the character is busy with, the conditions that have not stopped and whether they have had their turn, and the states left aside after a failure. A condition is named by its state and the state it leads to, so a new version can add others around it. Every other kind of AI goes through the same interface: a bot that plays a fixed list of tasks is saved by its position in the list and the name of the task there.
+
+**Written so far:** both universes save and resume their characters, as a `Record` of plain fields with numbers. The core has a trait for it, `Keep`, and the macros `kept!` and `kept_as_inside!` write it for a type. Two versions of a server run side by side during an update, so a later one can add a field, never change what one means. The code of the tick stops there: turning a record into bytes is for the zone server (rules 9 and 20). In the tests, one that goes to another server at random moments does the same as its twin that stays, at every tick. A character is saved when it arrives in a zone, and not again. After a crash, the new server takes out of the world those that the store gives it back, since it has made as many new ones.
 
 **When the AI has changed** between two versions of a server, an active state may be gone, or have other tasks. The new server does not guess. It tells the universe to drop every task that the character still has, then starts that character again from the top of its AI. The character keeps its short memory. What a task did when it started can then happen a second time, since it is a new start.
 
@@ -518,14 +524,14 @@ pub trait SnapshotStore {
     fn save(&self, entity: EntityId, group: GroupId, version: Version, snapshot: &Snapshot) -> Result<Version, Refused>;
     fn groups_of(&self, zone: ZoneId) -> Vec<(GroupId, Epoch)>;
     fn members_of(&self, group: GroupId) -> Vec<(EntityId, Version, Snapshot)>;
-    /// Who simulates an entity, through its group. `None` without a record, or with the marker of a removed entity.
+    /// Who simulates an entity, through its group. `None` without a record. The marker of a removed entity gives its last zone.
     fn owner_of(&self, entity: EntityId) -> Option<ZoneId>;
 }
 ```
 
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
-- **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player and per ride that someone has driven, with its zone, its epoch and its state. A driver and its ride cross in one handover, but each has its own epoch, see [Crossing a border](#crossing-a-border). Groups come with the first entities that must stay together. The leases are in the same store.
+- **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, per ride that someone has driven and per character that has changed zone, with its zone, its epoch and its state. A driver and its ride cross in one handover, but each has its own epoch, see [Crossing a border](#crossing-a-border). Groups come with the first entities that must stay together. The leases are in the same store.
 - **The tick never waits.** Saves leave in the background. An entity that has just arrived waits for its own. One that crosses first waits for a save that is on its way, its own or that of its ride, a few milliseconds.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Each player at the wheel adds the writes of its ride, so 4,000 more if all of them drive. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
@@ -557,7 +563,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body and the hits that it took | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `control.load.12` | The load of a zone | Plain NATS |
@@ -602,7 +608,7 @@ The check of the clock is not in the model. The tests of the bus cover it: witho
 
 If a module dies, the world goes on. Nobody decides on revenge until it is back.
 
-**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. As characters are not saved yet, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
+**In the zone server**, one part sits between the simulation and the bus. Before each tick, it takes what the bus has and sends characters on errands. After it, it publishes what they said and how errands ended. It never waits. `--modules` lists the modules that may ask something of a character, the most important first. A character that was asked something stays with its server until the end of that is forgotten, 15 s after the deadline, even far past the line. An intention for a character that is elsewhere is kept, because the character may be on its way. As characters are not saved between two crossings, a new server has new people: it only reads the intentions sent since it started, and the older ones end in silence.
 
 ### Police
 
@@ -635,7 +641,6 @@ This replaces the first two precautions of the table above for a module that own
 - Officers do not fire, and do not go where they hear a shot. One that is killed is replaced on its errand 30 s after it last spoke.
 - After a restart, an officer without an errand is unknown until it speaks, for 10 s at most.
 - When the police is down for more than 5 minutes, a long case can come back less bad than it was.
-- Between two zones, characters with the same number would be taken for one. See [To decide](#to-decide).
 
 ### Modules by different authors
 
@@ -998,7 +1003,7 @@ Eighteen designs are already checked:
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
 | Memory in the stream | A module without a database that restarts knows every intention that the bus held, sends nothing before that, and takes silence for an answer only when it is real | 2 intentions, 2 restarts |
 | Level of a case | A module without a database that restarts knows how bad an open case is, however long ago it became so | Reads 4 steps back, notes every 2, down for 2, 3 restarts, 14 steps |
-| Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. The zone of the target deals with every shot, unless a crash takes it back or the target is gone for good. No hit is sent for ever. The same for a character, which the store does not know | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal. For a character: 2 shots from two zones, 1 crash of each, 1 removal |
+| Hits | A shot never counts twice, even when messages are lost or repeated, when two zones shoot at the target, when it changes zone, or when a server crashes. The zone of the target deals with every shot, unless a crash takes it back or the target is gone for good. No hit is sent for ever. The same for a character, which the store does not know until it first changes zone | 2 shots from one zone: 2 moves, 1 crash on each side, 1 removal. From two zones: 1 move. No hit sent for ever: 1 shot with all of that, or 2 shots, 1 move, 1 crash of the target’s zone, 1 removal. For a character that stays: 2 shots from two zones, 1 crash of each, 1 removal. For one that changes zone: 1 shot, 2 moves, 1 crash on each side, 1 removal, or 2 shots with no crash of the shooter’s zone |
 | Driving | A motion from before a correction never undoes it, even after a crash of the server. Once the player stops, the client and the zone have the ride at the same place | 3 motions, 3 decisions of the zone |
 | Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. The model has no clock: for it, a push that takes 1 s or more was dealt with. When the server that decides dies, two limits are accepted, and one more when the other server dies, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
 | Pile-up | When several rides run into one ride of another zone, every push counts once, and none undoes another. A zone does not decide a crash that a push it knows of has ended | 2 rides that push: 2 crashes and 1 change of zone, or 2 crashes and 1 crash of the other server, or 3 crashes in one zone |

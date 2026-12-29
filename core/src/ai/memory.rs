@@ -115,6 +115,14 @@ impl<K: Copy + Ord, V> Memory<K, V> {
             .filter_map(move |trace| self.remembered(trace, now))
     }
 
+    /// The same, to save it. To put it back, [`learn`](Self::learn) each one again.
+    pub fn traces(&self, now: Tick) -> Vec<Trace<K, V>>
+    where
+        V: Clone,
+    {
+        self.all(now).map(|(trace, _)| trace.clone()).collect()
+    }
+
     /// Frees what has faded at `now`. It shows nothing different from then on.
     pub fn forget_faded(&mut self, now: Tick) {
         let retention = self.retention;

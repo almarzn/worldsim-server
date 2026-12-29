@@ -9,8 +9,8 @@ use worldsim_core::ai::{
     TaskId, Tasks, Trace, Tree, TreeBuilder, TreeError, Utility, Vocabulary,
 };
 use worldsim_core::{
-    Character, Description, EntityState, Errand, ErrandId, Go, KindId, LookId, Order, Sense, Sight,
-    TICKS_PER_SECOND, Tick, Vec3, Word,
+    Character, Description, EntityState, Errand, ErrandId, Go, KindId, LookId, Order, Record,
+    Sense, Sight, TICKS_PER_SECOND, Tick, Vec3, Word,
 };
 
 use crate::mind::{Dice, STAY, Words, look_of, sight_of};
@@ -66,7 +66,7 @@ struct Tasked {
 pub(crate) struct Force {
     ids: Ids,
     tasks: Tasked,
-    tree: Tree,
+    pub(crate) tree: Tree,
     memory: Retention,
 }
 
@@ -122,12 +122,12 @@ fn tree() -> StateDef {
 ///
 /// Of two that wear the same at the same time, the greater is kept: one seen with a weapon, then the nearer.
 #[derive(Clone, Copy, Debug)]
-struct Glimpsed {
+pub(crate) struct Glimpsed {
     /// It has been seen with a weapon. Else only an errand makes it a suspect.
-    armed: bool,
+    pub(crate) armed: bool,
     /// In meters.
-    distance: f32,
-    sight: Sight,
+    pub(crate) distance: f32,
+    pub(crate) sight: Sight,
 }
 
 impl Ord for Glimpsed {
@@ -157,16 +157,16 @@ impl PartialEq for Glimpsed {
 impl Eq for Glimpsed {}
 
 /// The errand that an officer is on.
-struct Search {
-    errand: Errand,
+pub(crate) struct Search {
+    pub(crate) errand: Errand,
     /// Draws the points to walk to.
-    dice: Dice,
+    pub(crate) dice: Dice,
     /// The point it walks to, and since when.
-    goal: Option<(Vec3, Tick)>,
+    pub(crate) goal: Option<(Vec3, Tick)>,
     /// The last tick that it was searching at, without a break since.
-    counted: Option<Tick>,
+    pub(crate) counted: Option<Tick>,
     /// Ticks of searching inside the disk.
-    spent: u64,
+    pub(crate) spent: u64,
 }
 
 impl Search {
@@ -205,26 +205,26 @@ fn described(sight: &Sight) -> Description {
 }
 
 pub(crate) struct Officer {
-    force: Arc<Force>,
+    pub(crate) force: Arc<Force>,
     seed: u64,
     /// The suspects, by what they wear: an officer never knows who they are.
-    memory: Memory<LookId, Glimpsed>,
+    pub(crate) memory: Memory<LookId, Glimpsed>,
     /// The one it is after, as of its last thought.
-    chasing: Option<Description>,
+    pub(crate) chasing: Option<Description>,
     /// Since when it has the suspect that it is after within reach.
-    held_since: Option<Tick>,
+    pub(crate) held_since: Option<Tick>,
     /// The last one it caught, and until when it lets them be.
-    caught: Option<(Description, Tick)>,
+    pub(crate) caught: Option<(Description, Tick)>,
     /// Who hurt it without a weapon, as they were at that moment, until it has told.
-    hurt_by: Option<Sight>,
-    search: Option<Search>,
+    pub(crate) hurt_by: Option<Sight>,
+    pub(crate) search: Option<Search>,
     /// The last errand it took, over or not.
-    asked: Option<ErrandId>,
-    thought: Option<Tick>,
-    patrol_news: Option<Tick>,
-    suspect_news: Option<Tick>,
+    pub(crate) asked: Option<ErrandId>,
+    pub(crate) thought: Option<Tick>,
+    pub(crate) patrol_news: Option<Tick>,
+    pub(crate) suspect_news: Option<Tick>,
     words: Words,
-    run: Run,
+    pub(crate) run: Run,
 }
 
 impl Officer {
@@ -363,6 +363,10 @@ impl Officer {
 impl Character for Officer {
     fn kind(&self) -> KindId {
         OFFICER
+    }
+
+    fn save(&self, now: Tick) -> Record {
+        self.remember(now)
     }
 
     fn notice(&mut self, now: Tick, own: &EntityState, other: &EntityState, sense: Sense) {
