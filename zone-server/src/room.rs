@@ -104,6 +104,11 @@ impl Room {
             .collect();
     }
 
+    /// Whether there is no player at all, so that nobody sees anyone.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+
     /// Whether it is of use elsewhere: there are players, and none within [`REACH`].
     pub(crate) fn is_out_of_reach(&self, at: Vec3) -> bool {
         // The last count may miss a player who has just come.

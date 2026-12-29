@@ -336,6 +336,28 @@ fn an_errand_reaches_its_character_in_ticks_and_ends_as_done() {
     assert_eq!(errand.until, Tick(at.0 + (stops.0 - clock.0) / 50));
 }
 
+/// `KeepAll` of `proofs/intention`: it can come while the character is between two zones.
+#[test]
+fn an_errand_waits_for_a_character_that_changes_zone() {
+    let mut bench = Bench::new(1, Faults::NONE);
+    bench.run(5);
+    let gone = bench.simulation.let_go(character(0)).expect("a character");
+    let sent = bench.ask(ASK);
+    bench.run(100);
+    assert!(bench.ending(&sent).is_empty(), "nobody has it");
+    assert!(bench.link.tied().is_empty());
+    bench.simulation.take_in(character(0), gone);
+    bench.run(2);
+    assert_eq!(bench.link.tied(), BTreeSet::from([character(0)]));
+    bench.run(30);
+    assert_eq!(bench.ending(&sent), [Ending::Done]);
+    // The next zone would carry it out again if it came again.
+    let tied = bench.link.tied();
+    assert_eq!(tied, BTreeSet::from([character(0)]));
+    bench.run(80 * 20);
+    assert!(bench.link.tied().is_empty());
+}
+
 /// Another zone may have the character, so nobody here answers for it.
 fn an_errand_for_a_character_of_nobody_here_gets_no_ending(mut kernel: impl Kernel) {
     let network = MemoryNetwork::new(1, Faults::NONE, START);

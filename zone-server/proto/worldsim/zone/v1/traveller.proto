@@ -14,6 +14,56 @@ message Handover {
   optional Drives drives = 5;
 }
 
+// A character that changes zone, in place of a handover. A server too old to know it does not answer, so it comes again.
+message Crossing {
+  // In the fields of a handover, so that neither can be taken for the other.
+  uint64 entity = 1;
+  uint64 epoch = 2;
+  // The last tick at which the zone before showed it.
+  uint64 frozen_at = 3;
+  Passer passer = 6;
+}
+
+// All that a zone knows of a character. This is also its record in the store, from the first time that it changes zone.
+// That of one that is no more is empty.
+message Passer {
+  // What the universe made it from.
+  uint64 seed = 1;
+  // What it has lived through, as the universe tells it.
+  Record lived = 2;
+  Point position = 3;
+  Point velocity = 4;
+  float heading = 5;
+  uint32 stance = 6;
+  uint32 health = 7;
+  // The hits that it took from other zones.
+  repeated Taken taken = 8;
+}
+
+// Plain fields, whose numbers and meanings belong to whoever wrote them.
+message Record {
+  repeated Field fields = 1;
+}
+
+message Field {
+  uint32 number = 1;
+  Value value = 2;
+}
+
+message Value {
+  oneof kind {
+    uint64 number = 1;
+    float real = 2;
+    string text = 3;
+    List list = 4;
+    Record record = 5;
+  }
+}
+
+message List {
+  repeated Value values = 1;
+}
+
 // Not in the record of the player: one that comes back after a crash is on foot, since its ride may have gone on with
 // someone else. The ride has a record of its own (proofs/ride).
 message Drives {

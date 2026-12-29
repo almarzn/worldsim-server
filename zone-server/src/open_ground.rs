@@ -8,8 +8,8 @@ use worldsim_core::{
 };
 
 use crate::{
-    Blow, Body, Controlled, Drives, Input, Kernel, Push, RideRecord, Said, Taken, Traveller,
-    Walker, Wanted,
+    Blow, Body, Controlled, Drives, Input, Kernel, Passer, Push, RideRecord, Said, Taken,
+    Traveller, Walker, Wanted,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 
@@ -206,6 +206,13 @@ impl Kernel for OpenGround {
         let player = self.players.remove(&player)?;
         Some((player.traveller(), None))
     }
+
+    /// No character lives here.
+    fn let_go(&mut self, _: EntityId) -> Option<Passer> {
+        None
+    }
+
+    fn take_in(&mut self, _: EntityId, _: Passer) {}
 
     fn used_rides(&self) -> Vec<EntityId> {
         Vec::new()

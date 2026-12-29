@@ -321,8 +321,12 @@ fn populate(
         let town = Urban::new().map_err(|error| format!("the town makes no sense: {error:?}"))?;
         let town = Box::new(town.patrolled(options.patrol));
         let some = |count| if nobody { 0 } else { count };
+        let mine = zone.map(|(zone, _, layout)| (zone, layout.grid.clone()));
         simulation = simulation
-            .inhabited(town, some(options.characters))
+            .inhabited_where(town, some(options.characters), move |place| {
+                mine.as_ref()
+                    .is_none_or(|(zone, grid)| grid.owner(place) == *zone)
+            })
             .with_traffic(lanes, some(options.traffic))
             .with_rides_where(some(options.rides), |place| {
                 zone.is_none_or(|(zone, _, layout)| layout.grid.owner(place) == zone)
@@ -362,7 +366,7 @@ fn link(
     started: Timestamp,
     simulation: &Simulation,
 ) -> Result<Link<NatsWorldBus>, InvalidName> {
-    // What was asked before was asked of other people: characters are not saved yet.
+    // What was asked before was asked of other people: a new server has new characters.
     let bus = nats.world(Reader::Since(started), &[Filter::intentions()]);
     Link::new(bus, modules, simulation)
 }
@@ -453,6 +457,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
             link.after(server.simulation_mut(), clock(now));
         }
         if let Some(post) = &mut post {
+            post.border.tie(link.as_ref().map_or_default(Link::tied));
             post.border.after(server.simulation_mut());
         }
         figures.add(start.elapsed().saturating_sub(began));

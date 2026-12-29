@@ -2,7 +2,7 @@
 
 use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
 
-use crate::{Blow, Drives, Input, Push, RideRecord, Said, Traveller, Walker};
+use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
 
 /// A ride that a player on foot wants to get in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +30,14 @@ pub trait Kernel {
     /// Whose characters live here, if any do.
     fn universe(&self) -> Option<&dyn Universe>;
 
+    /// Whether it is here, and up.
     fn has_character(&self, character: EntityId) -> bool;
+
+    /// Takes a character that is up out, to hand it to another zone. `None` if it is not here.
+    fn let_go(&mut self, character: EntityId) -> Option<Passer>;
+
+    /// Puts a character where it was, from the next tick on, on top of those that live here.
+    fn take_in(&mut self, character: EntityId, passer: Passer);
 
     /// Sends a character on an errand. False if there is no such character, or if it refuses.
     fn ask(&mut self, character: EntityId, errand: &Errand) -> bool;
@@ -62,7 +69,7 @@ pub trait Kernel {
     /// if the universe knows no such ride.
     fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool;
 
-    /// Takes a player or a ride out: another zone has it. The ride of a player stays, and the driver of a ride is on
+    /// Takes an entity out: another zone has it. The ride of a player stays, and the driver of a ride is on
     /// foot.
     fn remove(&mut self, entity: EntityId);
 

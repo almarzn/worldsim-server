@@ -8,10 +8,10 @@ use worldsim_core::{
 };
 
 use crate::{
-    Body, World,
+    Body, Passer, World,
     harm::Life,
     notice::Noteworthy,
-    places::{Places, Taken},
+    places::{self, Places},
     random::Random,
     room::{Asks, Room, Verdict},
     simulation::Pose,
@@ -95,6 +95,8 @@ impl NearPlayers {
 
 struct Resident {
     id: EntityId,
+    /// The universe made it from this.
+    seed: u64,
     life: Life,
     mind: Box<dyn Character>,
     order: Order,
@@ -121,10 +123,12 @@ enum Presence {
 impl Resident {
     /// The `seed` gives it its mind and its ways.
     fn new(universe: &dyn Universe, id: u64, seed: u64, position: Vec3, heading: f32) -> Self {
+        let born = Random::new(MIND, seed).next();
         Self {
             id: EntityId(id),
+            seed: born,
             life: Life::FULL,
-            mind: universe.character(Random::new(MIND, seed).next()),
+            mind: universe.character(born),
             order: Order {
                 go: Go::Stay,
                 speed: 0.0,
@@ -134,6 +138,30 @@ impl Resident {
             pose: Pose::new(position, heading),
             steering: Steering::new(Random::new(WAY, seed), position),
             startled: false,
+            presence: Presence::Here,
+        }
+    }
+
+    /// One that another zone had. It thinks at once.
+    fn arrived(universe: &dyn Universe, id: EntityId, passer: &Passer, lived: u64) -> Self {
+        let mut pose = Pose::new(passer.position, passer.heading);
+        pose.velocity = passer.velocity;
+        // Not the ways that it took when it was here before.
+        let ways = Random::new(WAY, id.0 ^ lived.rotate_left(32));
+        Self {
+            id,
+            seed: passer.seed,
+            life: Life::Up(passer.health),
+            mind: universe.resume(passer.seed, &passer.lived),
+            order: Order {
+                go: Go::Stay,
+                speed: 0.0,
+                stance: passer.stance,
+                wary: false,
+            },
+            pose,
+            steering: Steering::new(ways, passer.position),
+            startled: true,
             presence: Presence::Here,
         }
     }
@@ -187,6 +215,10 @@ impl Resident {
 pub(crate) struct Inhabitants {
     pub(crate) universe: Box<dyn Universe>,
     residents: Vec<Resident>,
+    /// How many this zone makes. Those that come from its neighbors are on top.
+    own: usize,
+    /// Where this zone makes them.
+    suits: Suits,
     /// The slot of each one: its index in `residents`.
     slots: BTreeMap<EntityId, usize>,
     /// Those that wait to search for a way, first come first served.
@@ -210,6 +242,8 @@ pub(crate) struct Inhabitants {
     /// In the last tick, one character after another, and in the order in which each one said it.
     said: Vec<Said>,
 }
+
+type Suits = Box<dyn Fn(Vec3) -> bool + Send>;
 
 /// A place picked at random around `middle`, that `suits`, where the body fits and which can be walked to from `anchor`.
 fn place(
@@ -236,19 +270,23 @@ fn place(
 impl Inhabitants {
     pub(crate) fn new(
         universe: Box<dyn Universe>,
-        first: u64,
-        count: usize,
+        (first, count): (u64, usize),
+        suits: Suits,
         world: &World,
         body: Body,
     ) -> Self {
         let mut residents: Vec<Resident> = Vec::new();
         // Near the start, and from where one can walk to where entities appear.
-        let anchor = Places::new(body).free(world, body, &mut Taken::new(body, std::iter::empty()));
+        let anchor = Places::new(body).free(
+            world,
+            body,
+            &mut places::Taken::new(body, std::iter::empty()),
+        );
         if let Some(anchor) = anchor {
             for index in 0..count as u64 {
                 let mut random = Random::new(PLACE, index);
                 let Some(position) = (0..PLACE_TRIES)
-                    .find_map(|_| place(world, body, anchor, world.start, |_| true, &mut random))
+                    .find_map(|_| place(world, body, anchor, world.start, &suits, &mut random))
                 else {
                     continue;
                 };
@@ -270,7 +308,9 @@ impl Inhabitants {
             .collect();
         Self {
             universe,
+            own: residents.len(),
             residents,
+            suits,
             slots,
             queue: VecDeque::new(),
             down: VecDeque::new(),
@@ -300,6 +340,58 @@ impl Inhabitants {
         self.slots
             .get(&character)
             .is_some_and(|&slot| self.residents[slot].life.is_up())
+    }
+
+    pub(crate) fn let_go(&mut self, id: EntityId, now: Tick) -> Option<Passer> {
+        let slot = *self.slots.get(&id)?;
+        let resident = &self.residents[slot];
+        let Life::Up(health) = resident.life else {
+            return None;
+        };
+        let passer = Passer {
+            seed: resident.seed,
+            lived: resident.mind.save(now),
+            position: resident.pose.position,
+            velocity: resident.pose.velocity,
+            heading: resident.pose.heading,
+            stance: resident.order.stance,
+            health,
+            taken: crate::Taken::default(),
+        };
+        self.leave(slot);
+        Some(passer)
+    }
+
+    pub(crate) fn take_in(&mut self, id: EntityId, passer: &Passer) {
+        let newcomer = Resident::arrived(self.universe.as_ref(), id, passer, self.lived);
+        if let Some(room) = &mut self.room {
+            room.add(passer.position);
+        }
+        let slot = match (self.slots.get(&id), self.gone.pop_front()) {
+            (Some(&slot), gone) => {
+                self.gone.extend(gone);
+                slot
+            }
+            (None, Some((slot, _))) => slot,
+            (None, None) => self.residents.len(),
+        };
+        self.move_in(slot, newcomer);
+    }
+
+    /// Whether it was here or not.
+    pub(crate) fn remove(&mut self, id: EntityId) {
+        if let Some(&slot) = self.slots.get(&id) {
+            self.down.retain(|&down| down != slot);
+            self.leave(slot);
+        }
+    }
+
+    /// Its slot waits for another one.
+    fn leave(&mut self, slot: usize) {
+        let resident = &mut self.residents[slot];
+        resident.presence = Presence::Gone;
+        self.slots.remove(&resident.id);
+        self.gone.push_back((slot, self.lived));
     }
 
     pub(crate) fn ask(&mut self, now: Tick, character: EntityId, errand: &Errand) -> bool {
@@ -398,6 +490,7 @@ impl Inhabitants {
                 .map(|resident| resident.pose.position);
             room.count(staying);
         }
+        let mut extra = (self.residents.len() - self.gone.len()).saturating_sub(self.own);
         for (slot, resident) in self.residents.iter_mut().enumerate() {
             let turn = (self.lived + slot as u64).is_multiple_of(COUNT_EVERY);
             // Whoever is out lies there until its time has come.
@@ -409,7 +502,9 @@ impl Inhabitants {
                 resident.presence = Presence::Here;
                 continue;
             }
-            if room.is_out_of_reach(resident.pose.position) {
+            let useless = extra > 0 && room.is_empty();
+            if useless || room.is_out_of_reach(resident.pose.position) {
+                extra = extra.saturating_sub(1);
                 resident.presence = Presence::Gone;
                 self.slots.remove(&resident.id);
                 self.gone.push_back((slot, self.lived));
@@ -450,17 +545,20 @@ impl Inhabitants {
             && let Life::Out { since } = self.residents[slot].life
             && now.0 - since.0 >= REPLACED_AFTER
         {
-            if let Some(position) = self.spot(world, body, anchor, PLACE_TRIES, 0) {
+            let extra = self.len() > self.own;
+            let spot = (!extra)
+                .then(|| self.spot(world, body, anchor, PLACE_TRIES, 0))
+                .flatten();
+            if let Some(position) = spot {
                 self.down.pop_front();
                 self.settle(slot, position);
-            } else if self.room.is_some() {
+            } else if extra || self.room.is_some() {
                 // The body goes all the same, and another one comes once there is room.
                 self.down.pop_front();
-                self.slots.remove(&self.residents[slot].id);
-                self.residents[slot].presence = Presence::Gone;
-                self.gone.push_back((slot, self.lived));
+                self.leave(slot);
             }
-        } else if let Some(&(slot, since)) = self.gone.front()
+        } else if self.len() < self.own
+            && let Some(&(slot, since)) = self.gone.front()
             && let Some(position) = self.spot(world, body, anchor, RETURN_TRIES, self.lived - since)
         {
             self.gone.pop_front();
@@ -483,7 +581,10 @@ impl Inhabitants {
                 .and_then(|room| room.someone(&mut self.spots))
                 .unwrap_or(world.start);
             let suits = |spot| {
-                room.is_none_or(|room| room.welcomes(world.collisions.as_ref(), body, spot, waited))
+                (self.suits)(spot)
+                    && room.is_none_or(|room| {
+                        room.welcomes(world.collisions.as_ref(), body, spot, waited)
+                    })
             };
             place(world, body, anchor, middle, suits, &mut self.spots)
         })
@@ -505,10 +606,20 @@ impl Inhabitants {
             position,
             heading,
         );
+        self.move_in(slot, newcomer);
+    }
+
+    /// Into a slot, or into a new one after the others.
+    fn move_in(&mut self, slot: usize, newcomer: Resident) {
         self.queue.retain(|&waiting| waiting != slot);
-        self.slots.remove(&self.residents[slot].id);
-        self.slots.insert(newcomer.id, slot);
-        self.residents[slot] = newcomer;
+        if let Some(resident) = self.residents.get_mut(slot) {
+            self.slots.remove(&resident.id);
+            self.slots.insert(newcomer.id, slot);
+            *resident = newcomer;
+        } else {
+            self.slots.insert(newcomer.id, slot);
+            self.residents.push(newcomer);
+        }
     }
 
     /// Notices and thinks, for those whose turn it is, then steers. `seen` is every entity as it was at the end of the last tick.

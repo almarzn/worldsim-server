@@ -1,10 +1,13 @@
 //! Carries what the characters say to the slow modules, and what the modules want to the characters.
 //!
 //! It never waits (rule 9) and reads no clock: the program gives it the time, before and after each tick. It follows the
-//! zone side of `proofs/intention`, without saving: characters are not saved yet, so a new server has new people, and
-//! what the old ones were asked ends in silence, which a module counts as expired.
+//! zone side of `proofs/intention`, without saving: a new server has new people, and what the old ones were asked ends in
+//! silence, which a module counts as expired. A character that was asked something does not change zone.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use worldsim_bus::WorldBus;
 use worldsim_core::{
@@ -31,6 +34,8 @@ pub struct Link<B> {
     errands: Vec<Name>,
     /// Every intention taken, until its end is forgotten. One that comes again changes nothing.
     taken: BTreeMap<IntentionId, Timestamp>,
+    /// Those for characters that are not here, until these come or nobody carries them out any more.
+    elsewhere: BTreeMap<IntentionId, Intention>,
     /// By character, then by the rank of the module. The first one with a job has the character.
     asked: BTreeMap<(EntityId, usize), Asked>,
 }
@@ -74,6 +79,7 @@ impl<B: WorldBus> Link<B> {
                 .map(Name::new)
                 .collect::<Result<_, _>>()?,
             taken: BTreeMap::new(),
+            elsewhere: BTreeMap::new(),
             asked: BTreeMap::new(),
         })
     }
@@ -82,6 +88,19 @@ impl<B: WorldBus> Link<B> {
     pub fn before(&mut self, simulation: &mut impl Kernel, clock: Timestamp) {
         self.taken.retain(|_, forgotten_at| clock < *forgotten_at);
         self.run_out(clock);
+        self.elsewhere
+            .retain(|_, intention| intention.duty_at(clock) == Duty::CarryOut);
+        let come = |_: &IntentionId, intention: &mut Intention| {
+            simulation.has_character(EntityId(intention.character.0))
+        };
+        let come: Vec<Intention> = self
+            .elsewhere
+            .extract_if(.., come)
+            .map(|(_, intention)| intention)
+            .collect();
+        for intention in come {
+            self.take(simulation, intention, clock);
+        }
         while let Some(news) = self.bus.receive() {
             if let WorldNews::Message { delivery, message } = news {
                 if let WorldMessage::Intention(intention) = message {
@@ -92,6 +111,12 @@ impl<B: WorldBus> Link<B> {
             }
         }
         self.hand_out(simulation, clock);
+    }
+
+    /// The characters that a module asked something of, until the end of that is forgotten. What they were asked does not
+    /// go with them, so they must not change zone.
+    pub fn tied(&self) -> BTreeSet<EntityId> {
+        self.asked.keys().map(|&(character, _)| character).collect()
     }
 
     /// Call it after the tick: publishes what the characters said, and how errands ended.
@@ -137,8 +162,12 @@ impl<B: WorldBus> Link<B> {
 
     fn take(&mut self, simulation: &impl Kernel, intention: Intention, clock: Timestamp) {
         let character = EntityId(intention.character.0);
+        if self.taken.contains_key(&intention.id) {
+            return;
+        }
         // Another zone has it, or nobody does.
-        if !simulation.has_character(character) || self.taken.contains_key(&intention.id) {
+        if !simulation.has_character(character) {
+            self.elsewhere.insert(intention.id, intention);
             return;
         }
         let duty = intention.duty_at(clock);
