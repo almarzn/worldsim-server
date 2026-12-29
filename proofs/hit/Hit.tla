@@ -11,8 +11,9 @@
 (* who owns it from the moment it enters the world, and a removed target    *)
 (* leaves a marker there. Its zone does not crash during a handover.        *)
 (*                                                                         *)
-(* A character has no record in the store, and never changes zone. A server *)
-(* that dies takes its characters with it, so that is a removal here.       *)
+(* A passer-by has no record in the store until it first changes zone. A    *)
+(* server that dies takes its passers-by with it, so that is a removal here.*)
+(* The marker of one that had a record says in which zone it was removed.   *)
 (*                                                                         *)
 (* There is no clock and no health here. `taken` counts the hits that the   *)
 (* zone of the target dealt with. What each does is for the universe, and   *)
@@ -37,13 +38,16 @@ CONSTANTS
     NewLife,         \* a zone that restarts numbers its shots in a new life
     AskStore,        \* the shooter's zone asks the store who has the target while nobody answers
     StopForGone,     \* ... and stops sending once the store does not have it
-    Stored,          \* the target is a player, whom the store knows. FALSE: a character
-    AnswerForGone    \* the zone of a character answers a hit on one that is gone
+    Stored,          \* the target is a player, whom the store knows. FALSE: a passer-by
+    AnswerForGone,   \* the zone of a passer-by answers a hit on one that is gone
+    RememberLeft,    \* ... but says nothing about one that left for another zone
+    NoRecordGoesOn   \* the shooter's zone goes on when the store has no record of a passer-by
 
 VARIABLES
     epoch,           \* how many times the target changed zone, which tells who holds it
     frozen,          \* the target is on its way to the other zone
     gone,            \* the target was removed
+    forgets,         \* the zone that a passer-by left no longer knows that it did
     target,          \* taken[s]: how often it took shot s. knows and oldest: its lists
     sent,            \* the target as the handover carries it
     saved,           \* ... and as the store has it
@@ -55,9 +59,9 @@ VARIABLES
     lost,            \* the shots that a crash took back
     net, crashes
 
-vars == <<epoch, frozen, gone, target, sent, saved, number, life, fired, owned, answer, waiting,
+vars == <<epoch, frozen, gone, forgets, target, sent, saved, number, life, fired, owned, answer, waiting,
           lost, net, crashes>>
-owner   == <<epoch, frozen, gone, target, sent, saved, crashes>>
+owner   == <<epoch, frozen, gone, forgets, target, sent, saved, crashes>>
 shooter == <<number, life, fired, owned, answer, waiting>>
 
 Shooters == {"p", "q"}
@@ -65,6 +69,7 @@ From(s)  == IF TwoShooters /\ s = 2 THEN "q" ELSE "p"
 Zone(e)  == e % 2
 Gone     == 2
 Nothing  == 3
+NoRecord == 4
 Numbers  == 1..30
 Lists    == [Shooters -> [knows : SUBSET Numbers, oldest : 0..30]]
 Targets  == [taken : [Shots -> 0..2], lists : Lists]
@@ -76,14 +81,14 @@ IsTarget(t) ==
     /\ \A p \in Shooters : t.lists[p].knows \subseteq Numbers /\ t.lists[p].oldest \in 0..30
 
 TypeOK ==
-    /\ epoch \in 0..MaxMoves /\ frozen \in BOOLEAN /\ gone \in BOOLEAN
+    /\ epoch \in 0..MaxMoves /\ frozen \in BOOLEAN /\ gone \in BOOLEAN /\ forgets \in BOOLEAN
     /\ IsTarget(target) /\ IsTarget(sent) /\ IsTarget(saved)
     /\ number \in [Shots -> 0..30] /\ owned \in [Shooters -> 0..1]
-    /\ answer \in [Shooters -> 0..3]
+    /\ answer \in [Shooters -> 0..4]
     /\ waiting \subseteq Shots /\ lost \subseteq Shots
 
 Init ==
-    /\ epoch = 0 /\ frozen = FALSE /\ gone = FALSE
+    /\ epoch = 0 /\ frozen = FALSE /\ gone = FALSE /\ forgets = ~RememberLeft
     /\ target = Fresh /\ sent = Fresh /\ saved = Fresh
     /\ number = [s \in Shots |-> 0]
     /\ life = [p \in Shooters |-> 1] /\ fired = [p \in Shooters |-> 0]
@@ -123,14 +128,16 @@ ReceiveAck(s) ==
 \* One question at a time. The answer can be out of date when it comes: then nobody acknowledges, and
 \* the zone asks again.
 Ask(p) ==
-    /\ AskStore /\ Stored /\ answer[p] = Nothing /\ \E s \in waiting : From(s) = p
-    /\ answer' = [answer EXCEPT ![p] = IF gone THEN Gone ELSE Zone(epoch)]
+    /\ AskStore /\ answer[p] = Nothing /\ \E s \in waiting : From(s) = p
+    /\ answer' = [answer EXCEPT ![p] = IF Stored THEN (IF gone THEN Gone ELSE Zone(epoch))
+                                       ELSE (IF epoch = 0 THEN NoRecord ELSE Zone(epoch))]
     /\ UNCHANGED <<owner, number, life, fired, owned, waiting, lost, net>>
 
 Hear(p) ==
     /\ answer[p] # Nothing /\ answer' = [answer EXCEPT ![p] = Nothing]
-    /\ owned' = (IF answer[p] = Gone THEN owned ELSE [owned EXCEPT ![p] = answer[p]])
-    /\ waiting' = (IF answer[p] = Gone /\ StopForGone THEN {s \in waiting : From(s) # p} ELSE waiting)
+    /\ owned' = (IF answer[p] \in {Gone, NoRecord} THEN owned ELSE [owned EXCEPT ![p] = answer[p]])
+    /\ waiting' = (IF \/ answer[p] = Gone /\ StopForGone
+                      \/ answer[p] = NoRecord /\ ~NoRecordGoesOn THEN {s \in waiting : From(s) # p} ELSE waiting)
     /\ UNCHANGED <<owner, number, life, fired, lost, net>>
 
 \* It forgets what it was sending, and starts a new life.
@@ -163,35 +170,49 @@ Receive(m) ==
     /\ m \in net /\ m.kind = "hit"
     /\ ~gone /\ m.to = Zone(epoch) /\ (~frozen \/ ~FrozenWaits)
     /\ net' = net \cup {ack} /\ target' = Take(target, m)
-    /\ UNCHANGED <<epoch, frozen, gone, sent, saved, crashes, shooter, lost>>
+    /\ UNCHANGED <<epoch, frozen, gone, forgets, sent, saved, crashes, shooter, lost>>
 
-\* The store cannot say that a character is gone, so its zone does.
+\* The store cannot say that a passer-by is gone, so the last zone that had it does.
 ReceiveForGone(m) ==
     /\ ~Stored /\ AnswerForGone /\ gone
     /\ m \in net /\ m.kind = "hit" /\ m.to = Zone(epoch)
     /\ net' = net \cup {[kind |-> "ack", from |-> From(m.shot), number |-> m.number]}
     /\ UNCHANGED <<owner, shooter, lost>>
 
+\* A new server in the zone that the passer-by left takes it for one that is gone.
+ReceiveForLeft(m) ==
+    /\ ~Stored /\ AnswerForGone /\ forgets
+    /\ m \in net /\ m.kind = "hit" /\ m.to # Zone(epoch)
+    /\ net' = net \cup {[kind |-> "ack", from |-> From(m.shot), number |-> m.number]}
+    /\ lost' = (IF RememberLeft THEN lost \cup {m.shot} ELSE lost)
+    /\ UNCHANGED <<owner, shooter>>
+
+\* The zone that the passer-by left gets a new server.
+CrashBehind ==
+    /\ ~Stored /\ crashes < MaxCrashes /\ epoch > 0 /\ ~frozen
+    /\ crashes' = crashes + 1 /\ forgets' = TRUE
+    /\ UNCHANGED <<epoch, frozen, gone, target, sent, saved, shooter, lost, net>>
+
 Lose(m) ==
     /\ m \in net /\ net' = net \ {m}
     /\ UNCHANGED <<owner, shooter, lost>>
 
 Leave ==
-    /\ Stored /\ ~frozen /\ ~gone /\ epoch < MaxMoves
+    /\ ~frozen /\ ~gone /\ epoch < MaxMoves
     /\ frozen' = TRUE /\ sent' = target
-    /\ UNCHANGED <<epoch, gone, target, saved, crashes, shooter, lost, net>>
+    /\ UNCHANGED <<epoch, gone, forgets, target, saved, crashes, shooter, lost, net>>
 
 Arrive ==
     /\ frozen
     /\ frozen' = FALSE /\ epoch' = epoch + 1
     /\ target' = IF CarryShots THEN sent ELSE [sent EXCEPT !.lists = NoLists]
-    /\ sent' = Fresh /\ saved' = target'
+    /\ sent' = Fresh /\ saved' = target' /\ forgets' = ~RememberLeft
     /\ UNCHANGED <<gone, crashes, shooter, lost, net>>
 
 Save ==
     /\ Stored /\ ~frozen /\ ~gone /\ (crashes < MaxCrashes \/ epoch < MaxMoves)
     /\ saved' = (IF SaveShots THEN target ELSE [target EXCEPT !.lists = NoLists])
-    /\ UNCHANGED <<epoch, frozen, gone, target, sent, crashes, shooter, lost, net>>
+    /\ UNCHANGED <<epoch, frozen, gone, forgets, target, sent, crashes, shooter, lost, net>>
 
 \* A hit that is still sent counts again after a crash, so only an answered one can be lost.
 Answered(s) ==
@@ -203,18 +224,18 @@ Crash ==
     /\ target' = (IF SameRecord THEN saved ELSE [saved EXCEPT !.lists = target.lists])
     /\ crashes' = crashes + 1
     /\ lost' = lost \cup {s \in Shots : target.taken[s] > saved.taken[s] /\ Answered(s)}
-    /\ UNCHANGED <<epoch, frozen, gone, sent, saved, shooter, net>>
+    /\ UNCHANGED <<epoch, frozen, gone, forgets, sent, saved, shooter, net>>
 
 Remove ==
     /\ MaxRemovals > 0 /\ ~gone /\ ~frozen
     /\ gone' = TRUE
-    /\ UNCHANGED <<epoch, frozen, target, sent, saved, crashes, shooter, lost, net>>
+    /\ UNCHANGED <<epoch, frozen, forgets, target, sent, saved, crashes, shooter, lost, net>>
 
 Next ==
     \/ \E s \in Shots : Fire(s) \/ Send(s) \/ ReceiveAck(s)
     \/ \E p \in Shooters : Ask(p) \/ Hear(p) \/ (p \in {From(s) : s \in Shots} /\ ShooterCrash(p))
-    \/ \E m \in net : Receive(m) \/ ReceiveForGone(m) \/ Lose(m)
-    \/ Leave \/ Arrive \/ Save \/ Crash \/ Remove
+    \/ \E m \in net : Receive(m) \/ ReceiveForGone(m) \/ ReceiveForLeft(m) \/ Lose(m)
+    \/ Leave \/ Arrive \/ Save \/ Crash \/ CrashBehind \/ Remove
 
 \* Fairness: what is sent again and again arrives in the end, in both directions.
 ReceiveShot(s) ==
