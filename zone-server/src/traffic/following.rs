@@ -68,9 +68,13 @@ impl Following {
                 fits(front - rear)
                     && match cuts.part(lane) {
                         Part::Whole(zone) => zone == *own,
-                        Part::Cut(from, along, _) if from == *own => front + STANDSTILL <= along,
-                        // Someone may just have been handed over there: `KeepClear` of the model.
-                        Part::Cut(_, along, to) => to == *own && rear >= along + 2.0 * STANDSTILL,
+                        Part::Cut(from, along, _) if from == *own => front <= along - ROOM,
+                        // Someone may just have been handed over there, at full speed: `KeepClear` of the model.
+                        Part::Cut(_, along, to) => {
+                            let speed = lanes.lane(lane).shape().speed;
+                            let stops_in = speed * speed / (2.0 * driving::HARDEST);
+                            to == *own && rear >= along + stops_in + 2.0 * STANDSTILL
+                        }
                     }
             })
         });
@@ -94,13 +98,14 @@ impl Following {
         }
     }
 
-    /// Up to where it may drive if the zone after the next cut takes nobody now.
+    /// Up to where it may drive if the zone after the next cut takes nobody now. The rear of one that a server before this
+    /// one handed over can still be on this side: `StayBack` of the model.
     fn closed(&self, rider: &Rider) -> Option<f32> {
         let mut start = 0.0;
         for &lane in &rider.route {
             if let Some((along, to)) = cut_from(self.zone.as_ref(), lane) {
                 let open = self.abroad.get(&to).is_some_and(|(open, _)| *open);
-                return (!open).then_some(start + along);
+                return (!open).then_some(start + along - ROOM);
             }
             start += self.lanes.lane(lane).length();
         }

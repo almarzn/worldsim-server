@@ -13,7 +13,7 @@ use super::{
 /// In seconds.
 const HEADWAY: f32 = 1.2;
 /// The most speed lost in a second, in meters per second.
-const HARDEST: f32 = 8.0;
+pub(super) const HARDEST: f32 = 8.0;
 /// Whoever stands in the way for longer is passed slowly. That does no harm.
 const PATIENCE: u32 = seconds(8);
 /// The speed for that, in meters per second.

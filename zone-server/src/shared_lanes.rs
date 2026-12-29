@@ -3,7 +3,7 @@
 //! It is `proofs/lane` in code, and [`crate::passers`] carries the rides. A ride that left stays in the way of those
 //! behind it until its new zone shows it, and a new server lets no ride leave before the other side says that it hears it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use prost::Message;
 use worldsim_bus::{Edge, Passing, ZoneBus};
@@ -20,6 +20,9 @@ pub(crate) struct SharedLanes {
     pub(crate) server: u32,
     /// The newest one of each zone. It counts until the next, however long that takes: `KeepLast` of the model.
     pictures: BTreeMap<ZoneId, Picture>,
+    /// The zones that said once that they heard this server. No later server of them takes a ride from the servers before
+    /// this one.
+    open: BTreeSet<ZoneId>,
     /// `waits` of the model.
     gone: Vec<Gone>,
 }
@@ -55,16 +58,27 @@ impl SharedLanes {
             zone,
             server: 0,
             pictures: BTreeMap::new(),
+            open: BTreeSet::new(),
             gone: Vec::new(),
         }
     }
 
     pub(crate) fn takes(&self, from: ZoneId, server: u32) -> Takes {
-        match self.pictures.get(&from).map(|picture| picture.at.0) {
-            Some(heard) if heard == server => Takes::Now,
-            Some(heard) if heard > server => Takes::Never,
-            _ => Takes::Later,
+        let last = self.pictures.get(&from).map(|picture| picture.at.0);
+        if last.is_some_and(|last| last > server) {
+            Takes::Never
+        } else if last == Some(server) && self.is_heard_by(from) {
+            Takes::Now
+        } else {
+            Takes::Later
         }
+    }
+
+    /// Whether the newest picture of a zone says that it heard this server. Then the server that made it was there after this
+    /// one started. Without that, it may have died before.
+    fn is_heard_by(&self, zone: ZoneId) -> bool {
+        let heard = self.pictures.get(&zone).and_then(|picture| picture.heard);
+        heard.is_some_and(|(server, _)| server == self.server)
     }
 
     pub(crate) fn leaves(&mut self, ride: EntityId, to: ZoneId, at: OnLane) {
@@ -95,6 +109,9 @@ impl SharedLanes {
             !shown
         });
         self.pictures.insert(edge.from, picture);
+        if self.is_heard_by(edge.from) {
+            self.open.insert(edge.from);
+        }
     }
 
     /// Before the tick `next`, once the news are in: tells the traffic. `on_its_way` says whether no zone has said yet
@@ -112,12 +129,10 @@ impl SharedLanes {
         }
         for zone in kernel.lane_zones() {
             let picture = self.pictures.get(&zone);
-            let heard = picture.and_then(|picture| picture.heard);
-            let open = heard.is_some_and(|(server, _)| server == self.server);
             let shown = picture.into_iter().flat_map(|picture| &picture.rides);
             let gone = self.gone.iter().filter(|gone| gone.to == zone);
             let rides = shown.chain(gone.map(|gone| &gone.at)).copied().collect();
-            kernel.see_lanes(zone, open, rides);
+            kernel.see_lanes(zone, self.open.contains(&zone), rides);
         }
     }
 

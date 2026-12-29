@@ -18,8 +18,9 @@
 (* other rides, and places them itself. What the server before it handed    *)
 (* over can still be on its way.                                            *)
 (*                                                                          *)
-(* A ride is one cell long. The junction that lets it on the lane belongs   *)
-(* to A, and the one at the other end to B.                                 *)
+(* A ride is two cells long, so one that is past the cut still has its rear *)
+(* on the side of A. The junction that lets it on the lane belongs to A,    *)
+(* and the one at the other end to B.                                       *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -32,16 +33,17 @@ CONSTANTS
     KeepUntilShown, \* A keeps a ride in the way until a picture from after its arrival, not until the answer
     KeepLast,       \* without pictures, A goes by the last one
     NewestOnly,     \* A ignores a picture older than the one it has
-    KeepClear,      \* a new server places nothing in the first cell after the cut
+    KeepClear,      \* a new server of B places nothing where a ride is that has just crossed
+    StayBack,       \* a new server of A keeps its rides off the rear of such a ride, until B says that it hears it
     HearFirst,      \* a new server of A lets nobody cross before B says that it hears it, and B then takes nothing from
                     \* the servers before it
     HearNow         \* a new server of B takes nothing before it hears A, in a picture from after its own start
 
 VARIABLES
     where,      \* the zone that drives each ride, "frozen", or "none"
-    cell,       \* the cell of each ride
+    cell,       \* the cell of the front of each ride
     entered,    \* those that have been on the lane
-    pictures,   \* the cells of the rides of B, and whether it hears the server of A. First the picture that A goes by, then the newer ones on their way
+    pictures,   \* the cells that the rides of B cover, and whether it hears the server of A. First the picture that A goes by, then the newer ones on their way
     older,      \* the one that A went by before, which can come again
     arrived,    \* for a ride that B took: the place in "pictures" of the first one from after that, 0 before the answer
     waits,      \* those that A keeps in the way
@@ -55,7 +57,8 @@ All == Rides \cup New
 Zones == {"A", "B"}
 OnLane(r) == where[r] # "none"
 Of(z) == {r \in All : where[r] = z}
-CellsOf(rides) == {cell[r] : r \in rides}
+Covers(front) == {front - 1, front}
+CellsOf(rides) == UNION {Covers(cell[r]) : r \in rides}
 
 TypeOK ==
     /\ where \in [All -> Zones \cup {"frozen", "none"}]
@@ -82,7 +85,7 @@ Init ==
 
 Seen == Head(pictures).cells
 \* One that waits is where it was frozen, for A, wherever B has driven it since.
-InTheWayOfA == CellsOf(Of("A")) \cup (IF waits = {} THEN {} ELSE {Cut + 1}) \cup Seen
+InTheWayOfA == CellsOf(Of("A")) \cup (IF waits = {} THEN {} ELSE Covers(Cut + 1)) \cup Seen
 
 Enter(r) ==
     /\ r \in Rides \ entered
@@ -97,6 +100,7 @@ DriveA(r) ==
     /\ where[r] = "A"
     /\ cell[r] + 1 \notin InTheWayOfA
     /\ cell[r] = Cut /\ HearFirst => Head(pictures).hears
+    /\ cell[r] = Cut - 1 /\ StayBack => Head(pictures).hears
     /\ cell' = [cell EXCEPT ![r] = @ + 1]
     /\ IF cell[r] = Cut
        THEN /\ where' = [where EXCEPT ![r] = "frozen"]
@@ -110,10 +114,11 @@ Answer(r) ==
     /\ waits' = IF KeepUntilShown THEN waits ELSE waits \ {r}
     /\ UNCHANGED <<where, cell, entered, pictures, older, late, hears, before, crashes, crashesA>>
 
-\* Those in between are lost, or come too late to count.
+\* Those in between are lost, or come too late to count. Once a server of B heard A, no later one takes anything from the
+\* servers before A.
 See(n) ==
     /\ n \in 2..Len(pictures)
-    /\ pictures' = SubSeq(pictures, n, Len(pictures))
+    /\ pictures' = [SubSeq(pictures, n, Len(pictures)) EXCEPT ![1].hears = @ \/ Head(pictures).hears]
     /\ older' = IF NewestOnly THEN older ELSE Head(pictures)
     /\ waits' = {r \in waits : arrived[r] = 0 \/ arrived[r] > n}
     /\ arrived' = [r \in Rides |-> IF r \in waits' /\ arrived[r] # 0 THEN arrived[r] - n + 1 ELSE 0]
@@ -162,7 +167,7 @@ Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ \E placed \in {{}} \cup {{r} : r \in New \ entered},
-          at \in (Cut + (IF KeepClear THEN 2 ELSE 1))..Last :
+          at \in (Cut + (IF KeepClear THEN 3 ELSE 2))..Last :
         /\ where' = [r \in All |-> IF r \in placed THEN "B"
                                    ELSE IF where[r] = "B" THEN "none" ELSE where[r]]
         /\ cell' = [r \in All |-> IF r \in placed THEN at ELSE cell[r]]
@@ -213,7 +218,8 @@ Spec ==
 
 -----------------------------------------------------------------------------
 Apart == \A one, other \in All :
-    one # other /\ {one, other} \cap late \cap Of("frozen") = {} /\ OnLane(one) /\ OnLane(other) => cell[one] # cell[other]
+    one # other /\ {one, other} \cap late \cap Of("frozen") = {} /\ OnLane(one) /\ OnLane(other)
+        => Covers(cell[one]) \cap Covers(cell[other]) = {}
 
 GetsThere == \A r \in All : (r \in entered) ~> (where[r] = "none")
 =============================================================================

@@ -55,7 +55,7 @@ impl Cuts {
             if from == to {
                 return Part::Whole(from);
             }
-            let mut along = ROOM;
+            let mut along = 2.0 * ROOM;
             while along + STEP <= lane.length() - ROOM && owner(lane.at(along)) != to {
                 along += STEP;
             }
@@ -91,7 +91,7 @@ impl Knots {
         let mut junctions = BTreeMap::new();
         for (number, lane) in lanes.iter().enumerate() {
             let (start, end) = (2 * number, 2 * number + 1);
-            if lane.is_turn() || lane.length() < 2.0 * ROOM {
+            if lane.is_turn() || lane.length() < 3.0 * ROOM {
                 knots.tie(start, end);
             }
             if let Some(junction) = lane.shape().junction {
