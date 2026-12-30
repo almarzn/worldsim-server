@@ -4,6 +4,7 @@ members = [
   "world-messages",
   "core",
   "zones",
+  "zone-messages",
   "navigation",
   "bus",
   "network",

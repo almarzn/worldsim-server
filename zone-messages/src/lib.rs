@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+//! What a zone and the coordinator tell each other.
 
+use std::{collections::BTreeMap, iter};
+
+use prost::Message;
 use worldsim_core::{Vec3, ZoneId};
+use worldsim_zones::CellMap;
 
-use crate::CellMap;
-
-/// The first number of the bytes of a map. Another format has another one.
-const FORMAT: u32 = 1;
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/worldsim.control.v1.rs"));
+}
 
 /// One version of the map, as the store has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,28 +47,49 @@ impl WorldMap {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let count = u32::try_from(self.characters.len()).unwrap_or(u32::MAX);
-        let mut bytes: Vec<u8> = [FORMAT, count]
-            .iter()
-            .chain(&self.characters)
-            .flat_map(|number| number.to_le_bytes())
-            .collect();
-        bytes.extend(self.cells.encode());
-        bytes
+        let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let (west, south) = self.cells.corner();
+        let stretches = self.cells.owners().chunk_by(|a, b| a == b);
+        let map = proto::WorldMap {
+            west,
+            south,
+            columns: number(self.cells.columns()),
+            stretches: stretches
+                .map(|stretch| proto::Stretch {
+                    cells: number(stretch.len()),
+                    zone: stretch[0].0,
+                })
+                .collect(),
+            characters: self.characters.clone(),
+        };
+        map.encode_to_vec()
     }
 
-    /// `None` if the bytes are not a map that this version can read.
+    /// `None` if the bytes are not a map that makes sense.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (format, bytes) = number(bytes)?;
-        let (count, bytes) = number(bytes)?;
-        let length = usize::try_from(count).ok()?.checked_mul(4)?;
-        let (characters, cells) = bytes.split_at_checked(length)?;
-        let (characters, _) = characters.as_chunks();
-        let cells = CellMap::decode(cells)?;
-        let sound = format == FORMAT && cells.zones().len() == characters.len();
-        sound.then(|| Self {
+        let map = proto::WorldMap::decode(bytes).ok()?;
+        let columns = usize::try_from(map.columns).ok()?;
+        let mut count = 0_usize;
+        for stretch in &map.stretches {
+            count = count.checked_add(usize::try_from(stretch.cells).ok()?)?;
+        }
+        if columns == 0 || !count.is_multiple_of(columns) {
+            return None;
+        }
+        let mut owners = map.stretches.iter().flat_map(|stretch| {
+            let cells = usize::try_from(stretch.cells).unwrap_or(0);
+            iter::repeat_n(ZoneId(stretch.zone), cells)
+        });
+        // It asks for the cells in their order, and refuses a zone that does not exist.
+        let cells = CellMap::new(
+            (map.west, map.south),
+            (columns, count / columns),
+            u32::try_from(map.characters.len()).ok()?,
+            |_, _| owners.next().unwrap_or(ZoneId(u32::MAX)),
+        )?;
+        Some(Self {
             cells,
-            characters: characters.iter().copied().map(u32::from_le_bytes).collect(),
+            characters: map.characters,
         })
     }
 }
@@ -107,40 +131,32 @@ impl Load {
 
     pub fn encode(&self) -> Vec<u8> {
         let people = self.people.iter();
-        let people = people.flat_map(|(&cell, people)| [cell, people.players, people.characters]);
-        [FORMAT, self.tick]
-            .into_iter()
-            .chain(people)
-            .flat_map(u32::to_le_bytes)
-            .collect()
+        let load = proto::Load {
+            tick: self.tick,
+            people: people
+                .map(|(&cell, people)| proto::People {
+                    cell,
+                    players: people.players,
+                    characters: people.characters,
+                })
+                .collect(),
+        };
+        load.encode_to_vec()
     }
 
-    /// `None` if the bytes are not a load that this version can read.
+    /// `None` if the bytes are not a load.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (format, bytes) = number(bytes)?;
-        let (tick, bytes) = number(bytes)?;
-        let (numbers, []) = bytes.as_chunks::<4>() else {
-            return None;
-        };
-        let (cells, []) = numbers.as_chunks::<3>() else {
-            return None;
-        };
-        let people = cells.iter().map(|&cell| {
-            let [cell, players, characters] = cell.map(u32::from_le_bytes);
+        let load = proto::Load::decode(bytes).ok()?;
+        let people = load.people.into_iter().map(|here| {
             let people = People {
-                players,
-                characters,
+                players: here.players,
+                characters: here.characters,
             };
-            (cell, people)
+            (here.cell, people)
         });
-        (format == FORMAT).then(|| Self {
-            tick,
+        Some(Self {
+            tick: load.tick,
             people: people.collect(),
         })
     }
-}
-
-fn number(bytes: &[u8]) -> Option<(u32, &[u8])> {
-    let (number, rest) = bytes.split_first_chunk()?;
-    Some((u32::from_le_bytes(*number), rest))
 }

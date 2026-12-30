@@ -214,6 +214,10 @@ Each variant removes one precaution:
 | `broken-too-near` | A new server places no ride just after the cut | A ride that crosses at that moment is at the same place |
 | `broken-unheard` | A new server lets no ride cross before the next zone says that it hears it | A ride of the server before it can still arrive, at the same place |
 | `broken-take-at-once` | A new server takes no ride before it hears the zone that hands it over | The same, when both servers die |
+| `broken-too-early` in `lane-switch` | A zone moves nothing on a half that it got before every zone around has shown that it uses the new map | Two rides are at the same place |
+| `broken-without-the-rides` | Nor before it has the rides that were sent there | The same |
+| `broken-unseen` | A zone shows a ride that it handed over to everyone, until the next zone shows it | A third zone drives a ride to the place where that one is |
+| `broken-out-of-order` | A picture counts only for those who also have the one that made its zone forget a ride | The same |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by: a new one takes its place. The model also covers one that comes back from the store, which the code does not do.
 
@@ -250,6 +254,7 @@ The `ai-save` model stands on the handover model: it takes for granted that one 
 
 - After a crash, what a character did to another entity can count twice or be lost, because each has its own record. The design accepts it, and `accepted-other-entity` shows it: like a broken variant, it must fail. `accepted-crash` does the same for the hits that a crash takes back.
 - When the server that decides a crash between two rides dies, its own ride can lose the push that the other one keeps, or a push that it left on its way can count during the next contact. `accepted-crash` and `accepted-late-push` in `crash` show both. When the server of the other ride dies, that ride can miss a push, and then the two are pushed once more: see `accepted-other-crash`.
+- When a server dies within seconds of a new map, two rides of the traffic can be at one place for a while, and nobody gets stuck. `accepted-crash-at-the-switch` in `lane-switch` shows it.
 - The universe must keep its side. `resume` repeats nothing that `enter` did, `forget_all` ends what the old tasks were doing, and a record takes the AI, the short memory and the character at the same tick. No zone server exists yet to check it on.
 
 The `hit` model takes for granted that the store says who owns an entity, through its group, and that a zone does not crash during a handover. It also passes with two zones that shoot, 2 moves, and a crash of each server: 5.1 million states in about 1 minute on four cores. Change `MaxMoves` in `design-two-zones.cfg` to repeat it.

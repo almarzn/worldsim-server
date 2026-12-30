@@ -11,10 +11,11 @@ use worldsim_bus::{Nats, NatsZoneBus, Place};
 use worldsim_core::{Tick, Vec3, ZoneId};
 use worldsim_navigation::Lanes;
 use worldsim_snapshots::{Answer, Drawn, Lease, NatsStore, NatsStoreOptions, Store};
+use worldsim_zone_messages::{Load, WorldMap};
 use worldsim_zone_server::{
     Area, Atlas, Border, FIRST_CHARACTER, Kernel, Owns, Pace, Server, Simulation, start_in,
 };
-use worldsim_zones::{CELL, CellMap, Load, WorldMap, ZoneLayout};
+use worldsim_zones::{CELL, CellMap, ZoneLayout};
 
 use crate::{pause, report};
 

@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package worldsim.control.v1;
+
+// The map of the zones, as the store keeps it. A later version can add a field, never change one: two versions of the
+// zone server and of the coordinator run side by side during an update.
+message WorldMap {
+  // The corner of the first cell, in meters.
+  float west = 1;
+  float south = 2;
+  uint32 columns = 3;
+  // The cells from the first one on, row after row.
+  repeated Stretch stretches = 4;
+  // How many characters live in each zone, one number for each zone.
+  repeated uint32 characters = 5;
+}
+
+// Cells in a row that one zone owns.
+message Stretch {
+  uint32 cells = 1;
+  uint32 zone = 2;
+}
+
+// How much work one zone had in the last second.
+message Load {
+  // How long a tick took on average, in microseconds.
+  uint32 tick = 1;
+  // Only the cells with someone of the zone.
+  repeated People people = 2;
+}
+
+message People {
+  uint32 cell = 1;
+  uint32 players = 2;
+  uint32 characters = 3;
+}

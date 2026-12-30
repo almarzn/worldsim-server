@@ -19,10 +19,11 @@ use worldsim_core::{Tick, Vec3, ZoneId};
 use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
 use worldsim_urban_rules::Urban;
 use worldsim_world_messages::{Filter, InvalidName, Name, Timestamp};
+use worldsim_zone_messages::WorldMap;
 use worldsim_zone_server::{
     Body, Cuts, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world, start_in,
 };
-use worldsim_zones::{WorldMap, ZoneLayout};
+use worldsim_zones::ZoneLayout;
 
 mod post;
 

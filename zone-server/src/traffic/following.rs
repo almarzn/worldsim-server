@@ -7,9 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use worldsim_core::{
-    LetGo, Obstacle, OnLane, Record, Ride, RideState, Traffic, Universe, Vec3, ZoneId,
-};
+use worldsim_core::{Obstacle, Record, Ride, RideState, Traffic, Universe, Vec3, ZoneId};
 use worldsim_navigation::{LaneId, Lanes};
 
 use super::{
@@ -21,6 +19,7 @@ use super::{
     place,
     rider::Rider,
     road::{Forks, Road},
+    shared::{LetGo, OnLane, SharedTraffic},
 };
 
 /// Drives as on a road: close behind the one ahead, several on a lane, and it gives way at junctions.
@@ -265,7 +264,9 @@ impl Traffic for Following {
     fn hold(&mut self, number: usize, held: bool) {
         self.riders[number].held = held;
     }
+}
 
+impl SharedTraffic for Following {
     fn let_go(&mut self) -> Vec<LetGo> {
         let Some(zone) = &self.zone else {
             return Vec::new();

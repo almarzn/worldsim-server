@@ -112,55 +112,22 @@ impl CellMap {
         }
     }
 
+    /// The south-west corner, in meters.
+    pub fn corner(&self) -> (f32, f32) {
+        (self.west, self.south)
+    }
+
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// The owner of each cell, by its number.
+    pub fn owners(&self) -> &[ZoneId] {
+        &self.owners
+    }
+
     fn rows(&self) -> usize {
         self.owners.len() / self.columns
-    }
-
-    /// A few bytes for each stretch of cells of one zone.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend(self.west.to_le_bytes());
-        bytes.extend(self.south.to_le_bytes());
-        // Both fit: a map has at most `MOST_CELLS`.
-        let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
-        bytes.extend(number(self.columns));
-        bytes.extend(self.zones.to_le_bytes());
-        for stretch in self.owners.chunk_by(|a, b| a == b) {
-            bytes.extend(number(stretch.len()));
-            bytes.extend(stretch[0].0.to_le_bytes());
-        }
-        bytes
-    }
-
-    /// `None` if the bytes are not a map.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (words, []) = bytes.as_chunks::<4>() else {
-            return None;
-        };
-        let (&[west, south, columns, zones], stretches) = words.split_first_chunk()?;
-        let (stretches, []) = stretches.as_chunks::<2>() else {
-            return None;
-        };
-        let count = |word| usize::try_from(u32::from_le_bytes(word)).ok();
-        let mut owners = Vec::new();
-        for &[length, zone] in stretches {
-            let length = count(length)?;
-            if length > MOST_CELLS - owners.len() {
-                return None;
-            }
-            owners.resize(owners.len() + length, ZoneId(u32::from_le_bytes(zone)));
-        }
-        let map = Self {
-            west: f32::from_le_bytes(west),
-            south: f32::from_le_bytes(south),
-            columns: count(columns)?,
-            zones: u32::from_le_bytes(zones),
-            owners,
-        };
-        let whole = map.columns > 0
-            && !map.owners.is_empty()
-            && map.owners.len().is_multiple_of(map.columns);
-        (whole && map.is_sound()).then_some(map)
     }
 }
 

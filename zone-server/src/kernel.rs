@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use worldsim_core::{
-    EntityId, EntityState, Errand, LetGo, OnLane, Record, Tick, Universe, Vec3, ZoneId,
-};
+use worldsim_core::{EntityId, EntityState, Errand, Record, Tick, Universe, Vec3, ZoneId};
 
-use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
+use crate::{
+    Blow, Drives, Input, LetGo, OnLane, Passer, Push, RideRecord, Said, Traveller, Walker,
+};
 
 /// A ride that a player on foot wants to get in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,22 +75,22 @@ pub trait Kernel {
     /// The zones that share lanes with this one.
     fn lane_zones(&self) -> Vec<ZoneId>;
 
-    /// [`worldsim_core::Traffic::unsettled`].
+    /// [`crate::SharedTraffic::unsettled`].
     fn unsettled_lanes(&self) -> Vec<ZoneId>;
 
-    /// [`worldsim_core::Traffic::settle`].
+    /// [`crate::SharedTraffic::settle`].
     fn settle_lanes(&mut self);
 
-    /// [`worldsim_core::Traffic::show`].
+    /// [`crate::SharedTraffic::show`].
     fn show_lanes(&self) -> Vec<(EntityId, OnLane)>;
 
-    /// [`worldsim_core::Traffic::behind`].
+    /// [`crate::SharedTraffic::behind`].
     fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
 
-    /// [`worldsim_core::Traffic::owner`].
+    /// [`crate::SharedTraffic::owner`].
     fn owner_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
 
-    /// [`worldsim_core::Traffic::see`]. Those that are here do not count.
+    /// [`crate::SharedTraffic::see`]. Those that are here do not count.
     fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<(EntityId, OnLane)>);
 
     /// Takes out the rides of the traffic that go on in another zone.

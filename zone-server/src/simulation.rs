@@ -8,9 +8,9 @@ use std::{
 };
 
 use worldsim_core::{
-    Board, Driving, EntityId, EntityState, Errand, Health, KindId, LetGo, Motion, Obstacle, OnLane,
-    Ride, RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3,
-    Wish, ZoneId,
+    Board, Driving, EntityId, EntityState, Errand, Health, KindId, Motion, Obstacle, Ride,
+    RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    ZoneId,
 };
 use worldsim_navigation::Lanes;
 
@@ -29,7 +29,7 @@ use crate::{
     rides::{Drives, FIRST_PARKED, RideRecord, Rides},
     shots::{LOOKS_BACK, Past, Ray, Record, nearer},
     slides::Slides,
-    traffic::{Cuts, FIRST_RIDE, Following, makes_sense},
+    traffic::{Alone, Cuts, FIRST_RIDE, Following, LetGo, OnLane, SharedTraffic, makes_sense},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -223,7 +223,7 @@ pub struct Simulation {
     just_left: Vec<(EntityId, Traveller)>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
-    traffic: Option<Box<dyn Traffic>>,
+    traffic: Option<Box<dyn SharedTraffic>>,
     /// The rides of the traffic, in the same order.
     in_traffic: Vec<EntityId>,
     /// Those that a crash pushed off their lanes.
@@ -671,12 +671,17 @@ impl Simulation {
             None => Following::new(universe, lanes, rides, start),
             Some(zone) => Following::in_zone(universe, lanes, rides, start, zone),
         };
-        self.driven_by(Box::new(traffic))
+        self.shared_by(Box::new(traffic))
     }
 
-    /// Takes the rides of `traffic`, whatever drives them: this is how a universe brings its own driving.
+    /// Takes the rides of `traffic`, whatever drives them: this is how a universe brings its own driving. They stay in this
+    /// zone.
     #[must_use]
-    pub fn driven_by(mut self, traffic: Box<dyn Traffic>) -> Self {
+    pub fn driven_by(self, traffic: Box<dyn Traffic>) -> Self {
+        self.shared_by(Box::new(Alone(traffic)))
+    }
+
+    fn shared_by(mut self, traffic: Box<dyn SharedTraffic>) -> Self {
         // Their IDs belong to the rides now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
         let first = FIRST_RIDE + self.numbers;

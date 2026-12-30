@@ -6,7 +6,7 @@ use std::{
 };
 
 use worldsim_core::ZoneId;
-use worldsim_zones::{Load, People, WorldMap};
+use worldsim_zone_messages::{Load, People, WorldMap};
 
 /// What a character costs a zone server, when a player costs 1. Measured: 0.8 µs per tick, against 2.4 µs.
 const CHARACTER: f32 = 0.33;

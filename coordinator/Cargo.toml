@@ -8,10 +8,11 @@ publish.workspace = true
 worldsim-bus = { version = "0.1.0", path = "../bus" }
 worldsim-core = { version = "0.1.0", path = "../core" }
 worldsim-snapshots = { version = "0.1.0", path = "../snapshots" }
-worldsim-zones = { version = "0.1.0", path = "../zones" }
+worldsim-zone-messages = { version = "0.1.0", path = "../zone-messages" }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }

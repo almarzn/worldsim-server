@@ -12,7 +12,8 @@ use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, ZoneId}
 use worldsim_network::{FromZone, ZoneEntity};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::{Load, ZoneLayout};
+use worldsim_zone_messages::Load;
+use worldsim_zones::ZoneLayout;
 
 use crate::{
     Blow, Drives, Errands, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,

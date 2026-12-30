@@ -1,4 +1,4 @@
-//! Which cells a [`CellMap`] has, and what it takes from bytes.
+//! Which cells a [`CellMap`] has.
 
 use worldsim_core::{Vec3, ZoneId};
 use worldsim_zones::{CellMap, ZoneLayout};
@@ -57,19 +57,6 @@ fn a_cell_is_beside_two_to_four_others() {
 }
 
 #[test]
-fn a_map_is_the_same_after_bytes() {
-    let map = map().expect("a sound map");
-    let bytes = map.encode();
-    assert_eq!(CellMap::decode(&bytes), Some(map));
-    for length in 0..bytes.len() {
-        // Without its last stretches, it is a whole map only after a whole row.
-        if let Some(shorter) = CellMap::decode(&bytes[..length]) {
-            assert!(shorter.len() % 3 == 0 && shorter.len() < 12);
-        }
-    }
-}
-
-#[test]
 fn what_makes_no_sense_is_no_map() {
     let new = |west, columns, rows, owner| {
         CellMap::new((west, 0.0), (columns, rows), 2, move |_, _| ZoneId(owner))
@@ -79,8 +66,4 @@ fn what_makes_no_sense_is_no_map() {
     assert!(new(0.0, 0, 5, 0).is_none(), "no cell");
     assert!(new(0.0, usize::MAX, 2, 0).is_none(), "too many");
     assert!(new(f32::NAN, 1, 1, 0).is_none());
-    let mut bytes = new(0.0, 1, 1, 1).expect("a sound map").encode();
-    // The length of the only stretch.
-    bytes[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(CellMap::decode(&bytes), None);
 }

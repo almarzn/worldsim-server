@@ -1,9 +1,8 @@
 //! Who is on which lane, and which lanes start side by side.
 
-use worldsim_core::OnLane;
 use worldsim_navigation::{Lane, LaneId, Lanes};
 
-use super::rider::Rider;
+use super::{rider::Rider, shared::OnLane};
 
 /// Lanes that start at the same place are one road until their lines are this far apart, in meters.
 const APART: f32 = 2.5;

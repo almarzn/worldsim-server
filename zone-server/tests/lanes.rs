@@ -37,7 +37,7 @@ use worldsim_navigation::{LaneId, Lanes};
 use worldsim_snapshots::{MemorySnapshots, MemoryStore};
 use worldsim_world_messages::{Delivery, Ticket, Timestamp, TooLarge};
 use worldsim_zone_server::{
-    Area, Border, Cuts, FIRST_RIDE, Following, Input, Kernel, Part, Simulation,
+    Area, Border, Cuts, FIRST_RIDE, Following, Input, Kernel, Part, SharedTraffic, Simulation,
 };
 use worldsim_zones::ZoneLayout;
 

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_core::{
-    EntityId, EntityState, Errand, Health, KindId, Lean, LetGo, OnLane, Record, ShotNumber,
-    StanceId, TICKS_PER_SECOND, Tick, Universe, Vec3, Wish, ZoneId,
+    EntityId, EntityState, Errand, Health, KindId, Lean, Record, ShotNumber, StanceId,
+    TICKS_PER_SECOND, Tick, Universe, Vec3, Wish, ZoneId,
 };
 
 use crate::{
-    Area, Blow, Body, Controlled, Drives, Input, Kernel, Passer, Push, RideRecord, Said, Taken,
-    Traveller, Walker, Wanted,
+    Area, Blow, Body, Controlled, Drives, Input, Kernel, LetGo, OnLane, Passer, Push, RideRecord,
+    Said, Taken, Traveller, Walker, Wanted,
     simulation::{LEAVES_AFTER, REMEMBERED, STOPS_AFTER},
 };
 

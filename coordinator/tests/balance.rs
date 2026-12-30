@@ -9,7 +9,8 @@ use worldsim_coordinator::{Coordinator, Limits, News, cost_of};
 use worldsim_core::{Vec3, ZoneId};
 use worldsim_snapshots::{MemorySnapshots, MemoryStore};
 use worldsim_world_messages::Timestamp;
-use worldsim_zones::{CellMap, Load, WorldMap, ZoneLayout};
+use worldsim_zone_messages::{Load, WorldMap};
+use worldsim_zones::{CellMap, ZoneLayout};
 
 const STEP: Duration = Duration::from_millis(100);
 /// A load can be lost, and come twice or late.

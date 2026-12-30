@@ -57,7 +57,7 @@ pub use passer::Passer;
 pub use rides::{Drives, FIRST_PARKED, RideRecord};
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};
-pub use traffic::{Blocks, Cuts, FIRST_RIDE, Following, Part};
+pub use traffic::{Blocks, Cuts, FIRST_RIDE, Following, LetGo, OnLane, Part, SharedTraffic};
 pub use traveller::Traveller;
 pub use walk::{Body, walk};
 pub use world::{LoadError, World, load_world, start_in, test_geometry};

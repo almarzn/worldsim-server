@@ -106,7 +106,8 @@ A universe contains three things:
 worldsim-server/
   world-messages/     events, intentions, outcomes, and the bus as a slow module sees it
   core/               entities, ticks, AI, traits
-  zones/              ZoneLayout trait, single zone, fixed grid
+  zones/              ZoneLayout trait: single zone, fixed grid, map of cells
+  zone-messages/      what zone servers and the coordinator tell each other
   navigation/  bus/  network/  snapshots/
   mapping/            loads a universe's game mapping
   zone-server/        program: core + fast rules of one universe
@@ -156,23 +157,10 @@ pub trait Character {
 
 /// What drives the rides of one zone. The zone server gives them their IDs.
 pub trait Traffic {
-    fn states(&self) -> &[RideState];                       // all rides, in an order that only changes when some leave
+    fn states(&self) -> &[RideState];                       // all rides, in the same order
     fn step(&mut self, in_the_way: &[Obstacle]);            // one tick. Someone on foot can step aside, a ride cannot
     fn ride(&self, number: usize) -> &Ride;                 // its size, for crashes
     fn hold(&mut self, number: usize, held: bool);          // after a crash it stands, and keeps its place on its lane
-
-    // Without these, all rides stay in their zone.
-    fn let_go(&mut self) -> Vec<LetGo>;                     // those that go on in another zone
-    fn take_in(&mut self, universe: &dyn Universe, saved: &Record) -> bool;
-    fn zones(&self) -> Vec<ZoneId>;                         // those that share lanes with this one
-    fn show(&self) -> Vec<(usize, OnLane)>;                 // the rides on the lanes that come from there
-    fn behind(&self, at: &OnLane) -> Option<ZoneId>;        // whose rides come up behind one there
-    fn see(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<OnLane>); // those on the lanes that go there
-
-    // And without these, the map of the zones must not change.
-    fn redraw(&mut self, owner: &dyn Fn(Vec3) -> ZoneId);   // drives nothing yet where it has just got to
-    fn unsettled(&self) -> Vec<ZoneId>;                     // the zones that can have rides there
-    fn settle(&mut self);                                   // all of them have come: it drives there too
 }
 
 pub struct Ability {
@@ -220,9 +208,9 @@ The universe is compiled into the zone server, so these are plain function calls
 
 Each of these times is up to 10 s longer for some, so that a crowd does not go in one instant. When the players reach 150, the time that one has already made way counts too. Meanwhile the zone server overrides where the universe sends the character, and it walks at 1.4 m/s or faster. Whoever is busy with someone, such as a person who flees, stays, unless the players fill the room or are all out of reach, see below. Whoever searches for someone, such as an officer on an errand, stays even then: a new one would only have to come again. So a place can hold a little more than its room. New characters come out of sight, and only once there is room for 15 more, so that a street does not flicker when a player walks to and fro. One that has waited to come for 20 s may also appear in sight, from 50 m on, and after 40 s from 20 m on: with players everywhere, no place is out of sight, and the town would stay empty. `--room` sets the number. These are starting values.
 
-**Characters follow the players.** `--characters` is how many a zone makes by itself, too few to fill a large map. Those that arrive from a neighbor come on top: see [Crossing a border](#crossing-a-border). So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves, and those on top go. A zone knows its own players, and those of its neighbors within 150 m of the line: someone who looks across from farther can see a character of the other side disappear.
+**Characters follow the players.** `--characters` is how many a zone makes by itself, too few to fill a large map. With `--layout`, that is only for the first map: from then on, the map says how many each zone has. Those that arrive from a neighbor come on top: see [Crossing a border](#crossing-a-border). So with players in the zone, a character more than 300 m from all of them disappears, which is as far as a player is shown anyone, and comes back within 150 m of one. Every square of 50 m with players in it has the same chance, so a crowd does not take them all from someone who is alone. Whoever searches for someone stays where it is. With no player, nobody moves, and those on top go. A zone knows its own players, and those of its neighbors within 150 m of the line: someone who looks across from farther can see a character of the other side disappear.
 
-**Rides go by themselves**, also from one zone to the next, see [The traffic of several zones](#the-traffic-of-several-zones). The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. The zone server has two:
+**Rides go by themselves**, also from one zone to the next, see [The traffic of several zones](#the-traffic-of-several-zones). The zone server places up to as many as `--traffic` says on the lanes, and a `Traffic` drives them. A universe brings its own by implementing that trait, and whoever builds the zone server hands it over. Its rides stay in their zone, because that trait knows nothing of zones: only the zone server's own `SharedTraffic` goes on in the next one. The zone server has two:
 
 - **`Following`**, which the program uses. Each ride follows whoever is ahead, takes a turn only once its whole way to a lane with room is granted, and brakes for whoever is on foot in front of it. It passes slowly someone who has stood there for 8 s, and does no harm.
 - **`Blocks`**, the simple one, which stays in one zone. A lane or a turn holds one ride at a time, and a ride goes on only once everything up to a stretch that holds all of it is free. It moves at a constant speed, and stops short of people on foot until they leave.
@@ -312,7 +300,7 @@ Work started with a single zone that owns everything. `--layout WEST,SOUTH,SIDE,
 
 **Adjusting without moving everything.** Each zone publishes its load once per second: how many players and characters are in each cell. The coordinator counts 1 for a player and 0.33 for a character, as measured. It acts only when the busiest zone has more than 1.25 times its share, and as much to do as with 300 players, for 5 s. It then gives cells away, one by one, as long as that lowers the total cost. Overload costs, and so does a border through a crowd. A cell goes to a zone beside it, or to the one with the least to do, even far from its ground: a server that has just come gets some that way. In one map, a zone gives away at most 500 players, or a single cell if it has more, so a large change takes several maps, at least 25 s apart. A zone without a server neither gives nor gets ground.
 
-**The 75 m margin.** An entity changes server only once it is 75 m past the line. Without a margin, 9% of the crossings are bounces. Only a player who wants a ride of the other zone goes there sooner, and stays while it is near that ride, see [Crossing a border](#crossing-a-border).
+**The 75 m margin.** An entity changes server only once it is 75 m past the line. Without a margin, 9% of the crossings are bounces. Three go sooner. A player who wants a ride of the other zone does, and stays while it is near that ride, see [Crossing a border](#crossing-a-border). So does whoever is on ground that has just changed hands, see below. And a ride of the traffic changes server at the cut of its lane, see [The traffic of several zones](#the-traffic-of-several-zones).
 
 A throwaway prototype compared five layouts, with 10,000 simulated players on the map of Montpellier. The players walk or drive alone or in small groups, chase each other and fight. Mean of 10 runs, with a 50 m margin and groups that stay together:
 
@@ -360,7 +348,7 @@ Near a border, the neighbor zone gets a read-only copy, the ghost. When the enti
 
 **Written so far: players and characters, each one alone in its group, and the ride that a player drives.** The zone that owns the start of the world is the door: only it lets a new player in, and it asks the store first, because the player may be asleep in another zone. While that zone has no server, a new player waits for the spare. A player sees both sides, because the gateway listens to both zones, and shots cross the line, see below.
 
-**A character takes its whole mind along:** what it remembers, how it is hurt, and where it is in its AI. It keeps its ID. The zone that it leaves makes another one in its place, and the zone that it reaches has one more than `--characters` says. One of those on top is not replaced when it dies or makes way, and goes at once when there is no player to see it. In two trials with the real programs and NATS on one machine, four zones and 60 bots, characters changed zone 55 times in 4 minutes. Nobody showed them for one tick as a rule. With five servers killed, the longest was 2.1 s, for one that went to a zone while a spare took it over. No character was in two zones.
+**A character takes its whole mind along:** what it remembers, how it is hurt, and where it is in its AI. It keeps its ID. The zone that it leaves makes another one in its place, and the zone that it reaches has one more than its own number, which is what `--characters` or the map says. One of those on top is not replaced when it dies or makes way, and goes at once when there is no player to see it. In two trials with the real programs and NATS on one machine, four zones and 60 bots, characters changed zone 55 times in 4 minutes. Nobody showed them for one tick as a rule. With five servers killed, the longest was 2.1 s, for one that went to a zone while a spare took it over. No character was in two zones.
 
 **A handover must never get lost.** Plain NATS can drop a message, so A keeps sending the handover until B acknowledges it. The epoch number prevents duplicates: the store accepts a handover only if its epoch is higher than the one it holds.
 
@@ -491,6 +479,7 @@ In four more trials, one player drove back and forth across the line between two
 | --- | --- |
 | Players | Every 2.5 s, if something changed |
 | Rides that a player has driven | The same, together with whoever drives them |
+| Parked rides that nobody has driven, and rides of the traffic | Only when they arrive in another zone |
 | Characters tied to a player: in a fight with one, or carrying out an intention | Every 2.5 s, if something changed, and when an intention ends |
 | Passers-by | Only when they arrive in another zone, or join a group |
 
@@ -549,7 +538,7 @@ pub trait SnapshotStore {
 
 - **First version:** the key-value store of NATS, which is already there. Any replacement must refuse a save as described above, and never forget one it accepted. That takes three copies on three machines.
 - **One store or several:** both work, but several are split by record ID, never by zone. Two zones must compare the same record during a handover. No step writes two records at once.
-- **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, per ride that someone has driven and per character that has changed zone, with its zone, its epoch and its state. A driver and its ride cross in one handover, but each has its own epoch, see [Crossing a border](#crossing-a-border). Groups come with the first entities that must stay together. The leases are in the same store.
+- **In code**, `Store` in the crate `snapshots` takes questions and gives answers later, so that the tick never waits. It holds one record per player, per ride that someone has driven, and per character and other ride that has changed zone, with its zone, its epoch and its state. A driver and its ride cross in one handover, but each has its own epoch, see [Crossing a border](#crossing-a-border). Groups come with the first entities that must stay together. The leases are in the same store.
 - **The tick never waits.** Saves leave in the background. An entity that has just arrived waits for its own. One that crosses first waits for a save that is on its way, its own or that of its ride, a few milliseconds.
 - **The cost:** 10,000 players and 5,000 characters tied to them make 6,000 writes per second at most, plus the crossings, the joins, the leaves and the intentions that end. Each player at the wheel adds the writes of its ride, so 4,000 more if all of them drive. Saving 50,000 entities every second would have made 50,000. The load bench must confirm that the store keeps up.
 
@@ -581,7 +570,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `world.intent.gang-7` | What a module wants to happen, with a deadline | JetStream |
 | `world.outcome.gang-7` | How an intention ended | JetStream |
 | `edge.state.12.13` | Ghosts, 20 times per second | Plain NATS: losing one is harmless |
-| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it. Or one ride of the traffic, with the number of the server that it left | Must be acknowledged, sent again otherwise |
+| `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it. Or one ride of the traffic, with the number of the server that it left. Or one parked ride without a driver, whose ground changed hands | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
 | `edge.lanes.12.13` | The rides of zone 12 on the lanes that lead there from another zone, those that it handed over and that nobody has shown yet, and the newest such message that it had from zone 13 and from the others, 20 times per second | Plain NATS: losing one is harmless |
@@ -589,7 +578,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 
 - Slow modules only listen to `world`. They never see a zone number.
 - `world.murder.*` returns every murder, `world.*.gang-7` the whole story of one gang.
-- Messages use Protobuf, through the Rust library `prost`.
+- Messages use Protobuf, through the Rust library `prost`. So does the map of the zones in the store.
 - A module that restarts picks up where it stopped, and tolerates receiving the same message twice.
 - A module holds 100 messages without an answer at most, and has 5 s to answer each. A zone server holds 1,000.
 - The bus recognizes a copy for 2 minutes. A later copy reaches the readers again.
@@ -1056,7 +1045,7 @@ Tests check the cases someone thought of. Proofs check every case within a state
 | Does this function hold for every input? | Kani | Geometry, epochs, decoding |
 | Does it hold for any number of zones, with no bound? | Lean 4 | Only if a bounded check is not enough |
 
-Nineteen designs are already checked:
+Twenty designs are already checked:
 
 | Design | What holds | Checked for |
 | --- | --- | --- |

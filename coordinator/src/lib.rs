@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, time::Duration};
 use worldsim_bus::{Passing, ZoneBus, ZoneNews};
 use worldsim_core::ZoneId;
 use worldsim_snapshots::{Answer, Drawn, Lease, Question, Store};
-use worldsim_zones::{Load, WorldMap};
+use worldsim_zone_messages::{Load, WorldMap};
 
 mod plan;
 

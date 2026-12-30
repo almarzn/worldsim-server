@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use prost::Message;
 use worldsim_bus::{Edge, Passing, ZoneBus};
-use worldsim_core::{EntityId, LetGo, OnLane, TICKS_PER_SECOND, Tick, ZoneId};
+use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
 
-use crate::{Kernel, ground::CEDES_FOR, traveller::proto};
+use crate::{Kernel, LetGo, OnLane, ground::CEDES_FOR, traveller::proto};
 
 /// Of whichever server of a zone, from its start on. A later one is always higher.
 type Moment = (u32, Tick);

@@ -2,10 +2,10 @@
 
 use std::collections::VecDeque;
 
-use worldsim_core::{Lean, OnLane, Record, Ride, RideState, Universe, Vec3};
+use worldsim_core::{Lean, Record, Ride, RideState, Universe, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
-use super::{TICK, driving::Decision, grants::Junctions, makes_sense};
+use super::{TICK, driving::Decision, grants::Junctions, makes_sense, shared::OnLane};
 use crate::random::Random;
 
 /// The most lanes of a route.

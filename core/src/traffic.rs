@@ -1,12 +1,10 @@
 //! What drives the rides of a zone. A universe may bring its own.
 
-use std::collections::BTreeSet;
-
-use crate::{KindId, Lean, Record, Ride, Universe, Vec3, ZoneId};
+use crate::{KindId, Lean, Ride, Vec3};
 
 /// The rides of one zone. The zone server gives them their IDs. The same calls give the same states (rule 23).
 pub trait Traffic: Send {
-    /// Every ride. One is known by its place here, which changes only when [`Traffic::let_go`] gives others away.
+    /// Every ride. One is known by its place here, which no call of this trait changes.
     fn states(&self) -> &[RideState];
 
     /// Moves every ride by one tick. `in_the_way` is where everything else that they must not run into stood at the end
@@ -19,75 +17,6 @@ pub trait Traffic: Send {
     /// Stops a ride at once, or lets it go on. One that is held stays where it is and keeps its place on its lane: after
     /// a crash, the zone shows it elsewhere until it is back there.
     fn hold(&mut self, number: usize, held: bool);
-
-    /// Gives away the rides that go on in another zone, with what [`Traffic::take_in`] needs there. The places are those
-    /// before the call, the lowest first. Those that come after one move up.
-    fn let_go(&mut self) -> Vec<LetGo> {
-        Vec::new()
-    }
-
-    /// Another map of the zones counts, and `owner` says whose ground a point is by it. The zone drives nothing where it
-    /// has just got to before [`Traffic::settle`], and [`Traffic::let_go`] gives away whoever is where it no longer drives.
-    fn redraw(&mut self, _owner: &dyn Fn(Vec3) -> ZoneId) {}
-
-    /// The zones that can have rides where this one does not drive yet, or next to it. Empty once it drives everywhere.
-    fn unsettled(&self) -> Vec<ZoneId> {
-        Vec::new()
-    }
-
-    /// Every ride that was there has come, and [`Traffic::see`] has told of those next to it.
-    fn settle(&mut self) {}
-
-    /// Takes in a ride that another zone gave away, after all others. False if it makes no sense here.
-    fn take_in(&mut self, _universe: &dyn Universe, _saved: &Record) -> bool {
-        false
-    }
-
-    /// The zones that share lanes with this one.
-    fn zones(&self) -> Vec<ZoneId> {
-        Vec::new()
-    }
-
-    /// The rides on the lanes that come from other zones, each with its place in [`Traffic::states`].
-    fn show(&self) -> Vec<(usize, OnLane)> {
-        Vec::new()
-    }
-
-    /// The zone whose rides come up behind a ride at this place, if it is on a lane that comes from another part.
-    fn behind(&self, _at: &OnLane) -> Option<ZoneId> {
-        None
-    }
-
-    /// The zone that has this place.
-    fn owner(&self, _at: &OnLane) -> Option<ZoneId> {
-        None
-    }
-
-    /// The rides that this zone does not drive, on the lanes that lead away from it, until the next call. Rides leave only
-    /// for a zone that is `open`, and before the first call none is.
-    fn see(&mut self, _open: &BTreeSet<ZoneId>, _rides: Vec<OnLane>) {}
-}
-
-/// A ride that goes on in another zone.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LetGo {
-    pub number: usize,
-    pub to: ZoneId,
-    pub saved: Record,
-    /// Where it is: in the way of those behind it until the other zone shows it.
-    pub at: OnLane,
-    /// Whether it has just got to where the other zone drives, so that it is behind all others there.
-    pub crosses: bool,
-}
-
-/// A ride on a lane, in meters from the start of the lane.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OnLane {
-    pub lane: u32,
-    pub rear: f32,
-    pub front: f32,
-    /// In meters per second.
-    pub speed: f32,
 }
 
 /// A point that the rides brake for.
