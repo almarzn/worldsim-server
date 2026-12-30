@@ -220,22 +220,25 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "  states arrive off beat by 50% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            "  states arrive off beat by 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
             self.arrival_jitter.percentile(50),
+            self.arrival_jitter.percentile(95),
             self.arrival_jitter.percentile(99),
             self.arrival_jitter.most(),
         )?;
         writeln!(
             f,
-            "  world on screen is old by 50% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            "  world on screen is old by 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
             self.delay.percentile(50),
+            self.delay.percentile(95),
             self.delay.percentile(99),
             self.delay.most(),
         )?;
         writeln!(
             f,
-            "  an input counts after 50% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            "  an input counts after 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
             self.answers.percentile(50),
+            self.answers.percentile(95),
             self.answers.percentile(99),
             self.answers.most(),
         )?;
@@ -249,19 +252,19 @@ impl fmt::Display for Report {
         )?;
         writeln!(
             f,
-            "  {:<9} {:>9}  {:>23}  {:>9}  {:>15}  {:>15}  {:>15}",
+            "  {:<9} {:>9}  {:>23}  {:>9}  {:>15}  {:>15}  {:>20}",
             "",
             "watched",
             "jump p50/p99/max m",
             "seen/min",
             "error p99/max m",
             "jitter p50/p99",
-            "freezes, max s"
+            "freezes, p95/max s"
         )?;
         for (pace, movement) in &self.movements {
             writeln!(
                 f,
-                "  {:<9} {:>7.0} s  {:>7.3}/{:>7.3}/{:>7.2}  {:>9.2}  {:>7.3}/{:>7.2}  {:>6.2}/{:>4.2} m/s  {:>8}, {:>5.2}",
+                "  {:<9} {:>7.0} s  {:>7.3}/{:>7.3}/{:>7.2}  {:>9.2}  {:>7.3}/{:>7.2}  {:>6.2}/{:>4.2} m/s  {:>8}, {:>5.2}/{:>4.2}",
                 format!("{pace:?}"),
                 movement.watched,
                 movement.jump.percentile(50),
@@ -273,6 +276,7 @@ impl fmt::Display for Report {
                 movement.jitter.percentile(50),
                 movement.jitter.percentile(99),
                 movement.freezes.count(),
+                movement.freezes.percentile(95),
                 movement.freezes.most(),
             )?;
         }
