@@ -801,12 +801,15 @@ With more than two zones, two more precautions are needed, and the model shows w
 
 On a good network, a ride is out of the world for 3 ticks when its junction changes hands, the same as when it crosses a cut.
 
+**In trials** with the real programs on one machine, four zones shared 240 rides on 2.4 km of Montpellier, and a crowd of 200 players that moved made four maps count in two minutes. The rides changed server 295 times. None was lost or there twice, none was unseen for more than 4 ticks, and none touched another after the first map. On the screens of 40 of the players, over a mobile network, nobody who moved stood still for more than 0.19 s, and nobody jumped more than 0.12 m. With three servers killed around a map change, two pairs of rides were at one place for a while, as the limits below say.
+
 #### Limits of the traffic of several zones
 
 - A ride longer than 13 m has no room at a cut, so with several zones the traffic has none.
 - A ride brakes before a cut that leads to another zone as if it had to stop at the end of that lane, because only the next zone can grant it the junction there.
 - A zone drives some rides on the ground of another. It sees the people there only within 150 m of its own ground, and those farther away are run through without harm. On the lanes of Montpellier with zones of 1 km, 8% of the length is on the ground of another zone, and 217 lanes out of 95,115 go farther than 150 m from the ground of their zone.
 - Each zone makes `--traffic` rides when it starts, and nothing evens out their number later.
+- On a real map, two rides sometimes brush past each other where lanes cross at an angle, with one zone as with several. With 240 rides in the middle of Montpellier, that is from 0 to 3 times per minute.
 - If a server dies within seconds of a new map, two rides can be at one place for a while, because the new server knows nothing of those that were on their way. They drive apart, and nobody gets stuck.
 
 ### Crashes
