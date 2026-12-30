@@ -12,7 +12,7 @@ use worldsim_core::{EntityId, EntityState, TICKS_PER_SECOND, Tick, Vec3, ZoneId}
 use worldsim_network::{FromZone, ZoneEntity};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::ZoneLayout;
+use worldsim_zones::{Load, ZoneLayout};
 
 use crate::{
     Blow, Drives, Errands, Input, Kernel, Push, RideRecord, Taken, Traveller, Wanted,
@@ -146,6 +146,12 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     /// goes to its new zone, a few in each tick. Call it before [`before`](Self::before), and tell the kernel too.
     pub fn redraw(&mut self, layout: Box<dyn ZoneLayout>, now: Tick) {
         self.ground.redraw(layout, now);
+    }
+
+    /// Tells the coordinator how much work the zone is. Losing it is harmless: the next one comes in a second.
+    pub fn tell(&mut self, load: &Load) {
+        let (zone, payload) = (self.zone, load.encode());
+        self.bus.send(Passing::Load { zone, payload }).ok();
     }
 
     /// The same store holds the lease of the zone.

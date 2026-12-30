@@ -59,4 +59,4 @@ pub use simulation::{Controlled, Input, Simulation, Walker};
 pub use traffic::{Blocks, FIRST_RIDE, Following};
 pub use traveller::Traveller;
 pub use walk::{Body, walk};
-pub use world::{LoadError, World, load_world, test_geometry};
+pub use world::{LoadError, World, load_world, start_in, test_geometry};

@@ -56,6 +56,11 @@ impl MemorySnapshots {
         self.0.borrow().records.get(&entity).cloned()
     }
 
+    /// The last map that someone drew.
+    pub fn drawn(&self) -> Option<Drawn> {
+        self.0.borrow().drawn.clone()
+    }
+
     /// Answers every question of the programs that are not cut off. `now` is the time on the clock of the store.
     pub fn advance(&self, now: Duration) {
         let mut snapshots = self.0.borrow_mut();
