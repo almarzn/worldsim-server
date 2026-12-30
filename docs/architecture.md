@@ -802,7 +802,7 @@ With more than two zones, two more precautions are needed, and the model shows w
 
 On a good network, a ride is out of the world for 3 ticks when its junction changes hands, the same as when it crosses a cut.
 
-**In trials** with the real programs on one machine, four zones shared 240 rides on 2.4 km of Montpellier, and a crowd of 200 players that moved made four maps count in two minutes. The rides changed server 295 times. None was lost or there twice, none was unseen for more than 4 ticks, and none touched another after the first map. On the screens of 40 of the players, over a mobile network, nobody who moved stood still for more than 0.19 s, and nobody jumped more than 0.12 m. With three servers killed around a map change, two pairs of rides were at one place for a while, as the limits below say.
+**In trials** with the real programs on one machine, four zones shared 240 rides on 2.4 km of Montpellier, and a crowd of 200 players that moved made three maps count in two minutes. The rides changed server 312 times. None was lost or there twice, none was unseen for more than 4 ticks, and none touched another after the first map. On the screens of 40 of the players, over a mobile network, nobody who moved stood still for more than 0.18 s, and nobody jumped more than 0.16 m. With three servers killed around a map change, two pairs of rides were at one place for a while, as the limits below say.
 
 #### Limits of the traffic of several zones
 
