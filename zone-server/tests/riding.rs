@@ -479,6 +479,44 @@ fn a_ride_goes_with_the_ground_of_its_place() {
 /// At the end, one ride stands at each place, whatever became of the ones before. A server that dies can take a place
 /// with it, if its ride was away.
 #[test]
+fn a_ride_that_arrives_after_yet_another_map_keeps_its_place() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let (_, home) = game.has(ride);
+    game.redraw(MOVED);
+    // The other zone gets it only once the map has changed again.
+    let leaves = (0..10).any(|_| {
+        game.tick();
+        game.get(ride).is_none()
+    });
+    assert!(leaves);
+    game.redraw(MAP);
+    game.wait(TICKS_PER_SECOND);
+    assert_eq!(game.has(ride), (WEST, home));
+    // Whoever takes it away leaves it, and it goes home.
+    game.gets_in(0, ride);
+    game.drives_to(0, -20.0);
+    game.gets_out(0);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.has(ride).1.position, home.position);
+}
+
+#[test]
+fn a_ride_does_not_leave_without_whoever_sits_in_it() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    game.gets_in(0, ride);
+    game.redraw(MOVED);
+    for _ in 0..TICKS_PER_SECOND {
+        game.tick();
+        let zones = [ANN, ride].map(|id| game.get(id).map(|(zone, _)| zone));
+        assert_eq!(zones[0], zones[1]);
+    }
+    assert_eq!([game.has(ANN).0, game.has(ride).0], [EAST; 2]);
+    assert_eq!(game.has(ANN).1.aboard, Some(ride));
+}
+
+#[test]
 fn each_place_has_one_ride_however_often_the_ground_changes_hands() {
     let places = |game: &Game| -> Vec<Vec3> {
         let rides = game.all().into_iter();
