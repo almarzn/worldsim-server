@@ -357,6 +357,7 @@ impl Inhabitants {
             stance: resident.order.stance,
             health,
             taken: crate::Taken::default(),
+            errands: crate::Errands::default(),
         };
         self.leave(slot);
         Some(passer)

@@ -18,7 +18,7 @@ use worldsim_snapshots::{Lease, NatsStore, NatsStoreOptions, Store};
 use worldsim_urban_rules::Urban;
 use worldsim_world_messages::{Filter, InvalidName, Name, Timestamp};
 use worldsim_zone_server::{
-    Body, Border, Figures, Link, Pace, Server, Simulation, World, load_world,
+    Body, Border, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world,
 };
 use worldsim_zones::{FixedGrid, ZoneLayout};
 
@@ -366,8 +366,7 @@ fn link(
     started: Timestamp,
     simulation: &Simulation,
 ) -> Result<Link<NatsWorldBus>, InvalidName> {
-    // What was asked before was asked of other people: a new server has new characters.
-    let bus = nats.world(Reader::Since(started), &[Filter::intentions()]);
+    let bus = nats.world(Reader::Since(asked_since(started)), &[Filter::intentions()]);
     Link::new(bus, modules, simulation)
 }
 
@@ -451,14 +450,22 @@ fn run(options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
         {
             return Err("another server may have the zone by now".into());
         }
+        if let (Some(post), Some(link)) = (&mut post, &mut link) {
+            for (character, errands) in post.border.take_errands() {
+                link.come(character, errands);
+            }
+        }
         server.tick(began, tick, &mut socket);
         if let Some(link) = &mut link {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
             link.after(server.simulation_mut(), clock(now));
         }
         if let Some(post) = &mut post {
-            post.border.tie(link.as_ref().map_or_default(Link::tied));
-            post.border.after(server.simulation_mut());
+            let errands = |character| {
+                let link = link.as_mut();
+                link.map_or_default(|link| link.leave(character))
+            };
+            post.border.after_with(server.simulation_mut(), errands);
         }
         figures.add(start.elapsed().saturating_sub(began));
         if figures.count() >= REPORT_EVERY

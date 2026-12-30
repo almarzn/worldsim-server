@@ -41,10 +41,12 @@ CONSTANTS
     KeepAll,        \* it keeps every intention until it stops, whoever has the character
     ReadAgain,      \* a new server reads the recent intentions again from the stream
     CheckDeadline,  \* it stops a margin before the deadline, and carries nothing out after that
+    StopFirst,      \* it says that it expired only once the character has stopped, by the clock it started with
     Remember,       \* the character's state says how the intention ended
     RememberLong,   \* ... until the deadline
     RememberLonger, \* ... and a margin more, when the deadline has passed on every clock
     SilentAfter,    \* it no longer says that an intention expired once the deadline has passed
+    CarryAll,       \* what the state of the character says goes with it to its next zone
     SaveFirst,      \* it saves the character before it publishes the outcome
     KeepSending,    \* it publishes the outcome again until the stream has it
     SendInherited   \* it also publishes the outcome it finds in a character it receives or loads
@@ -91,6 +93,8 @@ vars   == <<bus, zone, time, module, counts>>
 CarriedOut == {"done", "failed"}
 Results    == CarriedOut \cup {"expired"}
 States     == [is : {"idle", "running"} \cup Results,
+               \* The zone whose clock says when the character stops: the time to stop goes with it.
+               by : Zones \cup {"nobody"},
                ends : 0..2,             \* how many times it was carried out to the end
                forgotten : BOOLEAN]     \* the state no longer says how it ended
 
@@ -122,7 +126,7 @@ Init ==
     /\ up = [z \in Zones |-> TRUE]
     /\ known = [z \in Zones |-> "unread"]
     /\ owner \in Zones \cup {"nobody"}
-    /\ live = [is |-> "idle", ends |-> 0, forgotten |-> FALSE]
+    /\ live = [is |-> "idle", by |-> "nobody", ends |-> 0, forgotten |-> FALSE]
     /\ saved = live
     /\ sentOnce = FALSE /\ inherited = FALSE /\ crashedOwing = FALSE
     /\ late = [z \in Zones |-> FALSE]
@@ -163,17 +167,19 @@ ReadIntention(z) ==
     /\ UNCHANGED <<bus, up, owner, live, saved, sentOnce, inherited, crashedOwing, time, module, counts>>
 
 InTime(z) == ~late[z] \/ ~CheckDeadline
+AtWork    == live.by # "nobody" /\ (~late[live.by] \/ ~CheckDeadline)
 
 Start(z) ==
     /\ Simulates(z) /\ known[z] = "kept" /\ InTime(z)
     /\ live.is = "idle" \/ live.forgotten
     /\ live.ends < 2
-    /\ live' = [live EXCEPT !.is = "running", !.forgotten = FALSE]
+    /\ live' = [live EXCEPT !.is = "running", !.by = z, !.forgotten = FALSE]
     /\ afterEnd' = (afterEnd \/ acts > 0)
     /\ UNCHANGED <<bus, up, known, owner, saved, sentOnce, inherited, crashedOwing, time, module, moves, crashes, restarts>>
 
 End(z, result) ==
     /\ live' = [is |-> result,
+                by |-> IF AtWork /\ result = "expired" THEN live.by ELSE "nobody",
                 ends |-> live.ends + (IF result = "expired" THEN 0 ELSE 1),
                 forgotten |-> ~Remember]
     /\ sentOnce' = FALSE
@@ -181,14 +187,22 @@ End(z, result) ==
     /\ UNCHANGED <<bus, up, known, owner, saved, crashedOwing, time, module, moves, crashes, restarts>>
 
 Finish(z, result) ==
-    /\ Simulates(z) /\ live.is = "running" /\ InTime(z)
+    /\ Simulates(z) /\ live.is = "running" /\ AtWork
     /\ afterEnd' = (afterEnd \/ acts > 0)
     /\ End(z, result)
+
+\* The zone has already said that it expired.
+FinishAnyway(z) ==
+    /\ Simulates(z) /\ live.is = "expired" /\ AtWork /\ live.ends < 2
+    /\ live' = [live EXCEPT !.ends = @ + 1, !.by = "nobody"]
+    /\ afterEnd' = (afterEnd \/ acts > 0)
+    /\ UNCHANGED <<bus, up, known, owner, saved, sentOnce, inherited, crashedOwing, time, module, moves, crashes, restarts>>
 
 \* A zone cannot tell an end that it forgot from one that never came.
 Expire(z) ==
     /\ CheckDeadline /\ Simulates(z) /\ late[z]
     /\ SilentAfter => ~over[z]
+    /\ StopFirst /\ live.is = "running" => ~AtWork
     /\ live.is = "running" \/ ((live.is = "idle" \/ live.forgotten) /\ known[z] = "kept")
     /\ UNCHANGED afterEnd
     /\ End(z, "expired")
@@ -225,11 +239,12 @@ Forget(z) ==
 ChangeZone(a, b) ==
     /\ a # b /\ Simulates(a) /\ up[b] /\ moves < MaxMoves
     /\ owner' = b
-    /\ saved' = live
+    /\ live' = [live EXCEPT !.forgotten = @ \/ (~CarryAll /\ live.is # "idle")]
+    /\ saved' = live'
     /\ sentOnce' = FALSE
     /\ inherited' = ~SendInherited
     /\ moves' = moves + 1
-    /\ UNCHANGED <<bus, up, known, live, crashedOwing, time, module, afterEnd, crashes, restarts>>
+    /\ UNCHANGED <<bus, up, known, crashedOwing, time, module, afterEnd, crashes, restarts>>
 
 \* The world goes back to the last save. A cut-off server that stops is the
 \* same: what it did since its last save is gone.
@@ -358,7 +373,7 @@ ModuleStarts ==
 Next ==
     \/ \E m \in wire : Store(m) \/ Lose(m)
     \/ \E z \in Zones :
-        \/ ReadIntention(z) \/ Start(z) \/ Expire(z) \/ Save(z) \/ Publish(z) \/ Forget(z)
+        \/ ReadIntention(z) \/ Start(z) \/ FinishAnyway(z) \/ Expire(z) \/ Save(z) \/ Publish(z) \/ Forget(z)
         \/ Crash(z) \/ Replace(z) \/ DeadlinePasses(z) \/ DeadlineIsHere(z)
         \/ \E r \in CarriedOut : Finish(z, r)
         \/ \E b \in Zones : ChangeZone(z, b)

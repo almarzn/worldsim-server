@@ -165,6 +165,8 @@ Each variant removes one precaution:
 | `broken-drop-others` | A zone keeps an intention for a character that it does not have | The character arrives, and nobody carries it out |
 | `broken-read-once` | A new server reads the recent intentions again | Nobody carries it out |
 | `broken-no-memory` | The state of the character says how the intention ended | It is carried out twice |
+| `broken-left-behind` | What a character was asked goes with it to its next zone | It is carried out twice |
+| `broken-expired-at-work` | A zone says that it expired only once the character has stopped, by the clock it started with | The character finishes what the next zone called expired |
 | `broken-forget-early` | It says so until the module has stopped waiting | It is carried out twice |
 | `broken-forget-at-deadline` | It says so until the deadline has passed on every clock | A zone says that something done has expired |
 | `broken-late-expired` | A zone ends nothing once the deadline has passed | The same |

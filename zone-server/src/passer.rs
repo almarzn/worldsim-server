@@ -5,6 +5,7 @@ use worldsim_core::{EntityId, Health, Record, StanceId, Tick, Value, Vec3};
 use worldsim_snapshots::Epoch;
 
 use crate::{
+    errands::Errands,
     hits::Taken,
     traveller::{from_point, proto, to_point},
 };
@@ -22,6 +23,8 @@ pub struct Passer {
     pub health: Health,
     /// The hits that it took from other zones. A kernel leaves it empty, and the border fills it in.
     pub taken: Taken,
+    /// What modules asked of it. A kernel leaves this empty too.
+    pub errands: Errands,
 }
 
 /// A character on its way to another zone.
@@ -77,6 +80,7 @@ impl Passer {
             stance: self.stance.0.into(),
             health: self.health.percent().into(),
             taken: self.taken.to_proto(),
+            errands: (!self.errands.is_empty()).then(|| self.errands.to_proto()),
         }
     }
 
@@ -90,6 +94,7 @@ impl Passer {
             stance: StanceId(from.stance.try_into().ok()?),
             health: Health::new(from.health.try_into().ok()?)?,
             taken: Taken::from_proto(from.taken),
+            errands: Errands::from_proto(from.errands.unwrap_or_default())?,
         })
     }
 }
