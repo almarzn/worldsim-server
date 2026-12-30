@@ -6,7 +6,7 @@ worldsim-server is a multiplayer simulation server in Rust, for people who make 
 
 - **The core** only knows entities, zones, paths, events and intentions.
 - **The universe** brings weapons, vehicles, police and economy. A medieval one could take its place.
-- **Zones** split the world between servers. Work starts with a single zone, and a dedicated task finds the best way to split it. A coordinator adjusts the zones, and the game keeps running if it dies.
+- **Zones** split the world between servers. A coordinator adjusts the zones, and the game keeps running if it dies.
 - **Gateways** keep players connected while zones change around them.
 - **Losing a server** costs a few seconds. Another one loads its entities from the store and carries on.
 - **Tests come first:** 10,000 bots on a real map, with measurements that block any regression.
@@ -52,9 +52,10 @@ flowchart TB
   universe_slow -- intentions, own events --> bus
   zone -- events --> bus
   bus -- intentions --> zone
-  coordinator <-- load, zone map --> bus
+  bus -- load --> coordinator
+  coordinator -- zone map --> store
   neighbor <-- ghosts, handovers --> bus
-  zone <-- snapshots --> store
+  zone <-- snapshots, zone map --> store
   universe_slow <-- money, items, grudges --> database
   zone -- entity states --> gateways
   gateways -- moves, shots --> zone
@@ -72,7 +73,7 @@ Each part of the core is behind an interface and can be replaced alone.
 | Part | Job | First version |
 | --- | --- | --- |
 | Kernel | Tick loop and entities | Two, written for the project: the simulation, or open ground where nobody lives, simple enough to check the first one against |
-| Zone layout | Says which zone owns a point | A single zone, then a fixed grid |
+| Zone layout | Says which zone owns a point | A single zone, a fixed grid, and 100 m cells |
 | Navigation and collisions | Paths, lanes, rays, contacts | Rapier for rays and for contacts with the ground and the walls. rerecast builds the navigation mesh, and the search over it is written for the project. It also reads the lanes and finds which turns cross |
 | Traffic | Drives the rides along the lanes | Two, written for the project: one follows whoever is ahead, a simpler one drives by blocks, as trains do |
 | Driving | Says which motions of a driver a zone takes | Two, written for the project: limits of speed, walls, ground and gravity, or limits of speed alone. |
@@ -194,7 +195,7 @@ The universe is compiled into the zone server, so these are plain function calls
 
 **A character says what it saw, never whom.** To slow modules, a sight is a kind, a stance, a look, a place, a heading and a time. A look is what tells an entity from others of its kind, such as clothes, and two people can have the same one. So whoever goes by a description can take one person for another. A character who searches for someone also notices whoever fits the description, even without a weapon, within 40 m and with a clear line. In a crowd, those who fit take 2 of its 4 rays at most when others are worth one, so a weapon still shows.
 
-**Each zone makes its characters.** It does so when it starts, near the start of the map, as many as `--characters` says, and only on its own ground: else it would make them for its neighbors without end. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. One that walks past the line changes zone, see [Crossing a border](#crossing-a-border). A ride of the traffic stays with its server. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
+**Each zone makes its characters.** It does so when it starts, near the start of the map, as many as the map of the zones says, and only on its own ground. With a `--layout`, each zone that starts with ground has `--characters` of them: else it would make them for its neighbors without end. Players then make some of them leave, or draw them elsewhere, see below. One that is killed lies there for 20 s, then another one with a new ID takes its place somewhere else, once there is room. They do not fire yet. One that walks past the line changes zone, see [Crossing a border](#crossing-a-border). A ride of the traffic stays with its server. The store gives each server that starts a number of its own, which says nothing about its zone, and the IDs of two servers are 2^32 apart. So no two characters or rides have the same ID, even after a crash, until the numbers come round after 262,144 starts. Without a `--layout`, the number is always 0. They count in what a player can receive, like everyone else.
 
 **Characters make way for players.** A place has room for 150 players and characters, counted in its square of 50 m and the eight around it, and the players come first, but for the few who search for someone. Rides do not count yet. When there are too many, characters leave:
 
@@ -290,13 +291,13 @@ pub trait ZoneLayout {
 }
 ```
 
-Work started with a single zone that owns everything, and `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in a fixed grid, to exercise ghosts and handovers. A dedicated task then looks for the best split, without blocking anyone.
+Work started with a single zone that owns everything. `--layout WEST,SOUTH,SIDE,COLUMNS,ROWS` splits the world in 100 m cells: at first, each zone has a square of `SIDE` meters, a multiple of 100. `--zones` says how many zones there are, if some start without any ground, for servers to come. Once the world runs, the coordinator gives cells from one zone to another.
 
-**Without a coordinator, for now, servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The coordinator comes with maps that change, and then gives the zones. The store remembers the layout that it began with, and a server with another one refuses to start: players saved in a zone that no longer exists would never come back. So for now, another layout means an empty store, without the players of the first one. When a server starts, characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
+**Servers share the zones out themselves.** Each one asks the store for the lease of a zone, one zone after the other, until it gets one. A server that finds every zone taken is a spare: it has loaded the world, and keeps asking. So nothing has to notice a dead server, and no single program can stop the others from taking over. The number of zones never changes, only their ground does: a player saved in a zone always finds a server that has it. The store remembers the `--layout` that it began with, and a server with another one refuses to start. When a server starts, characters and rides appear near the start of the world in the zone that owns it, and around the nearest lane in the others.
 
 **The choice: 100 m cells, handed to servers in groups.** A cell never moves, only its owner changes. Borders follow the empty places, one cell at a time.
 
-**Adjusting without moving everything.** The coordinator only acts when the load stays too high for a while. It then gives border cells to a neighbor, one by one, as long as that lowers the total cost. Overload costs, and so does a border through a crowd or across a busy street.
+**Adjusting without moving everything.** Each zone publishes its load once per second: how many players and characters are in each cell. The coordinator counts 1 for a player and 0.33 for a character, as measured. It acts only when the busiest zone has more than 1.25 times its share, and as much to do as with 300 players, for 5 s. It then gives cells away, one by one, as long as that lowers the total cost. Overload costs, and so does a border through a crowd. A cell goes to a zone beside it, or to the one with the least to do, even far from its ground: a server that has just come gets some that way. In one map, a zone gives away at most 500 players, so a large change takes several maps, at least 25 s apart. A zone without a server neither gives nor gets ground.
 
 **The 75 m margin.** An entity changes server only once it is 75 m past the line. Without a margin, 9% of the crossings are bounces. Only a player who wants a ride of the other zone goes there sooner, and stays while it is near that ride, see [Crossing a border](#crossing-a-border).
 
@@ -318,18 +319,22 @@ Cells beat Voronoi in the 10 runs. With a 75 m margin, 0.8% of their crossings a
 
 With several zones, the clock of the store is that counter. Each renewal of a lease says what time it is there, and the server works out how far its own clock is from it, give or take half of the time that the answer took. It starts from that time, then follows it by 5 ms per renewal at most, which is 1% of the pace. A server without `--layout` numbers its first tick from the clock of its machine. So one that replaces it must run on a machine whose clock is not behind by more than the time it takes to come back. If it is, players see a frozen world for that much longer.
 
-1. Each zone publishes its load once per second.
-2. The coordinator computes map version 7 and announces it for tick 50,000, a few seconds ahead.
-3. Each zone confirms that it received it.
-4. Once all have confirmed, the coordinator writes the verdict “committed” in the key-value store of [NATS](https://docs.nats.io/learn). The verdict is a key that can only be created once.
-5. Shortly before tick 50,000, each zone that confirmed reads the verdict. If there is none, it writes “aborted” itself, which stops the coordinator from committing later.
-6. Committed: every zone uses version 7. Aborted: every zone keeps version 6.
+1. The coordinator writes the next map in the key-value store of [NATS](https://docs.nats.io/learn). The store takes it only if nobody else wrote one meanwhile, and if the last one counts already. It gives it a date, on its own clock.
+2. The map counts 10 s after that date.
+3. Each zone reads the last map every time it renews its lease, twice per second. The record holds the map before as well, so one read is enough to know which one counts, and until when.
+4. At the first tick that is 10 s past the date, every zone uses the new map.
 
-Waiting for a “committed” message is not enough. If it reaches one zone late, two zones run different maps. The model in `proofs/layout-switch` shows it in eight steps.
+**Nobody votes, and nobody waits.** A server that has not renewed its lease for 3 s stops anyway. So one that still runs has read the store less than 3 s ago, and knows of every map that counts. The first design asked each zone to confirm, then wrote a verdict: one slow server would have held back all the others. The model in `proofs/layout-switch` checks the new one, and shows what goes wrong without each of its precautions: if a server went on without reading, if it counted its 3 s from the answer, if the coordinator dated the map, if a second map could come before the first counts, or if a map counted too soon.
 
-Groups then change server in small batches, not all at once, and never cut in two. A zone that cannot reach the store pauses until it can, which is why it reads the verdict a little early.
+**Then those on the ground that changed hands leave it.** For 10 s after a new map, whoever is on ground that its zone has given away goes to the new owner at once, without the 75 m margin: a cell alone would never empty otherwise. At most 16 players, 16 characters and 16 rides per zone leave in one tick, and each one crosses as in [Crossing a border](#crossing-a-border). A player who sleeps goes when it wakes.
 
-**If the coordinator dies**, zones keep the current map and the game goes on. A second coordinator is always waiting. It takes the lead when the first one stops renewing its lease, and reads the last verdict from the store.
+- **Characters keep their number.** The map says how many each zone has, and those of a cell are given along with it. For those 10 s, no character appears and none leaves because there are too many: else some would appear on one side while as many disappear on the other.
+- **A parked ride goes with the ground of its place**, and takes the place along. If the ride of a place is away when the ground changes hands, a new one takes the place, and the one that is away disappears once it is left, as any ride far from its zone.
+- **A car of the traffic stays with its server**, wherever the ground goes.
+
+**If the coordinator dies**, zones keep their map and the game goes on. It holds nothing that another one cannot find again: the map is in the store, and the loads come again each second. A second coordinator is always waiting. It leads once the lease of the first one is over, after 5 s. Even two at once would do no harm, since the store takes one map at a time.
+
+**In trials** with the real programs on one machine, 200 players on foot stood in the ground of one zone out of four. After one map, the zones had 59, 41, 52 and 47 of them. The bench judged what 40 of the players saw: no freeze, no jump over 0.04 m, nobody missing, and an input counted after 88 ms at most in 99% of the cases, as with zones that do not change. In a city, a crowd that walked for 5 minutes got four maps. With a server killed around each of three moments and the coordinator killed too, all 200 players were still there at the end, once each. The players of a dead server wait for the next one for about 5 s, as before.
 
 ## Crossing a border
 
@@ -371,7 +376,7 @@ What ghosts do not do yet:
 - **A new server gives new IDs to the rides that it stands itself.** Those that it loads keep theirs. Those of the server before it can still be in another zone.
 - **To get in a ride of the other zone, a player goes to that zone first.** Its own zone hands it over once it is within 8 m of the ride. From there on, that zone decides, as for any ride. As long as the player wants to get in and is that near, it stays with the zone of the ride, even 75 m past the line.
 - **A ride that is left in another zone disappears after 2 min.** At home, a ride goes back to its place then. When a ride leaves for another zone, a new one stands at its place after the same time, unless it came back before. The ride keeps its place in mind from zone to zone. One that comes back later takes it again, unless someone has driven the new one. The store keeps an empty record of a ride that disappeared: without it, a late handover would bring it back. Nothing deletes that record yet.
-- **A ride that nobody ever drove is not saved.** A new server stands others at the same places. One that it loads takes its own place again, instead of the one that stands there. Any other that nobody drove and that is in the way goes, until its place is free.
+- **A ride that nobody ever drove is not saved**, unless a new map gave its place to another zone. A new server stands others at the same places. One that it loads takes its own place again, instead of the one that stands there. Any other that nobody drove and that is in the way goes, until its place is free.
 - **Who was run over is hit once.** The handover says whom the ride still touches. And someone of the other zone whose pictures are lost still counts as touched for 1 s.
 - **A lost answer of the store puts the driver on foot**, beside its ride. The zone cannot tell whether it or the server before it took the handover, so it loads the record.
 
@@ -453,7 +458,7 @@ The model in `proofs/group` breaks as soon as one is removed.
 Each zone server saves what matters to the players every 2.5 seconds. When it dies, another server loads it and carries on, a few seconds behind.
 
 1. The dead server stops renewing its lease, a key that expires after 5 s.
-2. A spare server takes the zone, or gets it from the coordinator once there is one. This is written in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
+2. A spare server takes the zone. This is written in a key that only changes if nobody else changed it first, so a zone never gets two new servers.
 3. The new server loads every group that the store gives to its zone, each with a new epoch, then every member, each with a new version. It fills the streets with new passers-by, whose minds come from the universe.
 4. Gateways listen to the new server. Players stay connected, and see their part of the world frozen until then.
 
@@ -546,7 +551,7 @@ If one NATS machine loses power, a program gives up on it after 1.5 s, and is co
 | Position, health, current action, active AI states, short memory | Memory of the zone server, and the snapshot store | A few seconds back |
 | Events and intentions | JetStream, for a limited time, see [To decide](#to-decide) | Nothing lost |
 | Money, items, accounts, grudges | PostgreSQL, through the slow module in charge | Nothing lost |
-| Zone map, leases, verdicts, connection number of each player, how many servers have started, the layout that the store began with | Key-value store of NATS | Nothing lost |
+| Zone map, leases, connection number of each player, how many servers have started, the layout that the store began with | Key-value store of NATS | Nothing lost |
 
 - Each slow module owns its data. No other program reads its tables.
 - A module whose memory only matters for a few minutes needs no database: it reads the stream again. See [Police](#police).
@@ -999,7 +1004,7 @@ Eighteen designs are already checked:
 | Handover | An entity is never duplicated, never lost, never stuck, even when messages are lost, repeated or reordered, and when servers crash or get cut off. A player who enters does not come twice either | 3 zones, 2 handovers, 2 failures |
 | Lease of a zone | Two servers never run one zone, even when messages to the store are late, lost or in another order | 2 servers, 2 questions on their way for each, 6 steps of time |
 | Group | Two servers never simulate members of one group, and nobody is duplicated, lost or stuck, while entities join and leave, messages come late or twice, and a server crashes | 3 zones, 2 entities, 2 handovers, 2 joins or leaves, 1 failure |
-| Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies | 4 zones |
+| Map switch | Two zones never use different maps, and nobody waits forever, even if the coordinator dies or there are two | 3 zones, 2 new maps, 11 steps of time |
 | Gateway | A player never sees the past, no input counts twice, one connection controls the entity, and the player gets control back after a crossing, a dead gateway or a crash | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | Connection | A player is only put out by another device, even when the clock of a gateway is wrong, when the gateway forgets the session, or when the entity leaves and comes back | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | Intention | A module ends up with exactly one outcome, and the character carries it out at most once, even when messages are lost, repeated or late, the character changes zone, its server crashes and the module restarts. Whatever a zone says about it is true | 3 zones, 2 changes of zone, 1 crash, 1 restart |
