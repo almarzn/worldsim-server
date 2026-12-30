@@ -4,7 +4,7 @@ use crate::{KindId, Lean, Ride, Vec3};
 
 /// The rides of one zone. The zone server gives them their IDs. The same calls give the same states (rule 23).
 pub trait Traffic: Send {
-    /// Every ride, always as many and in the same order: a ride is known by its place here.
+    /// Every ride. One is known by its place here, which no call of this trait changes.
     fn states(&self) -> &[RideState];
 
     /// Moves every ride by one tick. `in_the_way` is where everything else that they must not run into stood at the end

@@ -1,7 +1,11 @@
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use worldsim_core::{EntityId, Tick};
-use worldsim_network::{Client, Connection, Datagrams};
+use worldsim_network::{Client, Connection, Datagrams, Sequence};
 
 use crate::bench::{
     Act, Event, Judge, Link, Quality, Recording, Report, Screen, Truth,
@@ -49,6 +53,29 @@ struct Player<D> {
     connected: bool,
     screen: Option<Screen>,
     seen: Tick,
+    /// The inputs that no zone has applied yet, and when each left.
+    unanswered: VecDeque<(Sequence, Duration)>,
+}
+
+impl<D> Player<D> {
+    /// How long each input took to count, as the player finds out.
+    fn time_answers(&mut self, now: Duration, judge: &mut Judge) {
+        let sent = self.client.sent();
+        if self.unanswered.back().is_none_or(|&(last, _)| last < sent) {
+            self.unanswered.push_back((sent, now));
+        }
+        let Some(applied) = self.client.view().applied() else {
+            // It is not in the world yet.
+            self.unanswered.clear();
+            return;
+        };
+        while let Some(&(sequence, left)) = self.unanswered.front()
+            && sequence <= applied
+        {
+            judge.answer(now.saturating_sub(left));
+            self.unanswered.pop_front();
+        }
+    }
 }
 
 impl<'a, D: Datagrams> Crowd<'a, D> {
@@ -125,6 +152,10 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
             player.connected = connected;
             self.attendance.present += 1;
             self.attendance.connected += u64::from(connected);
+            if player.screen.is_some() {
+                player.time_answers(now, &mut self.judge);
+            }
+            let view = player.client.view();
             if let Some(screen) = &mut player.screen {
                 screen.hear(now, view);
                 if view.tick() > player.seen {
@@ -196,12 +227,16 @@ impl<'a, D: Datagrams> Crowd<'a, D> {
             connected: false,
             screen: (number < self.watch.players).then(Screen::default),
             seen: Tick(0),
+            unanswered: VecDeque::new(),
         };
         self.players.insert(number, player);
     }
 
     fn leave(&mut self, now: Duration, number: u32) {
         if let Some(mut player) = self.players.remove(&number) {
+            if let Some(&(_, left)) = player.unanswered.front() {
+                self.judge.answer(now.saturating_sub(left));
+            }
             player.client.leave(&mut player.net);
             player.net.flush();
             self.judge

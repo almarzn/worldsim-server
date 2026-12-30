@@ -28,7 +28,7 @@ const USAGE: &str = "\
 bench COMMAND [--OPTION VALUE]..., times in seconds
 
   pattern  make up a crowd
-           --out FILE [--players 1000] [--seconds 60] [--stays 300] [--radius 80] [--seed 1]
+           --out FILE [--players 1000] [--seconds 60] [--stays 300] [--radius 80] [--drift 0] [--seed 1]
   record   stand between a gateway and a zone server, and record the crowd
            --out FILE [--listen 127.0.0.1:4200] [--zone 127.0.0.1:4100] [--seconds 60]
   netcode  look at the screens of simulated players, on a simulated clock and network
@@ -50,6 +50,7 @@ LIMITS     [--visible 0.25] a jump of this many meters can be seen
            [--jumps-per-minute 1] visible jumps, for each entity on screen
            [--freeze 0.3] nobody who moves stands still on screen for longer
            [--silence 0.5] nobody goes without a newer state for longer
+           [--answer 0.5] no input takes longer to count, as the player finds out
            [--missing 1] out of 100 players within 50 m, those who are not on screen
            The command fails when a limit is passed.
 A scale of 0.5 plays half of the crowd. LINK is perfect, fiber, wifi, mobile, poor, narrow, or all of them in turn.";
@@ -95,6 +96,7 @@ fn limits(options: &mut Options) -> Result<Limits, Box<dyn Error>> {
         jumps_per_minute: options.or("jumps-per-minute", starting.jumps_per_minute)?,
         freeze: options.or("freeze", starting.freeze)?,
         silence: options.or("silence", starting.silence)?,
+        answer: options.or("answer", starting.answer)?,
         missing: options.or("missing", starting.missing)?,
     })
 }
@@ -115,6 +117,7 @@ fn pattern(mut options: Options) -> Outcome {
         arrive_within: (lasts / 4).min(Duration::from_secs(10)),
         stays: Duration::from_secs(options.or("stays", 300)?),
         radius: options.or("radius", 80.0)?,
+        drift: options.or("drift", 0.0)?,
         top_speed: TOP_SPEED,
         seed: options.or("seed", 1)?,
     };

@@ -15,6 +15,8 @@ pub enum Layer {
     Contract,
     Kernel,
     TickPart,
+    /// What zone servers and the coordinator tell each other.
+    ZoneContract,
     IoPart,
     Mapping,
     FastRules,
@@ -35,6 +37,7 @@ impl Layer {
             ["world-messages"] => Some(Self::Contract),
             ["core"] => Some(Self::Kernel),
             ["zones" | "navigation"] => Some(Self::TickPart),
+            ["zone-messages"] => Some(Self::ZoneContract),
             ["bus" | "network" | "snapshots"] => Some(Self::IoPart),
             ["mapping"] => Some(Self::Mapping),
             ["universes", _, "rules"] => Some(Self::FastRules),
@@ -52,20 +55,30 @@ impl Layer {
     fn may_depend_on(self) -> &'static [Self] {
         use Layer::{
             Bench, Contract, EdgeProgram, FastRules, IoPart, Kernel, Mapping, ModuleProgram,
-            SlowModule, TickPart, ZoneProgram,
+            SlowModule, TickPart, ZoneContract, ZoneProgram,
         };
         match self {
             Self::Contract | Self::Kernel | Self::Harness => &[],
             Self::TickPart | Self::Mapping | Self::FastRules => &[Kernel],
+            Self::ZoneContract => &[Kernel, TickPart],
             Self::IoPart => &[Kernel, Contract],
             Self::SlowModule => &[Contract],
             Self::ModuleProgram => &[Contract, IoPart, SlowModule],
-            Self::ZoneProgram => &[Kernel, Contract, TickPart, IoPart, Mapping, FastRules],
-            Self::EdgeProgram => &[Kernel, Contract, TickPart, IoPart],
+            Self::ZoneProgram => &[
+                Kernel,
+                Contract,
+                TickPart,
+                ZoneContract,
+                IoPart,
+                Mapping,
+                FastRules,
+            ],
+            Self::EdgeProgram => &[Kernel, Contract, TickPart, ZoneContract, IoPart],
             Self::Bench => &[
                 Contract,
                 Kernel,
                 TickPart,
+                ZoneContract,
                 IoPart,
                 Mapping,
                 FastRules,
@@ -86,6 +99,7 @@ impl Layer {
             Self::Kernel | Self::FastRules => Some(&[]),
             Self::TickPart => Some(&["rapier3d", "rerecast"]),
             Self::Contract
+            | Self::ZoneContract
             | Self::IoPart
             | Self::Mapping
             | Self::SlowModule

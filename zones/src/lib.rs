@@ -1,9 +1,11 @@
 //! Zones split the world between servers.
 //! The rest of the server asks [`ZoneLayout`] and never learns how.
 
+mod cells;
 mod grid;
 mod single;
 
+pub use cells::{CELL, CellMap};
 pub use grid::{FixedGrid, GridError, MAX_COORDINATE, MIN_ZONE_SIDE};
 pub use single::SingleZone;
 use worldsim_core::{Vec3, ZoneId};
@@ -46,12 +48,20 @@ fn around(layout: &dyn ZoneLayout, position: Vec3, far: f32, slant: f32) -> [Zon
 /// zone for [`MARGIN`] more, and must see from there as far as a shot goes.
 pub const SHOWN: f32 = 150.0;
 
+/// From one side of a square to the other, [`SHOWN`] from its middle, with no more than a [`CELL`] between two.
+const EACH_CELL: [f32; 4] = [-SHOWN, -SHOWN + CELL, SHOWN - CELL, SHOWN];
+const _: () = assert!(2.0 * (SHOWN - CELL) <= CELL);
+
 /// The zones that must hear of an entity at `position`, other than `zone` that has it, in ascending order.
 pub fn shown_to(layout: &dyn ZoneLayout, zone: ZoneId, position: Vec3) -> Vec<ZoneId> {
-    // The corners of a square: no zone is narrower, so none lies between them. On a circle, one near a corner of four
-    // zones could.
-    let mut zones = around(layout, position, SHOWN, SHOWN).to_vec();
-    zones.push(layout.owner(position));
+    // Points of a square, one each 100 m: no zone is narrower than a cell, so none lies between them.
+    let mut zones = Vec::with_capacity(16);
+    for east in EACH_CELL {
+        for north in EACH_CELL {
+            let near = Vec3::new(position.x + east, position.y + north, position.z);
+            zones.push(layout.owner(near));
+        }
+    }
     zones.retain(|&other| other != zone);
     zones.sort_unstable();
     zones.dedup();

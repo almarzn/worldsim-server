@@ -1,7 +1,7 @@
-//! The characters that change zone.
+//! The characters and the rides of the traffic that change zone.
 //!
 //! It is `proofs/handover` in code, for an entity that the store hears of only when it first arrives somewhere. After a
-//! crash, a new server makes new characters, so it takes out of the world those that the store gives it back.
+//! crash, a new server makes new ones, so it takes out of the world those that the store gives it back.
 
 use std::collections::BTreeMap;
 
@@ -9,12 +9,13 @@ use worldsim_bus::{Edge, MustArrive, ZoneBus};
 use worldsim_core::{EntityId, TICKS_PER_SECOND, Tick, ZoneId};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 use worldsim_world_messages::{Delivery, Ticket};
-use worldsim_zones::{ZoneLayout, crosses_to};
 
 use crate::{
-    Errands, FIRST_RIDE, Kernel, Taken,
+    Errands, FIRST_PARKED, FIRST_RIDE, Kernel, Taken,
+    ground::{Ground, MOST_LEAVING},
     inhabitants::FIRST_CHARACTER,
-    passer::{Crossing, Passer},
+    passer::{Crossing, Goer, Passer},
+    shared_lanes::{SharedLanes, Takes},
 };
 
 /// How long a zone knows that one has left it: 10 s. A hit that comes later is too old to take health.
@@ -31,6 +32,9 @@ pub(crate) struct Passers {
     errands: Vec<(EntityId, Errands)>,
     /// The hits that the characters of this zone took from others.
     taken: BTreeMap<EntityId, Taken>,
+    pub(crate) lanes: SharedLanes,
+    /// Rides from servers that this one has not heard yet, or that have not heard it.
+    later: Vec<(ZoneId, Crossing, Delivery)>,
 }
 
 #[derive(Default)]
@@ -49,21 +53,26 @@ enum Copy {
     None,
     Here,
     /// Its neighbor still showed it at this tick, so it appears after it.
-    Arriving(Box<Passer>, Tick),
+    Arriving(Goer, Tick),
     Frozen(Ticket),
 }
 
 enum Asked {
-    Arrive(Box<Crossing>, Delivery),
+    /// From this zone.
+    Arrive(ZoneId, Box<Crossing>, Delivery),
     /// Its neighbor still showed it at this tick.
     Load(Tick),
     /// It is no more.
     Mark,
 }
 
-/// Whether the store may have a record of a character with this ID.
+/// Whether the ID is one of a character or of a ride of the traffic. The store may have a record of it.
 pub(crate) fn is_passer(entity: EntityId) -> bool {
-    (FIRST_CHARACTER..FIRST_RIDE).contains(&entity.0)
+    (FIRST_CHARACTER..FIRST_PARKED).contains(&entity.0)
+}
+
+fn is_here(kernel: &impl Kernel, id: EntityId) -> bool {
+    kernel.has_character(id) || kernel.has_in_traffic(id)
 }
 
 impl Passers {
@@ -75,6 +84,8 @@ impl Passers {
             left: BTreeMap::new(),
             errands: Vec::new(),
             taken: BTreeMap::new(),
+            lanes: SharedLanes::new(zone),
+            later: Vec::new(),
         }
     }
 
@@ -108,14 +119,35 @@ impl Passers {
         Err(!elsewhere)
     }
 
-    /// Before the tick `next`: puts those that arrived in the world.
-    pub(crate) fn before(&mut self, kernel: &mut impl Kernel, next: Tick) {
+    /// Before the tick `next`: gives away the rides on ground that has just gone to other zones, and puts those that
+    /// arrived in the world.
+    pub(crate) fn before(
+        &mut self,
+        (bus, store): (&mut impl ZoneBus, &mut impl Store),
+        kernel: &mut impl Kernel,
+        next: Tick,
+    ) {
+        if self.lanes.is_redrawn_at(next) {
+            self.leave_lanes(bus, kernel);
+        }
+        self.lanes.see(kernel, next);
+        for (from, crossing, delivery) in std::mem::take(&mut self.later) {
+            self.receive((&mut *bus, &mut *store), (from, crossing), delivery);
+        }
         for (&id, known) in &mut self.known {
             if let Copy::Arriving(_, shown) = &known.copy
                 && *shown < next
-                && let Copy::Arriving(mut passer, _) =
-                    std::mem::replace(&mut known.copy, Copy::Here)
+                && let Copy::Arriving(goer, _) = std::mem::replace(&mut known.copy, Copy::Here)
             {
+                let mut passer = match goer {
+                    Goer::Character(passer) => passer,
+                    Goer::Ride(saved, _) => {
+                        // One that makes no sense here is no more, see `after`.
+                        kernel.take_ride_in(id, &saved);
+                        self.lanes.comes(id);
+                        continue;
+                    }
+                };
                 self.taken.insert(id, std::mem::take(&mut passer.taken));
                 let errands = std::mem::take(&mut passer.errands);
                 if !errands.is_empty() {
@@ -124,17 +156,53 @@ impl Passers {
                 kernel.take_in(id, *passer);
             }
         }
+        let known = &self.known;
+        let on_its_way = |ride| {
+            let copy = known.get(&ride).map(|known| &known.copy);
+            matches!(copy, Some(Copy::Frozen(_)))
+        };
+        self.lanes.before(kernel, next, on_its_way);
+    }
+
+    /// After the tick: shows the other zones the rides on the lanes that they share.
+    pub(crate) fn show_lanes(&self, bus: &mut impl ZoneBus, kernel: &impl Kernel) {
+        let arriving = |known: &Known| matches!(known.copy, Copy::Arriving(Goer::Ride(..), _));
+        // Its zone before must not count on a picture without it.
+        if !self.known.values().any(arriving) {
+            self.lanes.show(bus, kernel);
+        }
+    }
+
+    fn takes(&self, from: ZoneId, goer: &Goer) -> Takes {
+        match goer {
+            Goer::Character(_) => Takes::Now,
+            Goer::Ride(_, server) => self.lanes.takes(from, *server),
+        }
     }
 
     /// `ReceiveHandover` of the model. One that is not taken now comes again.
     pub(crate) fn receive(
         &mut self,
         (bus, store): (&mut impl ZoneBus, &mut impl Store),
-        crossing: Crossing,
+        (from, crossing): (ZoneId, Crossing),
         delivery: Delivery,
     ) {
         if !is_passer(crossing.entity) {
             return;
+        }
+        match self.takes(from, &crossing.goer) {
+            Takes::Now => {}
+            Takes::Later => {
+                let same = |other: &(ZoneId, Crossing, Delivery)| other.1.entity == crossing.entity;
+                // The bus sends it again until it has an answer.
+                self.later.retain(|other| !same(other));
+                self.later.push((from, crossing, delivery));
+                return;
+            }
+            Takes::Never => {
+                bus.acknowledge(delivery);
+                return;
+            }
         }
         let known = self.known.entry(crossing.entity).or_default();
         if known.asked.is_some() {
@@ -149,10 +217,10 @@ impl Passers {
             record: Record {
                 zone: self.zone,
                 epoch: crossing.epoch,
-                state: crossing.passer.encode(),
+                state: crossing.goer.encode(),
             },
         });
-        known.asked = Some(Asked::Arrive(Box::new(crossing), delivery));
+        known.asked = Some(Asked::Arrive(from, Box::new(crossing), delivery));
     }
 
     /// An answer about a character.
@@ -165,16 +233,23 @@ impl Passers {
         match answer {
             Answer::Taken { entity } => {
                 let asked = self.known.entry(entity).or_default().asked.take();
-                if let Some(Asked::Arrive(crossing, delivery)) = asked {
+                if let Some(Asked::Arrive(from, crossing, delivery)) = asked {
                     let Crossing {
                         epoch,
                         frozen_at,
-                        passer,
+                        goer,
                         ..
                     } = *crossing;
-                    let copy = Copy::Arriving(Box::new(passer), frozen_at);
-                    self.put(entity, epoch, copy, bus, kernel);
                     bus.acknowledge(delivery);
+                    // The server that it left may have died since the question.
+                    if self.takes(from, &goer) == Takes::Never {
+                        let known = self.known.entry(entity).or_default();
+                        known.epoch = epoch;
+                        known.mark(self.zone, entity, store);
+                        return;
+                    }
+                    let copy = Copy::Arriving(goer, frozen_at);
+                    self.put(entity, epoch, copy, bus, kernel);
                 }
             }
             Answer::Refused {
@@ -184,12 +259,19 @@ impl Passers {
             } => {
                 let known = self.known.entry(entity).or_default();
                 let mut shown = Tick(0);
-                if let Some(Asked::Arrive(crossing, delivery)) = known.asked.take() {
+                if let Some(Asked::Arrive(_, crossing, delivery)) = known.asked.take() {
                     shown = crossing.frozen_at;
                     bus.acknowledge(delivery);
                 }
                 // The answer to an earlier question was lost, by this server or by the one before it.
-                if zone == self.zone && epoch > known.epoch {
+                if zone != self.zone || epoch <= known.epoch {
+                    return;
+                }
+                if entity.0 >= FIRST_RIDE {
+                    // Rides that came after it may be where it was then.
+                    known.epoch = epoch;
+                    known.mark(self.zone, entity, store);
+                } else {
                     known.asked = Some(Asked::Load(shown));
                     store.ask(Question::Load { entity, zone });
                 }
@@ -199,7 +281,7 @@ impl Passers {
                 if let Some(Asked::Load(shown)) = known.asked.take()
                     && let Some(passer) = Passer::decode(&record.state)
                 {
-                    let copy = Copy::Arriving(Box::new(passer), shown);
+                    let copy = Copy::Arriving(Goer::Character(Box::new(passer)), shown);
                     self.put(entity, record.epoch, copy, bus, kernel);
                 } else if record.state.is_empty() {
                     self.known.remove(&entity);
@@ -221,6 +303,7 @@ impl Passers {
             Answer::Held { .. }
             | Answer::NotHeld { .. }
             | Answer::Found { .. }
+            | Answer::Drawn { .. }
             | Answer::AllLoaded => {}
         }
     }
@@ -249,7 +332,13 @@ impl Passers {
         let Some(id) = self.leaving.remove(&ticket) else {
             return false;
         };
-        self.known.remove(&id);
+        // It may already be on its way back. What the store was asked about that still counts.
+        if let Some(known) = self.known.get_mut(&id) {
+            known.copy = Copy::None;
+            if known.asked.is_none() {
+                self.known.remove(&id);
+            }
+        }
         self.left.insert(id, now);
         true
     }
@@ -259,7 +348,7 @@ impl Passers {
         &mut self,
         (bus, store): (&mut impl ZoneBus, &mut impl Store),
         kernel: &mut impl Kernel,
-        layout: &dyn ZoneLayout,
+        ground: &Ground,
         mut errands: impl FnMut(EntityId) -> Errands,
     ) {
         let tick = kernel.tick();
@@ -267,7 +356,7 @@ impl Passers {
             .retain(|_, since| tick.0.saturating_sub(since.0) < LEFT_FOR);
         for (&id, known) in &mut self.known {
             let is_here = matches!(known.copy, Copy::Here) && known.asked.is_none();
-            if is_here && !kernel.has_character(id) {
+            if is_here && !self::is_here(kernel, id) {
                 known.mark(self.zone, id, store);
             }
         }
@@ -277,45 +366,76 @@ impl Passers {
         let crossed: Vec<(EntityId, ZoneId)> = kernel
             .walkers()
             .map(|walker| walker.state)
-            .filter(|state| is_passer(state.id))
-            .filter_map(|state| Some((state.id, crosses_to(layout, self.zone, state.position)?)))
+            .filter(|state| (FIRST_CHARACTER..FIRST_RIDE).contains(&state.id.0))
+            .filter_map(|state| Some((state.id, ground.goes_to(state.position, tick)?)))
             .collect();
+        let mut left = 0;
         for (id, to) in crossed {
-            self.hand_over(bus, kernel, (id, to), &mut errands);
+            if left < MOST_LEAVING && self.hand_over(bus, kernel, (id, to), &mut errands) {
+                left += 1;
+            }
+        }
+        self.leave_lanes(bus, kernel);
+    }
+
+    fn leave_lanes(&mut self, bus: &mut impl ZoneBus, kernel: &mut impl Kernel) {
+        let tick = kernel.tick();
+        for (id, gone) in kernel.leave_lanes() {
+            self.lanes.leaves(id, &gone, tick);
+            let goer = Goer::Ride(gone.saved, self.lanes.server);
+            self.send(bus, tick, (id, gone.to), goer);
         }
     }
 
-    /// `CrossBorder` of the model.
+    /// Whether it left.
     fn hand_over(
         &mut self,
         bus: &mut impl ZoneBus,
         kernel: &mut impl Kernel,
         (id, to): (EntityId, ZoneId),
         errands: &mut impl FnMut(EntityId) -> Errands,
-    ) {
+    ) -> bool {
         let known = self.known.get(&id);
         if known.is_some_and(|known| known.asked.is_some()) {
-            return;
+            return false;
         }
-        let epoch = known.map_or(Epoch::FIRST, |known| known.epoch).next();
         // Whoever is down stays.
         let Some(mut passer) = kernel.let_go(id) else {
-            return;
+            return false;
         };
         passer.taken = self.taken.remove(&id).unwrap_or_default();
         passer.errands = errands(id);
+        self.send(
+            bus,
+            kernel.tick(),
+            (id, to),
+            Goer::Character(Box::new(passer)),
+        );
+        true
+    }
+
+    /// `CrossBorder` of the model, for one that is no longer in the world.
+    fn send(
+        &mut self,
+        bus: &mut impl ZoneBus,
+        frozen_at: Tick,
+        (id, to): (EntityId, ZoneId),
+        goer: Goer,
+    ) {
+        let known = self.known.get(&id);
+        let epoch = known.map_or(Epoch::FIRST, |known| known.epoch).next();
         let crossing = Crossing {
             entity: id,
             epoch,
-            frozen_at: kernel.tick(),
-            passer,
+            frozen_at,
+            goer,
         };
         let message = MustArrive::Handover(Edge {
             from: self.zone,
             to,
             payload: crossing.encode(),
         });
-        // Only a message too large for any bus is refused, and a character is a few kilobytes.
+        // Only a message too large for any bus is refused, and these are a few kilobytes.
         if let Ok(ticket) = bus.send_until_acknowledged(message) {
             self.leaving.insert(ticket, id);
             let known = self.known.entry(id).or_default();

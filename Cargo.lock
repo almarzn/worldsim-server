@@ -2526,6 +2526,14 @@ dependencies = [
 [[package]]
 name = "worldsim-coordinator"
 version = "0.1.0"
+dependencies = [
+ "worldsim-bus",
+ "worldsim-core",
+ "worldsim-snapshots",
+ "worldsim-world-messages",
+ "worldsim-zone-messages",
+ "worldsim-zones",
+]
 
 [[package]]
 name = "worldsim-core"
@@ -2662,6 +2670,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-zone-messages"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-build",
+ "protox",
+ "worldsim-core",
+ "worldsim-zones",
+]
+
+[[package]]
 name = "worldsim-zone-server"
 version = "0.1.0"
 dependencies = [
@@ -2676,6 +2695,7 @@ dependencies = [
  "worldsim-snapshots",
  "worldsim-urban-rules",
  "worldsim-world-messages",
+ "worldsim-zone-messages",
  "worldsim-zones",
 ]
 

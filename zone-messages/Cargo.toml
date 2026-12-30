@@ -1,0 +1,17 @@
+[package]
+name = "worldsim-zone-messages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+prost = "0.14.6"
+worldsim-core = { version = "0.1.0", path = "../core" }
+worldsim-zones = { version = "0.1.0", path = "../zones" }
+
+[build-dependencies]
+prost-build = "0.14.6"
+protox = "0.10.0"
+
+[lints]
+workspace = true

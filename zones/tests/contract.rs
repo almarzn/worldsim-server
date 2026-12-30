@@ -3,7 +3,9 @@
 use std::num::NonZeroU16;
 
 use worldsim_core::{Vec3, ZoneId};
-use worldsim_zones::{BAND, FixedGrid, GridError, SHOWN, SingleZone, ZoneLayout, shown_to};
+use worldsim_zones::{
+    BAND, CellMap, FixedGrid, GridError, SHOWN, SingleZone, ZoneLayout, shown_to,
+};
 
 const SEED: u64 = 0x5eed;
 const SAMPLES: usize = 20_000;
@@ -29,7 +31,37 @@ fn cases() -> Result<Vec<Case>, GridError> {
         grid("4 by 3 grid", -1_200.0, -900.0, 600.0, 4, 3)?,
         grid("row of 5", -1_500.0, -300.0, 600.0, 5, 1)?,
         grid("uneven grid", -1_234.5, -987.6, 701.3, 3, 4)?,
+        cells(
+            "cells in two halves",
+            |column, _| usize::from(column >= 20),
+            2,
+        )?,
+        cells(
+            "a zone of one cell",
+            |c, r| usize::from((c, r) == (20, 20)),
+            2,
+        )?,
+        // Each one alone among others, as bad as it gets.
+        cells("cells in disorder", |c, r| (c * 7 + r * 13) % 11, 11)?,
     ])
+}
+
+/// 40 by 40 cells around the origin.
+fn cells(
+    name: &'static str,
+    owner: fn(usize, usize) -> usize,
+    zones: u32,
+) -> Result<Case, GridError> {
+    let all: Vec<ZoneId> = (0..zones).map(ZoneId).collect();
+    let map = CellMap::new((-2_000.0, -2_000.0), (40, 40), zones, |column, row| {
+        all[owner(column, row)]
+    });
+    Ok(Case {
+        name,
+        layout: Box::new(map.ok_or(GridError::OutOfRange)?),
+        zones: all,
+        reach: 2_500.0,
+    })
 }
 
 fn grid(

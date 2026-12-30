@@ -1,7 +1,7 @@
 //! The rides with nobody of the traffic at the wheel. They stand beside the lanes until a player gets in, and the zone
 //! owns who is aboard each and the last place of each that it accepted.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use worldsim_core::{
     Board, EntityId, Lean, Motion, Ride, RideState, TICKS_PER_SECOND, Tick, Universe, Vec3,
@@ -9,7 +9,7 @@ use worldsim_core::{
 use worldsim_navigation::Lane;
 
 use crate::{
-    Body, Judge, Limits, Push, World,
+    Body, Judge, Limits, Owns, Push, World,
     contacts::Met,
     crash::{Placed, falls, knock, slide, stands},
     judge::{Leap, clear, down, flies},
@@ -137,6 +137,12 @@ impl From<&Drives> for RideRecord {
 }
 
 impl RideRecord {
+    pub(crate) fn stands_at_home(&self) -> bool {
+        self.home.is_some_and(|home| {
+            (home.position, home.heading, home.lean) == (self.position, self.heading, self.lean)
+        })
+    }
+
     fn new(seed: u64, at: &RideState, home: Option<RideState>) -> Self {
         Self {
             seed,
@@ -238,6 +244,8 @@ pub(crate) struct Rides {
     /// The places to fill again.
     empty: Vec<Empty>,
     pub(crate) judge: Box<dyn Judge>,
+    /// The ground of the zone.
+    pub(crate) owns: Owns,
     /// The ID of its next ride. No ID is given twice: a ride can still be in another zone.
     pub(crate) next: u64,
 }
@@ -249,6 +257,7 @@ impl Default for Rides {
             drivers: BTreeMap::new(),
             empty: Vec::new(),
             judge: Box::new(Limits),
+            owns: Arc::new(|_| true),
             next: FIRST_PARKED,
         }
     }
@@ -284,14 +293,8 @@ fn believed(claimed: Vec3, pace: Vec3, top: f32) -> Vec3 {
 
 impl Rides {
     /// Up to `count` rides of `universe`, beside the lanes nearest the start, on the ground, clear of the walls and out
-    /// of the way of every lane, where `owns` is true. One for which no place is found is left out.
-    pub(crate) fn place(
-        &mut self,
-        universe: &dyn Universe,
-        world: &World,
-        count: usize,
-        owns: impl Fn(Vec3) -> bool,
-    ) {
+    /// of the way of every lane, on the ground of the zone. One for which no place is found is left out.
+    pub(crate) fn place(&mut self, universe: &dyn Universe, world: &World, count: usize) {
         let start = world.start;
         let mut lanes: Vec<&Lane> = world.lanes.iter().filter(|lane| !lane.is_turn()).collect();
         // Stable: lanes as near stay in the order of their IDs.
@@ -320,7 +323,7 @@ impl Rides {
             };
             let found = spots.find_map(|(lane, along, side)| {
                 self.park(world, &segments, &ride, lane, along, side)
-                    .filter(|state| owns(state.position))
+                    .filter(|state| (self.owns)(state.position))
             });
             if let Some(state) = found {
                 self.add(Parked::standing(ride, seed, state));
@@ -679,9 +682,55 @@ impl Rides {
         Some(RideRecord::new(parked.seed, &parked.at.state, parked.home))
     }
 
+    /// The zone has other ground from now on. The place of a ride that is away goes to another zone with a new ride: that
+    /// zone does not know that anything stood there.
+    pub(crate) fn redraw(&mut self, owns: Owns, tick: Tick) {
+        self.owns = owns;
+        for parked in self.all.values_mut() {
+            if let Some(home) = parked.home
+                && parked.goes_home
+                && home != parked.at.state
+                && !(self.owns)(home.position)
+            {
+                parked.goes_home = false;
+                self.empty.push(Empty {
+                    since: tick,
+                    seed: parked.seed,
+                    ride: parked.at.ride,
+                    home,
+                });
+            }
+        }
+    }
+
+    /// Those in their own places, on the ground of another zone.
+    pub(crate) fn strays(&self) -> Vec<EntityId> {
+        let all = self.all.iter();
+        let strays = all.filter(|(_, parked)| self.is_stray(parked));
+        strays.map(|(&id, _)| id).collect()
+    }
+
+    fn is_stray(&self, parked: &Parked) -> bool {
+        parked.goes_home
+            && parked.seat.is_none()
+            && parked
+                .home
+                .is_some_and(|home| home == parked.at.state && !(self.owns)(home.position))
+    }
+
+    /// It goes to another zone, and its place too.
+    pub(crate) fn part(&mut self, ride: EntityId) -> Option<RideRecord> {
+        let record = self.record(ride)?;
+        self.is_stray(&self.all[&ride]).then(|| {
+            self.all.remove(&ride);
+            record
+        })
+    }
+
     /// Gives a ride its place in this zone again: one that waits to be filled, or that of the ride that a new server
-    /// stood there and that nobody has driven. That one goes. False if the place is of another zone, or taken.
-    fn claim(&mut self, home: Option<RideState>) -> bool {
+    /// stood there and that nobody has driven. That one goes. Or else one that no ride of the zone has, if the ride
+    /// `brings` it from the zone that had it, or if it is on the ground of this one. False for any other.
+    fn claim(&mut self, home: Option<RideState>, brings: bool) -> bool {
         let Some(home) = home else {
             return false;
         };
@@ -692,7 +741,13 @@ impl Rides {
         let mut all = self.all.iter();
         let instead = all.find(|(_, other)| !other.used && other.home == Some(home));
         let instead = instead.map(|(&id, _)| id);
-        instead.is_some_and(|id| self.all.remove(&id).is_some())
+        if let Some(id) = instead {
+            self.all.remove(&id);
+            return true;
+        }
+        let mut all = self.all.values();
+        let taken = all.any(|other| other.goes_home && other.home == Some(home));
+        !taken && (brings || (self.owns)(home.position))
     }
 
     /// Puts a ride back where it was, with nobody aboard, and false if the universe knows no such ride. Any other that
@@ -701,14 +756,14 @@ impl Rides {
         &mut self,
         universe: &dyn Universe,
         id: EntityId,
-        record: &RideRecord,
+        (record, brings_place): (&RideRecord, bool),
         tick: Tick,
     ) -> bool {
         let Some(ride) = universe.ride(record.seed).filter(makes_sense) else {
             return false;
         };
         let home = of_kind(&ride, record.home);
-        let goes_home = self.claim(home);
+        let goes_home = self.claim(home, brings_place);
         let in_the_way: Vec<EntityId> = self
             .all
             .iter()
@@ -730,7 +785,7 @@ impl Rides {
             seed: record.seed,
             shown: state,
             // It may have been in the air.
-            slides: true,
+            slides: home != Some(state),
             from: None,
             home,
             goes_home,
@@ -765,7 +820,7 @@ impl Rides {
             drives.pace.z * slower,
         );
         let home = of_kind(&ride, drives.home);
-        let goes_home = self.claim(home);
+        let goes_home = self.claim(home, false);
         let mut leap = drives.leap;
         leap.lasts(away * TICK);
         let state = RideState {
@@ -971,7 +1026,8 @@ impl Rides {
         };
         let mut at = 0;
         while at < self.empty.len() {
-            if long_ago(self.empty[at].since) && free(&self.all, &self.empty[at]) {
+            let moves = !(self.owns)(self.empty[at].home.position);
+            if (moves || long_ago(self.empty[at].since)) && free(&self.all, &self.empty[at]) {
                 let Empty {
                     ride, seed, home, ..
                 } = self.empty.remove(at);

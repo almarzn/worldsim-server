@@ -1,8 +1,12 @@
 //! What the zone server asks of whatever moves its entities.
 
-use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe};
+use std::{collections::BTreeSet, sync::Arc};
 
-use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
+use worldsim_core::{EntityId, EntityState, Errand, Record, Tick, Universe, Vec3, ZoneId};
+
+use crate::{
+    Blow, Drives, Input, LetGo, OnLane, Passer, Push, RideRecord, Said, Traveller, Walker,
+};
 
 /// A ride that a player on foot wants to get in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +14,29 @@ pub enum Wanted {
     Here,
     /// Another zone has it.
     Elsewhere(EntityId),
+}
+
+/// Whether a position is on the ground of a zone.
+pub type Owns = Arc<dyn Fn(Vec3) -> bool + Send + Sync>;
+
+/// The zone on whose ground a position is.
+pub type Owner = Arc<dyn Fn(Vec3) -> ZoneId + Send + Sync>;
+
+/// What a zone has of the world, from one map to the next.
+pub struct Area {
+    pub zone: ZoneId,
+    pub owner: Owner,
+    /// Where entities appear. `None` if there is no place for it, and then no character does.
+    pub start: Option<Vec3>,
+    /// How many characters live in it.
+    pub characters: usize,
+}
+
+impl Area {
+    pub(crate) fn owns(&self) -> Owns {
+        let (zone, owner) = (self.zone, self.owner.clone());
+        Arc::new(move |position| owner(position) == zone)
+    }
 }
 
 /// The entities of a zone, one tick at a time. [`crate::Server`] tells the gateways about them, and [`crate::Link`] the
@@ -27,6 +54,9 @@ pub trait Kernel {
     /// Everyone, each once.
     fn walkers(&self) -> impl ExactSizeIterator<Item = Walker> + '_;
 
+    /// From the next tick on, the zone has this area. Whoever is elsewhere stays until another zone takes it.
+    fn redraw(&mut self, area: Area);
+
     /// Whose characters live here, if any do.
     fn universe(&self) -> Option<&dyn Universe>;
 
@@ -38,6 +68,36 @@ pub trait Kernel {
 
     /// Puts a character where it was, from the next tick on, on top of those that live here.
     fn take_in(&mut self, character: EntityId, passer: Passer);
+
+    /// Whether this ride of the traffic is here.
+    fn has_in_traffic(&self, ride: EntityId) -> bool;
+
+    /// The zones that share lanes with this one.
+    fn lane_zones(&self) -> Vec<ZoneId>;
+
+    /// [`crate::SharedTraffic::unsettled`].
+    fn unsettled_lanes(&self) -> Vec<ZoneId>;
+
+    /// [`crate::SharedTraffic::settle`].
+    fn settle_lanes(&mut self);
+
+    /// [`crate::SharedTraffic::show`].
+    fn show_lanes(&self) -> Vec<(EntityId, OnLane)>;
+
+    /// [`crate::SharedTraffic::behind`].
+    fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
+
+    /// [`crate::SharedTraffic::owner`].
+    fn owner_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
+
+    /// [`crate::SharedTraffic::see`]. Those that are here do not count.
+    fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<(EntityId, OnLane)>);
+
+    /// Takes out the rides of the traffic that go on in another zone.
+    fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)>;
+
+    /// Puts one that left another zone on its lane, from the next tick on. One that makes no sense here does not come.
+    fn take_ride_in(&mut self, ride: EntityId, saved: &Record);
 
     /// Sends a character on an errand. False if there is no such character, or if it refuses.
     fn ask(&mut self, character: EntityId, errand: &Errand) -> bool;
@@ -65,9 +125,15 @@ pub trait Kernel {
     /// What to save of a ride. `None` if it is not here.
     fn ride(&self, ride: EntityId) -> Option<RideRecord>;
 
-    /// Puts a ride back, with nobody aboard. It takes its place again from the one that a new server stood there. False
-    /// if the universe knows no such ride.
-    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool;
+    /// The rides that stand in their places with nobody aboard, on the ground of another zone.
+    fn strays(&self) -> Vec<EntityId>;
+
+    /// Takes such a ride out, to hand it to another zone with its place. `None` if it is no longer one.
+    fn part(&mut self, ride: EntityId) -> Option<RideRecord>;
+
+    /// Puts a ride back, with nobody aboard. It takes its place again from the one that a new server stood there. With `brings_place`,
+    /// the zone before gave its place away with it. False if the universe knows no such ride.
+    fn stand(&mut self, ride: EntityId, record: &RideRecord, brings_place: bool) -> bool;
 
     /// Takes an entity out: another zone has it. The ride of a player stays, and the driver of a ride is on
     /// foot.

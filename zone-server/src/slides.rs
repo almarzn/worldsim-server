@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use worldsim_core::{RideState, TICKS_PER_SECOND, Traffic, Vec3};
+use worldsim_core::{Lean, Record, Ride, RideState, TICKS_PER_SECOND, Traffic, Vec3};
 
 use crate::{
     World,
@@ -59,6 +59,28 @@ impl Slides {
     pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> + '_ {
         let all = self.0.iter().filter(|(_, slide)| !slide.gives_up_waiting());
         all.map(|(&number, _)| number)
+    }
+
+    /// The rides with the numbers `gone`, lowest first and none of them here, have left the traffic.
+    pub(crate) fn move_up(&mut self, gone: &[usize]) {
+        let before = |number| gone.partition_point(|&one| one < number);
+        let slides = std::mem::take(&mut self.0).into_iter();
+        self.0 = slides
+            .map(|(number, slide)| (number - before(number), slide))
+            .collect();
+    }
+
+    /// What the zone that a ride goes to needs of its slide.
+    pub(crate) fn save(&self, number: usize) -> Option<Record> {
+        self.0.get(&number).map(Slide::save)
+    }
+
+    /// A ride has come with its slide. One that makes no sense is back in its place at once.
+    pub(crate) fn resume(&mut self, traffic: &mut dyn Traffic, number: usize, saved: &Record) {
+        if let Some(slide) = Slide::resume(traffic.ride(number), saved) {
+            traffic.hold(number, true);
+            self.0.insert(number, slide);
+        }
     }
 
     /// `hit` is where the ride was for everyone, and `after` what the crash did to it.
@@ -117,7 +139,52 @@ impl Slides {
     }
 }
 
+fn save(state: &RideState) -> Record {
+    Record::default()
+        .with(1, &state.position)
+        .with(2, &state.velocity)
+        .with(3, &state.heading)
+}
+
+fn resume(ride: &Ride, saved: &Record) -> Option<RideState> {
+    let state = RideState {
+        kind: ride.kind,
+        position: saved.get(1)?,
+        velocity: saved.get(2)?,
+        heading: saved.get(3)?,
+        lean: Lean::default(),
+    };
+    let (at, goes) = (state.position, state.velocity);
+    let numbers = [at.x, at.y, at.z, goes.x, goes.y, goes.z, state.heading];
+    numbers.iter().all(|it| it.is_finite()).then_some(state)
+}
+
 impl Slide {
+    fn save(&self) -> Record {
+        let way: Vec<Record> = self.way.iter().map(save).collect();
+        Record::default()
+            .with(1, &save(&self.at.state))
+            .with(2, &way)
+            .with(3, &self.stood)
+            .with(4, &self.slides)
+    }
+
+    fn resume(ride: &Ride, saved: &Record) -> Option<Self> {
+        let way = saved.get::<Vec<Record>>(2)?;
+        Some(Self {
+            at: Placed {
+                ride: *ride,
+                state: resume(ride, &saved.get(1)?)?,
+            },
+            way: way
+                .iter()
+                .map(|one| resume(ride, one))
+                .collect::<Option<_>>()?,
+            stood: saved.get(3)?,
+            slides: saved.get(4)?,
+        })
+    }
+
     /// `false` once it is back in its place.
     fn step(&mut self, world: &World, free: impl Fn(&Placed) -> bool) -> bool {
         if self.slides {
@@ -125,7 +192,7 @@ impl Slide {
             self.note();
             return true;
         }
-        self.stood += 1;
+        self.stood = self.stood.saturating_add(1);
         self.at.state.velocity = Vec3::default();
         if self.stood < STANDS_FOR {
             return true;

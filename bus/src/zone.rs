@@ -43,6 +43,8 @@ pub struct Edge {
 pub enum Passing {
     /// `edge.state.<from>.<to>`
     Ghosts(Edge),
+    /// `edge.lanes.<from>.<to>`
+    Lanes(Edge),
     /// `control.load.<zone>`
     Load { zone: ZoneId, payload: Vec<u8> },
 }
@@ -72,20 +74,21 @@ impl Passing {
     pub(crate) fn subject(&self) -> String {
         match self {
             Self::Ghosts(edge) => format!("edge.state.{}.{}", edge.from.0, edge.to.0),
+            Self::Lanes(edge) => format!("edge.lanes.{}.{}", edge.from.0, edge.to.0),
             Self::Load { zone, .. } => format!("control.load.{}", zone.0),
         }
     }
 
     pub(crate) fn payload(&self) -> &[u8] {
         match self {
-            Self::Ghosts(edge) => &edge.payload,
+            Self::Ghosts(edge) | Self::Lanes(edge) => &edge.payload,
             Self::Load { payload, .. } => payload,
         }
     }
 
     pub(crate) fn goes_to(&self) -> Place {
         match self {
-            Self::Ghosts(edge) => Place::Zone(edge.to),
+            Self::Ghosts(edge) | Self::Lanes(edge) => Place::Zone(edge.to),
             Self::Load { .. } => Place::Coordinator,
         }
     }

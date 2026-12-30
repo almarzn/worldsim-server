@@ -3,6 +3,7 @@
 //! Lanes that join must join through the turns of a junction: nothing else keeps two rides apart there.
 
 mod blocks;
+mod cuts;
 mod driving;
 mod following;
 mod grants;
@@ -10,14 +11,18 @@ mod people;
 mod place;
 mod rider;
 mod road;
+mod shared;
 
 use worldsim_core::TICKS_PER_SECOND;
 
 use crate::inhabitants::FIRST_CHARACTER;
 
 pub use blocks::Blocks;
+pub use cuts::{Cuts, Part};
 pub use following::Following;
 pub(crate) use place::makes_sense;
+pub(crate) use shared::Alone;
+pub use shared::{LetGo, OnLane, SharedTraffic};
 
 /// The first ID of a ride, and the others follow. No player can have these, and JavaScript holds them exactly.
 pub const FIRST_RIDE: u64 = FIRST_CHARACTER + (1 << 51);

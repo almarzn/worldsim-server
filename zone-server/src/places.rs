@@ -1,4 +1,4 @@
-//! Where entities appear: the free places around the start of the world, nearest first.
+//! Where entities appear: the free places around the start of the zone, nearest first.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +28,7 @@ enum Spot {
 pub(crate) struct Places {
     /// Offsets from the start on a square grid, nearest first.
     offsets: Vec<(i16, i16)>,
+    start: Vec3,
     spacing: f32,
     /// What each offset is, in the same order.
     known: Vec<Spot>,
@@ -37,7 +38,7 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    pub(crate) fn new(body: Body) -> Self {
+    pub(crate) fn new(body: Body, start: Vec3) -> Self {
         let spacing = 2.0 * body.radius() + 0.1;
         let mut side: i16 = 0;
         while side < 500 && f32::from(side) * spacing < REACH {
@@ -54,9 +55,19 @@ impl Places {
         Self {
             known: vec![Spot::Untried; offsets.len()],
             offsets,
+            start,
             spacing,
             anchor: None,
             random: Random::new(FAR_PLACE, 0),
+        }
+    }
+
+    /// Entities appear around another place from now on.
+    pub(crate) fn move_to(&mut self, start: Vec3) {
+        if start != self.start {
+            self.start = start;
+            self.anchor = None;
+            self.known.fill(Spot::Untried);
         }
     }
 
@@ -129,7 +140,7 @@ impl Places {
 
     /// The place at this offset, if the body fits there and can walk from the other places.
     fn look(&mut self, world: &World, body: Body, (east, north): (i16, i16)) -> Option<Vec3> {
-        let start = world.start;
+        let start = self.start;
         let spot = Vec3::new(
             start.x + f32::from(east) * self.spacing,
             start.y + f32::from(north) * self.spacing,

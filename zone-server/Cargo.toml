@@ -13,6 +13,7 @@ worldsim-network = { version = "0.1.0", path = "../network" }
 worldsim-snapshots = { version = "0.1.0", path = "../snapshots" }
 worldsim-urban-rules = { version = "0.1.0", path = "../universes/urban/rules" }
 worldsim-world-messages = { version = "0.1.0", path = "../world-messages" }
+worldsim-zone-messages = { version = "0.1.0", path = "../zone-messages" }
 worldsim-zones = { version = "0.1.0", path = "../zones" }
 
 [build-dependencies]

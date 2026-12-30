@@ -57,6 +57,8 @@ pub struct Limits {
     pub freeze: f64,
     /// No watcher goes without a newer state for longer, in seconds.
     pub silence: f64,
+    /// No input of a watcher takes longer to count, in seconds.
+    pub answer: f64,
     /// Out of 100 who are near a watcher, how many may be missing from its screen.
     pub missing: f64,
 }
@@ -69,6 +71,7 @@ impl Default for Limits {
             jumps_per_minute: 1.0,
             freeze: 0.3,
             silence: 0.5,
+            answer: 0.5,
             missing: 1.0,
         }
     }
@@ -162,6 +165,9 @@ pub struct Report {
     /// How long a watcher went without a newer state, in milliseconds. A world that stops shows here, and only here:
     /// nothing is known about where anyone should have been.
     pub silence: Spread,
+    /// From when a watcher sends an input until it hears that the input counted, in milliseconds. The lag that a player
+    /// feels in its own character.
+    pub answers: Spread,
     /// Someone near who left the screen, but not the world.
     pub vanished: u64,
     /// Those who were near a watcher, counted once per second.
@@ -181,6 +187,7 @@ impl Report {
         self.delay.merge(&other.delay);
         self.arrival_jitter.merge(&other.arrival_jitter);
         self.silence.merge(&other.silence);
+        self.answers.merge(&other.answers);
         self.vanished += other.vanished;
         self.near += other.near;
         self.missing += other.missing;
@@ -199,6 +206,7 @@ impl Report {
         let moved = self.movements.keys().any(|pace| *pace != Pace::Standing);
         moved
             && self.silence.most() <= limits.silence * 1000.0
+            && self.answers.most() <= limits.answer * 1000.0
             && self.missing() <= limits.missing
             && self.movements.values().all(|movement| {
                 movement.jump.percentile(99) <= limits.jump_p99
@@ -212,17 +220,27 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "  states arrive off beat by 50% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            "  states arrive off beat by 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
             self.arrival_jitter.percentile(50),
+            self.arrival_jitter.percentile(95),
             self.arrival_jitter.percentile(99),
             self.arrival_jitter.most(),
         )?;
         writeln!(
             f,
-            "  world on screen is old by 50% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            "  world on screen is old by 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
             self.delay.percentile(50),
+            self.delay.percentile(95),
             self.delay.percentile(99),
             self.delay.most(),
+        )?;
+        writeln!(
+            f,
+            "  an input counts after 50% {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, max {:.0} ms",
+            self.answers.percentile(50),
+            self.answers.percentile(95),
+            self.answers.percentile(99),
+            self.answers.most(),
         )?;
         writeln!(
             f,
@@ -234,19 +252,19 @@ impl fmt::Display for Report {
         )?;
         writeln!(
             f,
-            "  {:<9} {:>9}  {:>23}  {:>9}  {:>15}  {:>15}  {:>15}",
+            "  {:<9} {:>9}  {:>23}  {:>9}  {:>15}  {:>15}  {:>20}",
             "",
             "watched",
             "jump p50/p99/max m",
             "seen/min",
             "error p99/max m",
             "jitter p50/p99",
-            "freezes, max s"
+            "freezes, p95/max s"
         )?;
         for (pace, movement) in &self.movements {
             writeln!(
                 f,
-                "  {:<9} {:>7.0} s  {:>7.3}/{:>7.3}/{:>7.2}  {:>9.2}  {:>7.3}/{:>7.2}  {:>6.2}/{:>4.2} m/s  {:>8}, {:>5.2}",
+                "  {:<9} {:>7.0} s  {:>7.3}/{:>7.3}/{:>7.2}  {:>9.2}  {:>7.3}/{:>7.2}  {:>6.2}/{:>4.2} m/s  {:>8}, {:>5.2}/{:>4.2}",
                 format!("{pace:?}"),
                 movement.watched,
                 movement.jump.percentile(50),
@@ -258,6 +276,7 @@ impl fmt::Display for Report {
                 movement.jitter.percentile(50),
                 movement.jitter.percentile(99),
                 movement.freezes.count(),
+                movement.freezes.percentile(95),
                 movement.freezes.most(),
             )?;
         }
@@ -309,6 +328,11 @@ impl Judge {
             let off = silence - (at - before);
             self.report.arrival_jitter.add(off.abs());
         }
+    }
+
+    /// A watcher has heard that one of its inputs counted, after so long.
+    pub fn answer(&mut self, after: Duration) {
+        self.report.answers.add(milliseconds(after));
     }
 
     /// What is on the screen of `watcher` now. `now` counts from the same instant as the ticks.

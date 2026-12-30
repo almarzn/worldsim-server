@@ -1,15 +1,21 @@
 //! The players, the characters and the rides of one zone, one tick at a time.
 
-use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 use worldsim_core::{
     Board, Driving, EntityId, EntityState, Errand, Health, KindId, Motion, Obstacle, Ride,
     RideState, ShotNumber, Shots, StanceId, TICKS_PER_SECOND, Tick, Traffic, Universe, Vec3, Wish,
+    ZoneId,
 };
 use worldsim_navigation::Lanes;
 
 use crate::{
-    Blow, Body, Harm, Judge, Kernel, Passer, Push, Traveller, Wanted, World,
+    Area, Blow, Body, Harm, Judge, Kernel, Passer, Push, Traveller, Wanted, World,
     contacts::{Abroad, Contacts},
     crash::{Boxes, Crashes, Placed, TICK, meet, share, steps},
     crew::{Crew, Move},
@@ -23,7 +29,7 @@ use crate::{
     rides::{Drives, FIRST_PARKED, RideRecord, Rides},
     shots::{LOOKS_BACK, Past, Ray, Record, nearer},
     slides::Slides,
-    traffic::{FIRST_RIDE, Following, makes_sense},
+    traffic::{Alone, Cuts, FIRST_RIDE, Following, LetGo, OnLane, SharedTraffic, makes_sense},
 };
 
 /// Without input for this long, an entity stops: 500 ms.
@@ -217,7 +223,9 @@ pub struct Simulation {
     just_left: Vec<(EntityId, Traveller)>,
     turned_away: u64,
     inhabitants: Option<Inhabitants>,
-    traffic: Option<Box<dyn Traffic>>,
+    traffic: Option<Box<dyn SharedTraffic>>,
+    /// The rides of the traffic, in the same order.
+    in_traffic: Vec<EntityId>,
     /// Those that a crash pushed off their lanes.
     slides: Slides,
     /// Those that stand until a player drives them.
@@ -246,6 +254,19 @@ pub struct Simulation {
 }
 
 impl Kernel for Simulation {
+    fn redraw(&mut self, area: Area) {
+        if let Some(start) = area.start {
+            self.places.move_to(start);
+        }
+        self.parked.redraw(area.owns(), self.tick);
+        if let Some(traffic) = &mut self.traffic {
+            traffic.redraw(area.owner.as_ref());
+        }
+        if let Some(inhabitants) = &mut self.inhabitants {
+            inhabitants.redraw(&self.world, self.body, &area);
+        }
+    }
+
     fn step(&mut self, now: Tick, inputs: &[Input]) {
         Self::step(self, now, inputs);
     }
@@ -334,6 +355,83 @@ impl Kernel for Simulation {
         }
     }
 
+    fn has_in_traffic(&self, ride: EntityId) -> bool {
+        (FIRST_RIDE..FIRST_PARKED).contains(&ride.0) && self.in_traffic.contains(&ride)
+    }
+
+    fn lane_zones(&self) -> Vec<ZoneId> {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or_else(Vec::new, |traffic| traffic.zones())
+    }
+
+    fn unsettled_lanes(&self) -> Vec<ZoneId> {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or_else(Vec::new, |traffic| traffic.unsettled())
+    }
+
+    fn settle_lanes(&mut self) {
+        if let Some(traffic) = &mut self.traffic {
+            traffic.settle();
+        }
+    }
+
+    fn show_lanes(&self) -> Vec<(EntityId, OnLane)> {
+        let traffic = self.traffic.as_ref();
+        let rides = traffic.map_or_else(Vec::new, |traffic| traffic.show());
+        let id = |(number, at): (usize, OnLane)| (self.in_traffic[number], at);
+        rides.into_iter().map(id).collect()
+    }
+
+    fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId> {
+        self.traffic.as_ref()?.behind(at)
+    }
+
+    fn owner_on_lane(&self, at: &OnLane) -> Option<ZoneId> {
+        self.traffic.as_ref()?.owner(at)
+    }
+
+    fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, mut rides: Vec<(EntityId, OnLane)>) {
+        // Others still show those that have just come here.
+        let own: BTreeSet<EntityId> = self.in_traffic.iter().copied().collect();
+        rides.retain(|(id, _)| !own.contains(id));
+        if let Some(traffic) = &mut self.traffic {
+            traffic.see(open, rides.into_iter().map(|(_, at)| at).collect());
+        }
+    }
+
+    fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)> {
+        let Some(traffic) = &mut self.traffic else {
+            return Vec::new();
+        };
+        let mut gone = traffic.let_go();
+        for one in &mut gone {
+            one.saved = worldsim_core::Record::default()
+                .with(1, &one.saved)
+                .with(2, &self.slides.save(one.number));
+        }
+        let numbers: Vec<usize> = gone.iter().map(|one| one.number).collect();
+        self.slides.move_up(&numbers);
+        let ids: Vec<EntityId> = numbers.iter().map(|&one| self.in_traffic[one]).collect();
+        for &number in numbers.iter().rev() {
+            self.in_traffic.remove(number);
+        }
+        ids.into_iter().zip(gone).collect()
+    }
+
+    fn take_ride_in(&mut self, ride: EntityId, saved: &worldsim_core::Record) {
+        if let (Some(traffic), Some(inhabitants)) = (&mut self.traffic, &self.inhabitants)
+            && let Some(on_lane) = saved.get(1)
+            && traffic.take_in(inhabitants.universe.as_ref(), &on_lane)
+        {
+            if let Some(slide) = saved.get(2) {
+                let number = self.in_traffic.len();
+                self.slides.resume(traffic.as_mut(), number, &slide);
+            }
+            self.in_traffic.push(ride);
+            drop(self.others.take(ride));
+        }
+    }
+
     fn used_rides(&self) -> Vec<EntityId> {
         self.parked.used()
     }
@@ -342,12 +440,22 @@ impl Kernel for Simulation {
         self.parked.record(ride)
     }
 
-    fn stand(&mut self, ride: EntityId, record: &RideRecord) -> bool {
+    fn strays(&self) -> Vec<EntityId> {
+        self.parked.strays()
+    }
+
+    fn part(&mut self, ride: EntityId) -> Option<RideRecord> {
+        self.parked.part(ride)
+    }
+
+    fn stand(&mut self, ride: EntityId, record: &RideRecord, brings_place: bool) -> bool {
         let Some(inhabitants) = &self.inhabitants else {
             return false;
         };
         let universe = inhabitants.universe.as_ref();
-        let stands = self.parked.stand(universe, ride, record, self.tick);
+        let stands = self
+            .parked
+            .stand(universe, ride, (record, brings_place), self.tick);
         if stands {
             drop(self.others.take(ride));
             self.contacts.loaded(ride, self.tick);
@@ -395,7 +503,9 @@ impl Kernel for Simulation {
     fn show(&mut self, tick: Tick, others: &[EntityState]) {
         for &state in others {
             // A late picture of one that has come here since.
-            if !self.has(state.id) && !self.parked.has(state.id) {
+            let here =
+                self.has(state.id) || self.parked.has(state.id) || self.has_in_traffic(state.id);
+            if !here {
                 self.others.show(tick, state);
             }
         }
@@ -430,10 +540,10 @@ impl Simulation {
     pub fn new(world: World, body: Body, loaded: Tick) -> Self {
         Self {
             numbers: 0,
+            places: Places::new(body, world.start),
             world: Arc::new(world),
             body,
             crew: Crew::default(),
-            places: Places::new(body),
             loaded,
             tick: loaded,
             players: BTreeMap::new(),
@@ -442,6 +552,7 @@ impl Simulation {
             turned_away: 0,
             inhabitants: None,
             traffic: None,
+            in_traffic: Vec::new(),
             slides: Slides::default(),
             parked: Rides::default(),
             crashes: Box::new(Boxes),
@@ -481,7 +592,7 @@ impl Simulation {
         mut self,
         universe: Box<dyn Universe>,
         characters: usize,
-        suits: impl Fn(Vec3) -> bool + Send + 'static,
+        suits: impl Fn(Vec3) -> bool + Send + Sync + 'static,
     ) -> Self {
         // Their IDs belong to the characters now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
@@ -489,7 +600,7 @@ impl Simulation {
         let inhabitants = Inhabitants::new(
             universe,
             (first, characters),
-            Box::new(suits),
+            Arc::new(suits),
             &self.world,
             self.body,
         );
@@ -545,19 +656,39 @@ impl Simulation {
     /// universe there is nothing to ride, and the call does nothing.
     #[must_use]
     pub fn with_traffic(self, lanes: Lanes, rides: usize) -> Self {
+        self.with_traffic_in(lanes, rides, None)
+    }
+
+    /// The same, in one zone among others, where the cuts say. Rides then go on in the next zone.
+    #[must_use]
+    pub fn with_traffic_in(self, lanes: Lanes, rides: usize, zone: Option<(ZoneId, Cuts)>) -> Self {
         let Some(inhabitants) = &self.inhabitants else {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        let traffic = Following::new(universe, lanes, rides, self.world.start);
-        self.driven_by(Box::new(traffic))
+        let start = self.world.start;
+        let traffic = match zone {
+            None => Following::new(universe, lanes, rides, start),
+            Some(zone) => Following::in_zone(universe, lanes, rides, start, zone),
+        };
+        self.shared_by(Box::new(traffic))
     }
 
-    /// Takes the rides of `traffic`, whatever drives them: this is how a universe brings its own driving.
+    /// Takes the rides of `traffic`, whatever drives them: this is how a universe brings its own driving. They stay in this
+    /// zone.
     #[must_use]
-    pub fn driven_by(mut self, traffic: Box<dyn Traffic>) -> Self {
+    pub fn driven_by(self, traffic: Box<dyn Traffic>) -> Self {
+        self.shared_by(Box::new(Alone(traffic)))
+    }
+
+    fn shared_by(mut self, traffic: Box<dyn SharedTraffic>) -> Self {
         // Their IDs belong to the rides now.
         self.players.split_off(&EntityId(FIRST_CHARACTER));
+        let first = FIRST_RIDE + self.numbers;
+        self.in_traffic = (first..)
+            .map(EntityId)
+            .take(traffic.states().len())
+            .collect();
         self.traffic = Some(traffic);
         self
     }
@@ -572,12 +703,17 @@ impl Simulation {
 
     /// The same, but only at the places for which `owns` is true: two zones must not stand a ride at the same one.
     #[must_use]
-    pub fn with_rides_where(mut self, rides: usize, owns: impl Fn(Vec3) -> bool) -> Self {
+    pub fn with_rides_where(
+        mut self,
+        rides: usize,
+        owns: impl Fn(Vec3) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.parked.owns = Arc::new(owns);
         let Some(inhabitants) = &self.inhabitants else {
             return self;
         };
         let universe = inhabitants.universe.as_ref();
-        self.parked.place(universe, &self.world, rides, owns);
+        self.parked.place(universe, &self.world, rides);
         self
     }
 
@@ -649,10 +785,8 @@ impl Simulation {
             .traffic
             .iter()
             .flat_map(|traffic| traffic.states().iter().enumerate())
-            .map(|(number, on_lane)| {
-                let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
-                (id, *self.slides.shown(number, on_lane))
-            })
+            .zip(&self.in_traffic)
+            .map(|((number, on_lane), &id)| (id, *self.slides.shown(number, on_lane)))
             .chain(self.parked.states())
             .map(|(id, ride)| Walker {
                 state: EntityState {
@@ -949,7 +1083,7 @@ impl Simulation {
             return;
         };
         for number in 0..traffic.states().len() {
-            let id = EntityId(FIRST_RIDE + self.numbers + number as u64);
+            let id = self.in_traffic[number];
             let own = shown(traffic, &self.slides, number);
             for other in near(&own, own.state.position) {
                 let own = shown(traffic, &self.slides, number);

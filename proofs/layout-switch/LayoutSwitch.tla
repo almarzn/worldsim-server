@@ -1,95 +1,120 @@
 ---------------------------- MODULE LayoutSwitch ----------------------------
-(* All zone servers must move from the old zone map to the new one at the  *)
-(* same tick, or all keep the old one. The coordinator can die at any time.*)
+(* All zone servers must move from one zone map to the next at the same    *)
+(* time. The coordinator can die at any time, or be late, or be two.       *)
 (*                                                                         *)
-(* Design: docs/architecture.md, "Switching maps at the same instant".     *)
-EXTENDS Naturals
+(* Design: docs/architecture.md, "Switching maps at the same instant". The *)
+(* store dates each map when it accepts it, and the map counts from Lead   *)
+(* later. Every server reads the map each time it renews its lease, and    *)
+(* stops once it has not read it for StopAfter, as in ../lease. So a       *)
+(* server that still runs has read every map that counts. Nobody votes.    *)
+(*                                                                         *)
+(* One clock stands for all of them: a tick has the same number everywhere.*)
+EXTENDS Naturals, Sequences
 
 CONSTANTS
-    Zones,
-    WriteOnce       \* TRUE in the design: the verdict is one stored key that
-                    \* the first writer fixes for good. FALSE: zones only
-                    \* listen for the coordinator's "committed" message.
+    Servers,
+    MaxTime,
+    MaxMaps,        \* how many maps come after the first
+    Lead,           \* a map counts from this long after the store took it
+    StopAfter,      \* how long a server goes on after its last read, counted from when it asked
+    Stale,          \* how old what the store answers can be: a replica may lag
+    MostDelay,      \* how long the store may take to answer
+    StopInTime,     \* a server that does not read the map any more stops
+    CountFromAsking,\* ... counted from when it asked, not from when it heard the answer
+    StoreDates,     \* the store says when a map was written. FALSE: the coordinator does, before it writes
+    OneAtATime      \* no new map while the last one does not count yet
 
 VARIABLES
-    confirmed,      \* zones that confirmed the new map
-    coordinator,    \* "alive" or "dead"
-    verdict,        \* the stored key: "none", "committed" or "aborted"
-    told,           \* zones that received the "committed" message
-    map             \* map[z]: "undecided", then "old" or "new" from tick T on
+    now,
+    maps,           \* when each map after the first was written, as its date says
+    taken,          \* when the store really took it
+    runs,           \* runs[s]: a server that stopped starts again as another one
+    since,          \* since[s]: when its last read counts from
+    knows           \* knows[s]: the last map that it has read. It holds the one before too
 
-vars == <<confirmed, coordinator, verdict, told, map>>
+vars == <<now, maps, taken, runs, since, knows>>
 
 TypeOK ==
-    /\ confirmed \subseteq Zones
-    /\ coordinator \in {"alive", "dead"}
-    /\ verdict \in {"none", "committed", "aborted"}
-    /\ told \subseteq Zones
-    /\ map \in [Zones -> {"undecided", "old", "new"}]
+    /\ now \in 0..MaxTime
+    /\ maps \in Seq(0..MaxTime) /\ Len(maps) <= MaxMaps
+    /\ taken \in Seq(0..MaxTime) /\ Len(taken) = Len(maps)
+    /\ runs \in [Servers -> BOOLEAN]
+    /\ since \in [Servers -> 0..MaxTime]
+    /\ knows \in [Servers -> 0..MaxMaps]
 
 Init ==
-    /\ confirmed = {}
-    /\ coordinator = "alive"
-    /\ verdict = "none"
-    /\ told = {}
-    /\ map = [z \in Zones |-> "undecided"]
+    /\ now = 0
+    /\ maps = <<>> /\ taken = <<>>
+    /\ runs = [s \in Servers |-> TRUE]
+    /\ since = [s \in Servers |-> 0]
+    /\ knows = [s \in Servers |-> 0]
 
-\* A zone never confirms after tick T.
-Confirm(z) ==
-    /\ map[z] = "undecided"
-    /\ confirmed' = confirmed \cup {z}
-    /\ UNCHANGED <<coordinator, verdict, told, map>>
+\* Its time is up at this instant, so it does nothing more.
+Over(s) == StopInTime /\ runs[s] /\ now >= since[s] + StopAfter
 
-Commit ==
-    /\ coordinator = "alive"
-    /\ confirmed = Zones
-    /\ verdict = "none"
-    /\ verdict' = "committed"
-    /\ UNCHANGED <<confirmed, coordinator, told, map>>
+Wait ==
+    /\ now < MaxTime
+    /\ \A s \in Servers : ~Over(s)
+    /\ now' = now + 1
+    /\ UNCHANGED <<maps, taken, runs, since, knows>>
 
-CoordinatorDies ==
-    /\ coordinator' = "dead"
-    /\ UNCHANGED <<confirmed, verdict, told, map>>
+\* A crash is the same.
+Stop(s) ==
+    /\ runs[s]
+    /\ runs' = [runs EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<now, maps, taken, since, knows>>
 
-TellZone(z) ==
-    /\ verdict = "committed"
-    /\ told' = told \cup {z}
-    /\ UNCHANGED <<confirmed, coordinator, verdict, map>>
+\* Any coordinator, for any reason. The store takes a map only if nobody wrote one in between.
+Write ==
+    /\ Len(maps) < MaxMaps
+    /\ OneAtATime /\ maps # <<>> => maps[Len(maps)] + Lead <= now
+    /\ \E date \in IF StoreDates THEN {now} ELSE 0..now :
+        maps' = Append(maps, date)
+    /\ taken' = Append(taken, now)
+    /\ UNCHANGED <<now, runs, since, knows>>
 
-\* Tick T, zone never confirmed: nobody can have committed.
-ReachTickUnaware(z) ==
-    /\ map[z] = "undecided" /\ z \notin confirmed
-    /\ map' = [map EXCEPT ![z] = "old"]
-    /\ UNCHANGED <<confirmed, coordinator, verdict, told>>
+\* How many maps the store had at this time.
+Had(time) == Len(SelectSeq(taken, LAMBDA at : at <= time))
 
-\* Tick T, zone confirmed: read the stored verdict. If there is none yet,
-\* write "aborted", which stops the coordinator from committing later.
-ReachTickStored(z) ==
-    /\ WriteOnce
-    /\ map[z] = "undecided" /\ z \in confirmed
-    /\ verdict' = IF verdict = "none" THEN "aborted" ELSE verdict
-    /\ map' = [map EXCEPT ![z] = IF verdict' = "committed" THEN "new" ELSE "old"]
-    /\ UNCHANGED <<confirmed, coordinator, told>>
+Later(a, b) == IF a >= b THEN a ELSE b
 
-ReachTickByMessage(z) ==
-    /\ ~WriteOnce
-    /\ map[z] = "undecided" /\ z \in confirmed
-    /\ map' = [map EXCEPT ![z] = IF z \in told THEN "new" ELSE "old"]
-    /\ UNCHANGED <<confirmed, coordinator, verdict, told>>
-
-ReachTick(z) == ReachTickUnaware(z) \/ ReachTickStored(z) \/ ReachTickByMessage(z)
+\* The answer to a question of some time ago. A server that starts asks after it has started.
+Read(s) ==
+    \E asked \in 0..now, of \in 0..now :
+        /\ asked + MostDelay >= now
+        /\ of + Stale >= asked
+        /\ \/ runs[s] /\ ~Over(s)
+           \/ ~runs[s] /\ asked + StopAfter > now
+        /\ LET read == Had(of)
+               from == IF CountFromAsking THEN asked ELSE now
+           IN  /\ knows' = [knows EXCEPT ![s] = IF runs[s] THEN Later(@, read) ELSE read]
+               /\ since' = [since EXCEPT ![s] = IF runs[s] THEN Later(@, from) ELSE from]
+        /\ runs' = [runs EXCEPT ![s] = TRUE]
+        /\ UNCHANGED <<now, maps, taken>>
 
 Next ==
-    \/ Commit \/ CoordinatorDies
-    \/ \E z \in Zones : Confirm(z) \/ TellZone(z) \/ ReachTick(z)
+    \/ Wait \/ Write
+    \/ \E s \in Servers : Stop(s) \/ Read(s)
 
-Spec == Init /\ [][Next]_vars /\ \A z \in Zones : WF_vars(ReachTick(z))
+Spec == Init /\ [][Next]_vars /\ WF_vars(Wait)
+             /\ \A s \in Servers : WF_vars(Over(s) /\ Stop(s))
 
 -----------------------------------------------------------------------------
-\* After tick T, two zones never use different maps.
-SameMap == \A a, b \in Zones :
-    map[a] # "undecided" /\ map[b] # "undecided" => map[a] = map[b]
+\* The map that a server uses now.
+Uses(s) ==
+    LET last == knows[s]
+    IN  IF last = 0 THEN 0
+        ELSE IF maps[last] + Lead <= now THEN last ELSE last - 1
 
-\* Every zone gets past tick T, even when the coordinator is dead.
-NobodyWaitsForever == <>(\A z \in Zones : map[z] # "undecided")
+\* Two servers never use different maps at the same time.
+SameMap == \A a, b \in Servers :
+    runs[a] /\ runs[b] /\ ~Over(a) /\ ~Over(b) => Uses(a) = Uses(b)
+
+\* Every map that was written counts in the end, even when the coordinator is dead.
+Counts == \A s \in Servers :
+    runs[s] /\ ~Over(s) /\ (\A m \in 1..Len(maps) : taken[m] + Lead <= now)
+        => Uses(s) = Len(maps)
+
+\* No server waits for another one, nor for the coordinator.
+NobodyWaitsForever == <>(now = MaxTime)
 =============================================================================

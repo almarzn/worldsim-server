@@ -2,12 +2,14 @@
 //! sockets. The same inputs in the same order give the same states, on any number of threads.
 //! [`Server`] puts the messages of the gateways around a [`Kernel`], which is [`Simulation`] in the program.
 
+mod atlas;
 mod border;
 mod contacts;
 mod crash;
 mod crew;
 mod errands;
 mod figures;
+mod ground;
 mod harm;
 mod hits;
 mod inhabitants;
@@ -27,6 +29,7 @@ mod random;
 mod rides;
 mod room;
 mod server;
+mod shared_lanes;
 mod shots;
 mod simulation;
 mod slides;
@@ -36,6 +39,7 @@ mod traveller;
 mod walk;
 mod world;
 
+pub use atlas::Atlas;
 pub use border::Border;
 pub use contacts::Push;
 pub use crash::{Boxes, Crashes, Ghosts, Placed};
@@ -45,7 +49,7 @@ pub use harm::{Blow, Harm};
 pub use hits::Taken;
 pub use inhabitants::{FIRST_CHARACTER, SEARCHES_PER_TICK, Said};
 pub use judge::{Judge, Leap, Limits, Speeds};
-pub use kernel::{Kernel, Wanted};
+pub use kernel::{Area, Kernel, Owner, Owns, Wanted};
 pub use link::{Link, asked_since};
 pub use open_ground::OpenGround;
 pub use pace::Pace;
@@ -53,7 +57,7 @@ pub use passer::Passer;
 pub use rides::{Drives, FIRST_PARKED, RideRecord};
 pub use server::Server;
 pub use simulation::{Controlled, Input, Simulation, Walker};
-pub use traffic::{Blocks, FIRST_RIDE, Following};
+pub use traffic::{Blocks, Cuts, FIRST_RIDE, Following, LetGo, OnLane, Part, SharedTraffic};
 pub use traveller::Traveller;
 pub use walk::{Body, walk};
-pub use world::{LoadError, World, load_world, test_geometry};
+pub use world::{LoadError, World, load_world, start_in, test_geometry};

@@ -60,13 +60,13 @@ pub(crate) fn makes_sense(ride: &Ride) -> bool {
 }
 
 /// Up to `count` rides, standing on lanes that are not turns, never closer to each other than the standstill gap.
-/// `claim` gets the lane of a free place, and may refuse it.
+/// `claim` gets the lane of a free place, with where the rear and the front would be, and may refuse it.
 pub(super) fn riders(
     universe: &dyn Universe,
     lanes: &Lanes,
     count: usize,
     start: Vec3,
-    mut claim: impl FnMut(LaneId) -> bool,
+    mut claim: impl FnMut(LaneId, f32, f32) -> bool,
 ) -> Vec<Rider> {
     let (mut near, mut far) = (Ground::default(), Ground::default());
     for (id, lane) in (0..).map(LaneId).zip(lanes.iter()) {
@@ -82,7 +82,8 @@ pub(super) fn riders(
     let mut taken: Vec<Vec<(f32, f32)>> = vec![Vec::new(); lanes.len()];
     let mut riders = Vec::new();
     for number in 0..count as u64 {
-        let ride = universe.ride(Random::new(RIDE, number).next());
+        let seed = Random::new(RIDE, number).next();
+        let ride = universe.ride(seed);
         let Some(ride) = ride.filter(makes_sense) else {
             continue;
         };
@@ -92,7 +93,7 @@ pub(super) fn riders(
         });
         if let Some((lane, front)) = spot {
             let route = Random::new(ROUTE, number);
-            riders.push(Rider::new(ride, lane, front, route));
+            riders.push(Rider::new((seed, ride), lane, front, route));
         }
     }
     riders
@@ -105,7 +106,7 @@ fn spot(
     ride: &Ride,
     taken: &mut [Vec<(f32, f32)>],
     random: &mut Random,
-    claim: &mut impl FnMut(LaneId) -> bool,
+    claim: &mut impl FnMut(LaneId, f32, f32) -> bool,
 ) -> Option<(LaneId, f32)> {
     let id = ground.pick(random)?;
     let slack = lanes.lane(id).length() - ride.length - STANDSTILL;
@@ -120,7 +121,7 @@ fn spot(
     let clear_ahead = on
         .get(at)
         .is_none_or(|&(other, _)| front + STANDSTILL <= other);
-    (clear_behind && clear_ahead && claim(id)).then(|| {
+    (clear_behind && clear_ahead && claim(id, rear, front)).then(|| {
         on.insert(at, (rear, front));
         (id, front)
     })
