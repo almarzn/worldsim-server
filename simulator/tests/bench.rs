@@ -34,6 +34,7 @@ fn pattern(players: u32, seconds: u64) -> Recording {
         arrive_within: Duration::from_secs(2),
         stays: Duration::from_secs(8),
         radius: 40.0,
+        drift: 0.0,
         top_speed: 4.0,
         seed: 3,
     }

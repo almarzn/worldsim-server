@@ -28,7 +28,7 @@ const USAGE: &str = "\
 bench COMMAND [--OPTION VALUE]..., times in seconds
 
   pattern  make up a crowd
-           --out FILE [--players 1000] [--seconds 60] [--stays 300] [--radius 80] [--seed 1]
+           --out FILE [--players 1000] [--seconds 60] [--stays 300] [--radius 80] [--drift 0] [--seed 1]
   record   stand between a gateway and a zone server, and record the crowd
            --out FILE [--listen 127.0.0.1:4200] [--zone 127.0.0.1:4100] [--seconds 60]
   netcode  look at the screens of simulated players, on a simulated clock and network
@@ -117,6 +117,7 @@ fn pattern(mut options: Options) -> Outcome {
         arrive_within: (lasts / 4).min(Duration::from_secs(10)),
         stays: Duration::from_secs(options.or("stays", 300)?),
         radius: options.or("radius", 80.0)?,
+        drift: options.or("drift", 0.0)?,
         top_speed: TOP_SPEED,
         seed: options.or("seed", 1)?,
     };

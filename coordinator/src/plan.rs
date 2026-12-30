@@ -40,7 +40,7 @@ fn cost(people: People) -> f32 {
 }
 
 pub fn cost_of(load: &Load) -> f32 {
-    load.people.values().copied().map(cost).sum()
+    load.people.values().copied().map(cost).fold(0.0, |sum, cost| sum + cost)
 }
 
 /// What each zone has to do, and its share if all had the same. Only of the zones with a server: the others neither give
