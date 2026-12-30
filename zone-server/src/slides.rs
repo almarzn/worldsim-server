@@ -192,7 +192,7 @@ impl Slide {
             self.note();
             return true;
         }
-        self.stood += 1;
+        self.stood = self.stood.saturating_add(1);
         self.at.state.velocity = Vec3::default();
         if self.stood < STANDS_FOR {
             return true;

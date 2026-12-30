@@ -87,6 +87,9 @@ pub trait Kernel {
     /// [`worldsim_core::Traffic::behind`].
     fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
 
+    /// [`worldsim_core::Traffic::owner`].
+    fn owner_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
+
     /// [`worldsim_core::Traffic::see`]. Those that are here do not count.
     fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<(EntityId, OnLane)>);
 

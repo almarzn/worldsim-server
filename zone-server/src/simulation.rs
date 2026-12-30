@@ -386,6 +386,10 @@ impl Kernel for Simulation {
         self.traffic.as_ref()?.behind(at)
     }
 
+    fn owner_on_lane(&self, at: &OnLane) -> Option<ZoneId> {
+        self.traffic.as_ref()?.owner(at)
+    }
+
     fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, mut rides: Vec<(EntityId, OnLane)>) {
         // Others still show those that have just come here.
         let own: BTreeSet<EntityId> = self.in_traffic.iter().copied().collect();

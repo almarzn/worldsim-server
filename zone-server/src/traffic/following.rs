@@ -184,6 +184,25 @@ impl Following {
         }
         None
     }
+
+    /// Takes back the turns of those behind one that comes and has none. They would wait for it, and it for their turns.
+    fn goes_first(&mut self, first: &Rider) {
+        let (head, start) = first.head(&self.lanes);
+        if first.clear > head + 1 {
+            return;
+        }
+        for rider in &mut self.riders {
+            let place = rider
+                .route
+                .iter()
+                .position(|&lane| lane == first.route[head]);
+            if let Some(place) = place
+                && rider.front - rider.start_of(&self.lanes, place) < first.front - start
+            {
+                self.junctions.take_back(&self.lanes, rider, place + 1);
+            }
+        }
+    }
 }
 
 /// Whether a ride of this length has room on either side of a cut, and does not hang over the junction before it.
@@ -257,15 +276,20 @@ impl Traffic for Following {
             let to = zone.cuts.owner(knot);
             // One that has just passed a cut can wait here until the other zone takes it. For all others, that zone waits.
             let crosses = zone.cuts.owner(zone.cuts.halves(rider.route[0]).first) == zone.own;
+            let crosses = crosses && !zone.must_give && !rider.came;
             let waits = crosses && (rider.held || !self.open.contains(&to));
-            if to != zone.own && (zone.must_give || !waits) {
+            if to != zone.own && !waits {
                 gone.push(LetGo {
                     number,
                     to,
                     saved: rider.save(),
                     at: rider.on_first(),
+                    crosses,
                 });
             }
+        }
+        for rider in &mut self.riders {
+            rider.came = false;
         }
         for one in gone.iter().rev() {
             let mut rider = self.riders.remove(one.number);
@@ -322,6 +346,8 @@ impl Traffic for Following {
         if let Some(clear) = zone.before_the_next(&self.lanes, &rider) {
             self.junctions.take_back(&self.lanes, &mut rider, clear);
         }
+        self.goes_first(&rider);
+        rider.came = true;
         self.states.push(rider.standing(&self.lanes));
         self.riders.push(rider);
         true
@@ -345,6 +371,13 @@ impl Traffic for Following {
         let halves = zone.cuts.halves(LaneId(at.lane));
         let (along, _) = halves.cut?;
         (at.front > along).then(|| zone.cuts.owner(halves.first))
+    }
+
+    fn owner(&self, at: &OnLane) -> Option<ZoneId> {
+        let cuts = &self.zone.as_ref()?.cuts;
+        let halves = cuts.halves(LaneId(at.lane));
+        let after = halves.cut.filter(|(along, _)| at.front > *along);
+        Some(cuts.owner(after.map_or(halves.first, |(_, last)| last)))
     }
 
     fn see(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<OnLane>) {

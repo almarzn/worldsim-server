@@ -9,16 +9,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use prost::Message;
 use worldsim_bus::{Edge, Passing, ZoneBus};
-use worldsim_core::{EntityId, OnLane, TICKS_PER_SECOND, Tick, ZoneId};
+use worldsim_core::{EntityId, LetGo, OnLane, TICKS_PER_SECOND, Tick, ZoneId};
 
 use crate::{Kernel, ground::CEDES_FOR, traveller::proto};
 
 /// Of whichever server of a zone, from its start on. A later one is always higher.
 type Moment = (u32, Tick);
 
-/// How long a zone answers one that asked, and how long it knows which rides came: a second, and 10 s.
+/// How long a zone answers one that asked: a second.
 const ANSWERS_FOR: u64 = TICKS_PER_SECOND;
-const CAME_FOR: u64 = CEDES_FOR;
+/// A ride that left stands until its new zone drives it. That takes 3 ticks, and those behind need not brake for so little.
+/// After twice that, they do.
+const SOON: u64 = 6;
 /// The most pictures of one zone that wait for those of another: 2 s of them.
 const MOST_WAITING: usize = 40;
 
@@ -42,8 +44,6 @@ pub(crate) struct SharedLanes {
     redrawn: Option<Tick>,
     /// Those who shared lanes with this zone before it. They may still show its rides.
     before: BTreeSet<ZoneId>,
-    /// The rides that came from other zones, and when.
-    came: BTreeMap<EntityId, Tick>,
 }
 
 #[derive(Debug)]
@@ -52,7 +52,7 @@ struct Picture {
     /// The newest picture that this zone had from the other one.
     heard: Option<Moment>,
     rides: Vec<(EntityId, OnLane)>,
-    /// `gifts` of the model.
+    /// `gifts` of the model, on the ground of this zone.
     on_their_way: Vec<EntityId>,
     after: BTreeMap<ZoneId, Moment>,
     asks: bool,
@@ -64,6 +64,9 @@ struct Gone {
     at: OnLane,
     /// The last tick at which it was here.
     left: Tick,
+    /// `gift` of the model: it did not just cross a cut of the map that counts now. The zone that has its place now must wait
+    /// for it, whoever it went to.
+    given: bool,
     /// The first tick after the other zone said that it has the ride.
     taken: Option<Tick>,
 }
@@ -90,7 +93,6 @@ impl SharedLanes {
             after: BTreeMap::new(),
             redrawn: None,
             before: BTreeSet::new(),
-            came: BTreeMap::new(),
         }
     }
 
@@ -113,27 +115,30 @@ impl SharedLanes {
     }
 
     /// `left` is the last tick at which it was here.
-    pub(crate) fn leaves(&mut self, ride: EntityId, to: ZoneId, at: OnLane, left: Tick) {
+    pub(crate) fn leaves(&mut self, ride: EntityId, gone: &LetGo, left: Tick) {
         self.gone.retain(|gone| gone.ride != ride);
         self.gone.push(Gone {
             ride,
-            to,
-            at,
+            to: gone.to,
+            at: gone.at,
             left,
+            given: !gone.crosses,
             taken: None,
         });
     }
 
     /// A ride of another zone is here now.
-    pub(crate) fn comes(&mut self, ride: EntityId, now: Tick) {
+    pub(crate) fn comes(&mut self, ride: EntityId) {
         self.gone.retain(|gone| gone.ride != ride);
-        self.came.insert(ride, now);
     }
 
     /// Another map counts from this tick on.
     pub(crate) fn redraw(&mut self, now: Tick) {
         self.redrawn = Some(now);
         self.before.extend(self.pictures.keys());
+        for gone in &mut self.gone {
+            gone.given = true;
+        }
     }
 
     pub(crate) fn is_redrawn_at(&self, tick: Tick) -> bool {
@@ -214,9 +219,13 @@ impl SharedLanes {
                     heard.is_some_and(|heard| heard >= (self.server, taken))
                 })
         };
+        // Another zone goes by what this one says of it.
         let third = |gone: &Gone| {
-            let behind = kernel.behind_on_lane(&gone.at);
-            behind.is_some_and(|zone| zone != self.zone && zone != from)
+            let owner = kernel.owner_on_lane(&gone.at).filter(|_| gone.given);
+            let others = kernel.behind_on_lane(&gone.at).into_iter().chain(owner);
+            others
+                .into_iter()
+                .any(|zone| zone != self.zone && zone != from)
         };
         if self.gone.iter().any(|gone| shown(gone) && third(gone)) {
             self.after.insert(from, picture.at);
@@ -249,23 +258,25 @@ impl SharedLanes {
         }
         self.after
             .retain(|_, at| next.0.saturating_sub(at.1.0) < CEDES_FOR);
-        self.came
-            .retain(|_, came| next.0.saturating_sub(came.0) < CAME_FOR);
         let unsettled = kernel.unsettled_lanes();
-        if !unsettled.is_empty() && unsettled.iter().all(|zone| self.is_settled(*zone)) {
+        let mut own = self.gone.iter().map(|gone| kernel.owner_on_lane(&gone.at));
+        if !unsettled.is_empty()
+            && own.all(|owner| owner != Some(self.zone))
+            && unsettled.iter().all(|zone| self.is_settled(kernel, *zone))
+        {
             kernel.settle_lanes();
         }
         let shown = self.pictures.values().flat_map(|picture| &picture.rides);
-        let gone = self.gone.iter().map(|gone| (gone.ride, gone.at));
+        let gone = self.gone.iter().map(|gone| (gone.ride, gone.now(next)));
         kernel.see_lanes(&self.open, shown.copied().chain(gone).collect());
     }
 
     /// Whether every ride that a zone had where this one drives now is here.
-    fn is_settled(&self, zone: ZoneId) -> bool {
+    fn is_settled(&self, kernel: &impl Kernel, zone: ZoneId) -> bool {
         self.pictures.get(&zone).is_some_and(|picture| {
             let ways = &picture.on_their_way;
             self.redrawn.is_none_or(|redrawn| picture.at.1 >= redrawn)
-                && ways.iter().all(|ride| self.came.contains_key(ride))
+                && ways.iter().all(|&ride| kernel.has_in_traffic(ride))
         })
     }
 
@@ -289,7 +300,7 @@ impl SharedLanes {
         let mut all: BTreeSet<ZoneId> = asked.map(|(&zone, _)| zone).collect();
         all.extend(around.iter().chain(&asks));
         all.remove(&self.zone);
-        let gone = self.gone.iter().map(|gone| (gone.ride, gone.at));
+        let gone = self.gone.iter().map(|gone| (gone.ride, gone.now(now)));
         let mut rides: BTreeMap<ZoneId, Vec<(EntityId, OnLane)>> = BTreeMap::new();
         for (ride, at) in kernel.show_lanes().into_iter().chain(gone) {
             if let Some(zone) = kernel.behind_on_lane(&at) {
@@ -297,10 +308,7 @@ impl SharedLanes {
             }
         }
         for to in all {
-            let before = |gone: &&Gone| {
-                let redrawn = self.redrawn.is_some_and(|redrawn| gone.left < redrawn);
-                gone.to == to && gone.taken.is_none() && redrawn
-            };
+            let given = |gone: &&Gone| gone.given && kernel.owner_on_lane(&gone.at) == Some(to);
             let picture = Picture {
                 at: (self.server, now),
                 heard: self.pictures.get(&to).map(|picture| picture.at),
@@ -308,7 +316,7 @@ impl SharedLanes {
                 on_their_way: self
                     .gone
                     .iter()
-                    .filter(before)
+                    .filter(given)
                     .map(|gone| gone.ride)
                     .collect(),
                 after: self.after.clone(),
@@ -321,6 +329,17 @@ impl SharedLanes {
             };
             // One too large would hold thousands of rides. It is as if it was lost, and the rides wait.
             bus.send(Passing::Lanes(edge)).ok();
+        }
+    }
+}
+
+impl Gone {
+    /// Where it is at this tick, as far as this zone knows.
+    fn now(&self, tick: Tick) -> OnLane {
+        let waits = tick.0.saturating_sub(self.left.0) > SOON;
+        OnLane {
+            speed: if waits { 0.0 } else { self.at.speed },
+            ..self.at
         }
     }
 }
@@ -381,7 +400,7 @@ impl Picture {
 
 #[cfg(test)]
 mod tests {
-    use worldsim_core::Vec3;
+    use worldsim_core::{Record, Vec3};
 
     use super::*;
     use crate::{Body, OpenGround};
@@ -477,7 +496,14 @@ mod tests {
     #[test]
     fn a_ride_that_left_is_in_the_way_until_the_other_side_shows_what_became_of_it() {
         let mut lanes = server(3);
-        lanes.leaves(EntityId(1), NEXT, RIDE, Tick(18));
+        let gone = LetGo {
+            number: 0,
+            to: NEXT,
+            saved: Record::default(),
+            at: RIDE,
+            crosses: true,
+        };
+        lanes.leaves(EntityId(1), &gone, Tick(18));
         see(&mut lanes, (4, Tick(20)), Some((3, Tick(19))), &[]);
         assert_eq!(lanes.gone.len(), 1, "it is on its way");
         lanes.gone[0].taken = Some(Tick(22));
@@ -518,12 +544,12 @@ mod tests {
         let mut lanes = server(3);
         lanes.redraw(Tick(30));
         see(&mut lanes, (4, Tick(29)), None, &[]);
-        assert!(!lanes.is_settled(NEXT));
+        assert!(!lanes.is_settled(&ground(), NEXT));
         let mut later = picture((4, Tick(30)), None, &[]);
         later.on_their_way.push(EntityId(7));
         hear(&mut lanes, NEXT, &later);
-        assert!(!lanes.is_settled(NEXT));
-        lanes.comes(EntityId(7), Tick(31));
-        assert!(lanes.is_settled(NEXT));
+        assert!(!lanes.is_settled(&ground(), NEXT));
+        see(&mut lanes, (4, Tick(31)), None, &[]);
+        assert!(lanes.is_settled(&ground(), NEXT));
     }
 }

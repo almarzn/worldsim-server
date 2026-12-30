@@ -144,7 +144,7 @@ impl Passers {
                     Goer::Ride(saved, _) => {
                         // One that makes no sense here is no more, see `after`.
                         kernel.take_ride_in(id, &saved);
-                        self.lanes.comes(id, next);
+                        self.lanes.comes(id);
                         continue;
                     }
                 };
@@ -332,7 +332,13 @@ impl Passers {
         let Some(id) = self.leaving.remove(&ticket) else {
             return false;
         };
-        self.known.remove(&id);
+        // It may already be on its way back. What the store was asked about that still counts.
+        if let Some(known) = self.known.get_mut(&id) {
+            known.copy = Copy::None;
+            if known.asked.is_none() {
+                self.known.remove(&id);
+            }
+        }
         self.left.insert(id, now);
         true
     }
@@ -375,7 +381,7 @@ impl Passers {
     fn leave_lanes(&mut self, bus: &mut impl ZoneBus, kernel: &mut impl Kernel) {
         let tick = kernel.tick();
         for (id, gone) in kernel.leave_lanes() {
-            self.lanes.leaves(id, gone.to, gone.at, tick);
+            self.lanes.leaves(id, &gone, tick);
             let goer = Goer::Ride(gone.saved, self.lanes.server);
             self.send(bus, tick, (id, gone.to), goer);
         }

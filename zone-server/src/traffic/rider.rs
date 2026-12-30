@@ -32,6 +32,8 @@ pub(super) struct Rider {
     pub(super) held: bool,
     /// Its zone does not drive where it is, or not yet.
     pub(super) frozen: bool,
+    /// It came from another zone, and has not moved since.
+    pub(super) came: bool,
     pub(super) random: Random,
 }
 
@@ -50,6 +52,7 @@ impl Rider {
             booked: None,
             held: false,
             frozen: false,
+            came: false,
             random,
         }
     }
@@ -113,8 +116,13 @@ impl Rider {
             lane: self.route[0].0,
             rear: self.front - self.ride.length,
             front: self.front,
-            speed: self.speed,
+            speed: self.pace(),
         }
+    }
+
+    /// How fast it moves now. One that is frozen keeps its speed for later.
+    pub(super) fn pace(&self) -> f32 {
+        if self.frozen { 0.0 } else { self.speed }
     }
 
     /// From the start of the first lane to the start of the one at `index`, in meters.
@@ -185,7 +193,8 @@ impl Rider {
         let line = self.start_of(lanes, self.clear);
         let limit = line.min(decision.no_farther).max(self.front);
         let front = (self.front + decision.speed * TICK).min(limit);
-        self.speed = (front - self.front) / TICK;
+        // Rounding can take it past its top speed, which no zone would believe.
+        self.speed = ((front - self.front) / TICK).min(self.ride.top_speed);
         self.front = front;
         if let Some(index) = self.booked
             && self.front > self.start_of(lanes, index)

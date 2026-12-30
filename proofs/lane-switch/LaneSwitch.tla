@@ -8,9 +8,9 @@
 (* Design: with a new map, a zone freezes all its rides on a half that it   *)
 (* gave away, and hands them over at once. The zone that has the half now   *)
 (* moves nothing there before every zone around it has shown a picture made *)
-(* with that map, and before it has all rides that those pictures say were  *)
-(* sent. A ride that comes to a zone that no longer has its half is handed  *)
-(* on.                                                                      *)
+(* with that map, and before it has all rides that those pictures say are   *)
+(* on their way there, whoever they went to first. A ride that comes to a   *)
+(* zone that no longer has its half is handed on.                           *)
 (*                                                                          *)
 (* What must hold:                                                          *)
 (*  - Apart: two rides are never at the same place.                         *)
@@ -87,11 +87,12 @@ InTheWay(z, r) ==
 Without(z, r) == {g \in gone[z] : g.ride # r}
 
 \* Takes a ride out of the world of z and sends it.
+\* A gift is one that did not just cross the cut with the map that counts now: the zone may not wait for it at the cut.
 Send(z, rides, to, newMap, gift, front) ==
     /\ at' = [r \in All |-> IF r \in rides THEN "way" ELSE at[r]]
     /\ way' = [r \in All |-> IF r \in rides
                  THEN [from |-> z, server |-> server[z], to |-> to[r], map |-> newMap, gift |-> gift] ELSE way[r]]
-    /\ gone' = [gone EXCEPT ![z] = {g \in @ : g.ride \notin rides} \cup
+    /\ gone' = [gone EXCEPT ![z] = {[g EXCEPT !.gift = @ \/ newMap # map[z]] : g \in {g \in @ : g.ride \notin rides}} \cup
                  {[ride |-> r, front |-> front[r], to |-> to[r], gift |-> gift, taken |-> 0] : r \in rides}]
 
 Enter(z, r) ==
@@ -122,7 +123,7 @@ Drive(z, r) ==
 \* It came to a zone that no longer has its half.
 HandOn(z, r) ==
     /\ at[r] = "on" /\ by[r] = z /\ ~Has(z, Half(cell[r]))
-    /\ Send(z, {r}, [x \in {r} |-> Maps[map[z]][Half(cell[x])]], map[z], FALSE, cell)
+    /\ Send(z, {r}, [x \in {r} |-> Maps[map[z]][Half(cell[x])]], map[z], TRUE, cell)
     /\ UNCHANGED <<by, cell, map, server, waits, shut, pictures, seen, needs, open, crashes>>
 
 \* Every zone is done with the last map and with all rides that were sent before it, and has heard the server that each other zone has now.
@@ -147,12 +148,14 @@ Switch(z) ==
        /\ Send(z, rides, [r \in rides |-> Maps[new][Half(cell[r])]], new, TRUE, cell)
     /\ UNCHANGED <<by, cell, server, pictures, seen, needs, open, crashes>>
 
-\* All that others had on the halves that z got with this map is here, or known.
+\* All rides on the halves that z got with this map are here. Those that others had are in their pictures, whoever they went to first.
+\* Those that z gave away itself come back.
 Settle(z, m) ==
     /\ m \in waits[z]
     /\ \A y \in Others(z) :
         /\ WaitForAll => seen[z][y] # 0 /\ Newest(z, y).map >= m
-        /\ WaitForRides /\ seen[z][y] # 0 => \A g \in Newest(z, y).gifts : ~(g.to = z /\ at[g.ride] = "way" /\ way[g.ride].to = z)
+        /\ WaitForRides /\ seen[z][y] # 0 => \A g \in Newest(z, y).gifts : Has(z, g.half) => g.ride \in Mine(z)
+    /\ WaitForRides => \A g \in gone[z] : ~Has(z, Half(g.front))
     /\ waits' = [waits EXCEPT ![z] = @ \ {m}]
     /\ shut' = [shut EXCEPT ![z] = IF waits[z] = {m} THEN {} ELSE @]
     /\ UNCHANGED <<at, by, cell, way, map, server, gone, pictures, seen, needs, open, crashes>>
@@ -185,12 +188,14 @@ Answer(z, g) ==
 
 Show(z) ==
     /\ Len(pictures[z]) < MaxPictures
+    \* It hands them on in the same tick.
+    /\ \A r \in Mine(z) : Has(z, Half(cell[r]))
     /\ LET last == pictures[z][Len(pictures[z])]
            beyond == {[ride |-> r, front |-> cell[r]] : r \in {r \in Mine(z) : cell[r] > Cut}}
            left == {[ride |-> g.ride, front |-> g.front] : g \in {g \in gone[z] : g.front > Cut}}
            now == [map |-> map[z], server |-> server[z],
                    shows |-> beyond \cup (IF ShowGone THEN left ELSE {}),
-                   gifts |-> {[ride |-> g.ride, to |-> g.to] : g \in {g \in gone[z] : g.gift /\ g.taken = 0}},
+                   gifts |-> {[ride |-> g.ride, half |-> Half(g.front)] : g \in {g \in gone[z] : g.gift}},
                    \* The rides sent here that their zone need not show any more, as a picture of it made after it heard that is here.
                    frees |-> UNION {{[ride |-> g.ride, of |-> y] : g \in {g \in gone[y] : g.to = z /\ g.taken # 0 /\ seen[z][y] >= g.taken}} : y \in Others(z)},
                    needs |-> needs[z],
@@ -274,6 +279,15 @@ There(r) ==
 Apart == \A one, other \in All :
     one # other /\ There(one) /\ There(other) => Covers(cell[one]) \cap Covers(cell[other]) = {}
 
+\* A zone that drives on a half knows every ride there, but for those that have just crossed the cut: they are behind all others.
+\* Else it could let someone behind one of them go first at the junction, and neither would ever move again.
+KnowsAll == crashes = 0 => \A z \in Zones, r \in All :
+    /\ at[r] \in {"on", "way"} /\ Has(z, Half(cell[r])) /\ Half(cell[r]) \notin shut[z]
+    /\ \A y \in Others(z) : map[y] = map[z]
+    => \/ at[r] = "on" /\ by[r] = z
+       \/ /\ at[r] = "way" /\ way[r].to = z /\ ~way[r].gift
+          /\ \A m \in way[r].map..map[z] : Maps[m][Half(cell[r])] = z
+
 NoneLost == crashes = 0 => \A r \in All : at[r] = "out" => cell[r] = Last
 
 GetsThere == \A r \in All : (at[r] = "on") ~> (at[r] = "out")
@@ -288,6 +302,7 @@ FirstHalf == <<<<1, 3>>, <<2, 3>>>>
 Merge == <<<<1, 2>>, <<1, 1>>>>
 Split == <<<<1, 1>>, <<1, 2>>>>
 Both == <<<<1, 2>>, <<2, 1>>>>
-BackAgain == <<<<1, 2>>, <<1, 3>>, <<1, 2>>>>
+BackAgain == <<<<1, 2>>, <<1, 1>>, <<1, 2>>>>
+Through == <<<<1, 2>>, <<1, 3>>, <<1, 2>>>>
 OnAndOn == <<<<1, 1>>, <<1, 2>>, <<1, 3>>>>
 =============================================================================

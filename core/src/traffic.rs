@@ -58,6 +58,11 @@ pub trait Traffic: Send {
         None
     }
 
+    /// The zone that has this place.
+    fn owner(&self, _at: &OnLane) -> Option<ZoneId> {
+        None
+    }
+
     /// The rides that this zone does not drive, on the lanes that lead away from it, until the next call. Rides leave only
     /// for a zone that is `open`, and before the first call none is.
     fn see(&mut self, _open: &BTreeSet<ZoneId>, _rides: Vec<OnLane>) {}
@@ -71,6 +76,8 @@ pub struct LetGo {
     pub saved: Record,
     /// Where it is: in the way of those behind it until the other zone shows it.
     pub at: OnLane,
+    /// Whether it has just got to where the other zone drives, so that it is behind all others there.
+    pub crosses: bool,
 }
 
 /// A ride on a lane, in meters from the start of the lane.

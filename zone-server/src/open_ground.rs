@@ -240,6 +240,10 @@ impl Kernel for OpenGround {
         None
     }
 
+    fn owner_on_lane(&self, _: &OnLane) -> Option<ZoneId> {
+        None
+    }
+
     fn see_lanes(&mut self, _: &BTreeSet<ZoneId>, _: Vec<(EntityId, OnLane)>) {}
 
     fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)> {

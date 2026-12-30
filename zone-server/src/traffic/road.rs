@@ -51,7 +51,7 @@ impl Road {
                     front: rider.front - start,
                     rear: rider.front - rider.ride.length - start,
                     rider: number,
-                    speed: rider.speed,
+                    speed: rider.pace(),
                 });
                 start += lanes.lane(lane).length();
                 if rider.front <= start {
