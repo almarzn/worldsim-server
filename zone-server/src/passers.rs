@@ -33,6 +33,8 @@ pub(crate) struct Passers {
     /// The hits that the characters of this zone took from others.
     taken: BTreeMap<EntityId, Taken>,
     pub(crate) lanes: SharedLanes,
+    /// Rides from servers that this one has not heard yet, or that have not heard it.
+    later: Vec<(ZoneId, Crossing, Delivery)>,
 }
 
 #[derive(Default)]
@@ -83,6 +85,7 @@ impl Passers {
             errands: Vec::new(),
             taken: BTreeMap::new(),
             lanes: SharedLanes::new(zone),
+            later: Vec::new(),
         }
     }
 
@@ -116,8 +119,21 @@ impl Passers {
         Err(!elsewhere)
     }
 
-    /// Before the tick `next`: puts those that arrived in the world.
-    pub(crate) fn before(&mut self, kernel: &mut impl Kernel, next: Tick) {
+    /// Before the tick `next`: gives away the rides on ground that has just gone to other zones, and puts those that
+    /// arrived in the world.
+    pub(crate) fn before(
+        &mut self,
+        (bus, store): (&mut impl ZoneBus, &mut impl Store),
+        kernel: &mut impl Kernel,
+        next: Tick,
+    ) {
+        if self.lanes.is_redrawn_at(next) {
+            self.leave_lanes(bus, kernel);
+        }
+        self.lanes.see(kernel, next);
+        for (from, crossing, delivery) in std::mem::take(&mut self.later) {
+            self.receive((&mut *bus, &mut *store), (from, crossing), delivery);
+        }
         for (&id, known) in &mut self.known {
             if let Copy::Arriving(_, shown) = &known.copy
                 && *shown < next
@@ -128,6 +144,7 @@ impl Passers {
                     Goer::Ride(saved, _) => {
                         // One that makes no sense here is no more, see `after`.
                         kernel.take_ride_in(id, &saved);
+                        self.lanes.comes(id, next);
                         continue;
                     }
                 };
@@ -175,7 +192,13 @@ impl Passers {
         }
         match self.takes(from, &crossing.goer) {
             Takes::Now => {}
-            Takes::Later => return,
+            Takes::Later => {
+                let same = |other: &(ZoneId, Crossing, Delivery)| other.1.entity == crossing.entity;
+                // The bus sends it again until it has an answer.
+                self.later.retain(|other| !same(other));
+                self.later.push((from, crossing, delivery));
+                return;
+            }
             Takes::Never => {
                 bus.acknowledge(delivery);
                 return;
@@ -346,8 +369,13 @@ impl Passers {
                 left += 1;
             }
         }
+        self.leave_lanes(bus, kernel);
+    }
+
+    fn leave_lanes(&mut self, bus: &mut impl ZoneBus, kernel: &mut impl Kernel) {
+        let tick = kernel.tick();
         for (id, gone) in kernel.leave_lanes() {
-            self.lanes.leaves(id, gone.to, gone.at);
+            self.lanes.leaves(id, gone.to, gone.at, tick);
             let goer = Goer::Ride(gone.saved, self.lanes.server);
             self.send(bus, tick, (id, gone.to), goer);
         }

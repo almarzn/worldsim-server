@@ -149,6 +149,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
     /// goes to its new zone, a few in each tick. Call it before [`before`](Self::before), and tell the kernel too.
     pub fn redraw(&mut self, layout: Box<dyn ZoneLayout>, now: Tick) {
         self.ground.redraw(layout, now);
+        self.passers.lanes.redraw(now);
     }
 
     /// Tells the coordinator how much work the zone is. Losing it is harmless: the next one comes in a second.
@@ -217,7 +218,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
             }
         }
-        self.passers.before(kernel, next);
+        self.passers
+            .before((&mut self.bus, &mut self.store), kernel, next);
         self.rides.before(kernel, next);
         let mut asked = 0;
         inputs.retain(|input| self.lets_in(kernel, next, input, &mut asked));
@@ -306,7 +308,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                 }
             }
             ZoneNews::Passing(Passing::Ghosts(edge)) => self.see(kernel, &edge),
-            ZoneNews::Passing(Passing::Lanes(edge)) => self.passers.lanes.see(&edge),
+            ZoneNews::Passing(Passing::Lanes(edge)) => self.passers.lanes.hear(&edge),
             ZoneNews::Acknowledged(ticket) => {
                 if self.hits.acknowledged(ticket).is_some() {
                     return;

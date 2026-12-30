@@ -37,13 +37,50 @@ struct Way {
 }
 
 impl Junctions {
-    pub(super) fn new(leaves: Vec<bool>) -> Self {
-        let lanes = leaves.len();
+    pub(super) fn new(lanes: usize) -> Self {
         Self {
             held: vec![0; lanes],
             kept: vec![Kept::default(); lanes],
-            leaves,
+            leaves: vec![false; lanes],
         }
+    }
+
+    /// `leaves` says for each lane whether it leads to where this zone does not drive now.
+    pub(super) fn part(&mut self, leaves: Vec<bool>) {
+        self.leaves = leaves;
+    }
+
+    /// A ride came with the turns that it holds.
+    pub(super) fn take_in(&mut self, lanes: &Lanes, rider: &Rider) {
+        for &lane in rider.route.iter().take(rider.clear) {
+            if lanes.lane(lane).is_turn() {
+                self.held[lane.0 as usize] += 1;
+            }
+        }
+        if let Some(index) = rider.booked {
+            self.keep(rider.route[index], &rider.ride);
+        }
+    }
+
+    /// Takes back what a ride may drive on, but for the first `clear` lanes of its route.
+    pub(super) fn take_back(&mut self, lanes: &Lanes, rider: &mut Rider, clear: usize) {
+        for &lane in rider.route.iter().take(rider.clear).skip(clear) {
+            if lanes.lane(lane).is_turn() {
+                self.release(lane);
+            }
+        }
+        if let Some(index) = rider.booked.filter(|&index| index >= clear) {
+            self.arrive(rider.route[index], &rider.ride);
+            rider.booked = None;
+        }
+        rider.clear = rider.clear.min(clear);
+        rider.forget_the_rest();
+    }
+
+    fn keep(&mut self, lane: LaneId, ride: &Ride) {
+        let kept = &mut self.kept[lane.0 as usize];
+        kept.rides += 1;
+        kept.meters += ride.length + STANDSTILL;
     }
 
     pub(super) fn release(&mut self, turn: LaneId) {
@@ -66,6 +103,7 @@ impl Junctions {
             .filter(|&number| {
                 let rider = &riders[number];
                 !rider.held
+                    && !rider.frozen
                     && rider.clear < rider.route.len()
                     && !self.leave(rider, (0, rider.clear))
                     && rider.start_of(lanes, rider.clear) - rider.front <= driving::asks_from(rider)
@@ -116,9 +154,7 @@ impl Junctions {
         if let Some(index) = rider.booked {
             self.arrive(rider.route[index], &rider.ride);
         }
-        let kept = &mut self.kept[rider.route[way.entry].0 as usize];
-        kept.rides += 1;
-        kept.meters += rider.ride.length + STANDSTILL;
+        self.keep(rider.route[way.entry], &rider.ride);
         rider.booked = Some(way.entry);
         rider.clear = way.last + 1;
         rider.clear_the_rest(lanes);

@@ -1,6 +1,11 @@
 //! The players, the characters and the rides of one zone, one tick at a time.
 
-use std::{collections::BTreeMap, io, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 use worldsim_core::{
     Board, Driving, EntityId, EntityState, Errand, Health, KindId, LetGo, Motion, Obstacle, OnLane,
@@ -253,7 +258,10 @@ impl Kernel for Simulation {
         if let Some(start) = area.start {
             self.places.move_to(start);
         }
-        self.parked.redraw(area.owns.clone(), self.tick);
+        self.parked.redraw(area.owns(), self.tick);
+        if let Some(traffic) = &mut self.traffic {
+            traffic.redraw(area.owner.as_ref());
+        }
         if let Some(inhabitants) = &mut self.inhabitants {
             inhabitants.redraw(&self.world, self.body, area);
         }
@@ -356,14 +364,34 @@ impl Kernel for Simulation {
         traffic.map_or_else(Vec::new, |traffic| traffic.zones())
     }
 
-    fn show_lanes(&self, zone: ZoneId) -> Vec<OnLane> {
+    fn unsettled_lanes(&self) -> Vec<ZoneId> {
         let traffic = self.traffic.as_ref();
-        traffic.map_or_else(Vec::new, |traffic| traffic.show(zone))
+        traffic.map_or_else(Vec::new, |traffic| traffic.unsettled())
     }
 
-    fn see_lanes(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>) {
+    fn settle_lanes(&mut self) {
         if let Some(traffic) = &mut self.traffic {
-            traffic.see(zone, open, rides);
+            traffic.settle();
+        }
+    }
+
+    fn show_lanes(&self) -> Vec<(EntityId, OnLane)> {
+        let traffic = self.traffic.as_ref();
+        let rides = traffic.map_or_else(Vec::new, |traffic| traffic.show());
+        let id = |(number, at): (usize, OnLane)| (self.in_traffic[number], at);
+        rides.into_iter().map(id).collect()
+    }
+
+    fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId> {
+        self.traffic.as_ref()?.behind(at)
+    }
+
+    fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, mut rides: Vec<(EntityId, OnLane)>) {
+        // Others still show those that have just come here.
+        let own: BTreeSet<EntityId> = self.in_traffic.iter().copied().collect();
+        rides.retain(|(id, _)| !own.contains(id));
+        if let Some(traffic) = &mut self.traffic {
+            traffic.see(open, rides.into_iter().map(|(_, at)| at).collect());
         }
     }
 
@@ -371,7 +399,12 @@ impl Kernel for Simulation {
         let Some(traffic) = &mut self.traffic else {
             return Vec::new();
         };
-        let gone = traffic.let_go();
+        let mut gone = traffic.let_go();
+        for one in &mut gone {
+            one.saved = worldsim_core::Record::default()
+                .with(1, &one.saved)
+                .with(2, &self.slides.save(one.number));
+        }
         let numbers: Vec<usize> = gone.iter().map(|one| one.number).collect();
         self.slides.move_up(&numbers);
         let ids: Vec<EntityId> = numbers.iter().map(|&one| self.in_traffic[one]).collect();
@@ -383,8 +416,13 @@ impl Kernel for Simulation {
 
     fn take_ride_in(&mut self, ride: EntityId, saved: &worldsim_core::Record) {
         if let (Some(traffic), Some(inhabitants)) = (&mut self.traffic, &self.inhabitants)
-            && traffic.take_in(inhabitants.universe.as_ref(), saved)
+            && let Some(on_lane) = saved.get(1)
+            && traffic.take_in(inhabitants.universe.as_ref(), &on_lane)
         {
+            if let Some(slide) = saved.get(2) {
+                let number = self.in_traffic.len();
+                self.slides.resume(traffic.as_mut(), number, &slide);
+            }
             self.in_traffic.push(ride);
             drop(self.others.take(ride));
         }

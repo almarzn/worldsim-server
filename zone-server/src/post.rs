@@ -312,7 +312,11 @@ impl Post {
             let next = map.map(|map| {
                 let characters = map.characters(zone);
                 let area = Area {
-                    owns: owns(&map, zone),
+                    zone,
+                    owner: {
+                        let map = map.clone();
+                        Arc::new(move |place| map.cells.owner(place))
+                    },
                     start: start_in(&lanes, door, &map.cells, zone),
                     characters: usize::try_from(characters).unwrap_or(usize::MAX),
                 };

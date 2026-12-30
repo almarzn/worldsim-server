@@ -1,6 +1,6 @@
 //! Flat ground without an end, where only players walk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use worldsim_core::{
     EntityId, EntityState, Errand, Health, KindId, Lean, LetGo, OnLane, Record, ShotNumber,
@@ -226,11 +226,21 @@ impl Kernel for OpenGround {
         Vec::new()
     }
 
-    fn show_lanes(&self, _: ZoneId) -> Vec<OnLane> {
+    fn unsettled_lanes(&self) -> Vec<ZoneId> {
         Vec::new()
     }
 
-    fn see_lanes(&mut self, _: ZoneId, _: bool, _: Vec<OnLane>) {}
+    fn settle_lanes(&mut self) {}
+
+    fn show_lanes(&self) -> Vec<(EntityId, OnLane)> {
+        Vec::new()
+    }
+
+    fn behind_on_lane(&self, _: &OnLane) -> Option<ZoneId> {
+        None
+    }
+
+    fn see_lanes(&mut self, _: &BTreeSet<ZoneId>, _: Vec<(EntityId, OnLane)>) {}
 
     fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)> {
         Vec::new()

@@ -1,6 +1,6 @@
 //! What the zone server asks of whatever moves its entities.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use worldsim_core::{
     EntityId, EntityState, Errand, LetGo, OnLane, Record, Tick, Universe, Vec3, ZoneId,
@@ -19,14 +19,24 @@ pub enum Wanted {
 /// Whether a position is on the ground of a zone.
 pub type Owns = Arc<dyn Fn(Vec3) -> bool + Send + Sync>;
 
+/// The zone on whose ground a position is.
+pub type Owner = Arc<dyn Fn(Vec3) -> ZoneId + Send + Sync>;
+
 /// What a zone has of the world, from one map to the next.
 pub struct Area {
-    /// Whether a position is in it.
-    pub owns: Owns,
+    pub zone: ZoneId,
+    pub owner: Owner,
     /// Where entities appear. `None` if there is no place for it, and then no character does.
     pub start: Option<Vec3>,
     /// How many characters live in it.
     pub characters: usize,
+}
+
+impl Area {
+    pub(crate) fn owns(&self) -> Owns {
+        let (zone, owner) = (self.zone, self.owner.clone());
+        Arc::new(move |position| owner(position) == zone)
+    }
 }
 
 /// The entities of a zone, one tick at a time. [`crate::Server`] tells the gateways about them, and [`crate::Link`] the
@@ -65,11 +75,20 @@ pub trait Kernel {
     /// The zones that share lanes with this one.
     fn lane_zones(&self) -> Vec<ZoneId>;
 
-    /// [`worldsim_core::Traffic::show`].
-    fn show_lanes(&self, zone: ZoneId) -> Vec<OnLane>;
+    /// [`worldsim_core::Traffic::unsettled`].
+    fn unsettled_lanes(&self) -> Vec<ZoneId>;
 
-    /// [`worldsim_core::Traffic::see`].
-    fn see_lanes(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>);
+    /// [`worldsim_core::Traffic::settle`].
+    fn settle_lanes(&mut self);
+
+    /// [`worldsim_core::Traffic::show`].
+    fn show_lanes(&self) -> Vec<(EntityId, OnLane)>;
+
+    /// [`worldsim_core::Traffic::behind`].
+    fn behind_on_lane(&self, at: &OnLane) -> Option<ZoneId>;
+
+    /// [`worldsim_core::Traffic::see`]. Those that are here do not count.
+    fn see_lanes(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<(EntityId, OnLane)>);
 
     /// Takes out the rides of the traffic that go on in another zone.
     fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)>;

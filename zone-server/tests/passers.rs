@@ -238,7 +238,8 @@ impl Game {
             if let Some((border, kernel)) = running {
                 border.redraw(Box::new(map), Tick(self.now + 1));
                 kernel.redraw(Area {
-                    owns: Arc::new(move |at| map.owner(at) == zone),
+                    zone,
+                    owner: Arc::new(move |at| map.owner(at)),
                     start: Some(Vec3::new(if zone == WEST { -80.0 } else { 20.0 }, 0.0, 0.0)),
                     characters: own[zone.0 as usize],
                 });
@@ -432,7 +433,8 @@ fn a_zone_makes_as_many_characters_as_its_map_says() {
     for characters in [9, 2, 0, 4] {
         let before = zone.characters();
         zone.redraw(Area {
-            owns: Arc::new(|_| true),
+            zone: WEST,
+            owner: Arc::new(|_| WEST),
             start: Some(Vec3::default()),
             characters,
         });

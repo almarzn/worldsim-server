@@ -260,7 +260,8 @@ impl Game {
             if let Some((border, kernel)) = running {
                 border.redraw(Box::new(map), Tick(self.now + 1));
                 kernel.redraw(Area {
-                    owns: Arc::new(move |at| map.owner(at) == zone),
+                    zone,
+                    owner: Arc::new(move |at| map.owner(at)),
                     start: Some(self.starts[zone.0 as usize]),
                     characters: 0,
                 });

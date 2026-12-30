@@ -276,7 +276,8 @@ impl<K: Kernel> Town<K> {
                 *map = Strips::read(&next);
                 border.redraw(Box::new(*map), tick);
                 kernel.redraw(Area {
-                    owns: Arc::new(|_| true),
+                    zone: ZoneId(0),
+                    owner: Arc::new(|_| ZoneId(0)),
                     start: None,
                     characters: 0,
                 });

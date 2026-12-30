@@ -1,5 +1,7 @@
 //! What drives the rides of a zone. A universe may bring its own.
 
+use std::collections::BTreeSet;
+
 use crate::{KindId, Lean, Record, Ride, Universe, Vec3, ZoneId};
 
 /// The rides of one zone. The zone server gives them their IDs. The same calls give the same states (rule 23).
@@ -24,6 +26,18 @@ pub trait Traffic: Send {
         Vec::new()
     }
 
+    /// Another map of the zones counts, and `owner` says whose ground a point is by it. The zone drives nothing where it
+    /// has just got to before [`Traffic::settle`], and [`Traffic::let_go`] gives away whoever is where it no longer drives.
+    fn redraw(&mut self, _owner: &dyn Fn(Vec3) -> ZoneId) {}
+
+    /// The zones that can have rides where this one does not drive yet, or next to it. Empty once it drives everywhere.
+    fn unsettled(&self) -> Vec<ZoneId> {
+        Vec::new()
+    }
+
+    /// Every ride that was there has come, and [`Traffic::see`] has told of those next to it.
+    fn settle(&mut self) {}
+
     /// Takes in a ride that another zone gave away, after all others. False if it makes no sense here.
     fn take_in(&mut self, _universe: &dyn Universe, _saved: &Record) -> bool {
         false
@@ -34,14 +48,19 @@ pub trait Traffic: Send {
         Vec::new()
     }
 
-    /// The rides on the lanes that come here from `zone`, for [`Traffic::see`] there.
-    fn show(&self, _zone: ZoneId) -> Vec<OnLane> {
+    /// The rides on the lanes that come from other zones, each with its place in [`Traffic::states`].
+    fn show(&self) -> Vec<(usize, OnLane)> {
         Vec::new()
     }
 
-    /// What the other `zone` shows of the lanes that lead there, until the next call. Rides go there only if it is `open`,
-    /// and before the first call it is not.
-    fn see(&mut self, _zone: ZoneId, _open: bool, _rides: Vec<OnLane>) {}
+    /// The zone whose rides come up behind a ride at this place, if it is on a lane that comes from another part.
+    fn behind(&self, _at: &OnLane) -> Option<ZoneId> {
+        None
+    }
+
+    /// The rides that this zone does not drive, on the lanes that lead away from it, until the next call. Rides leave only
+    /// for a zone that is `open`, and before the first call none is.
+    fn see(&mut self, _open: &BTreeSet<ZoneId>, _rides: Vec<OnLane>) {}
 }
 
 /// A ride that goes on in another zone.

@@ -40,6 +40,18 @@ message Lanes {
   // The newest of these that it had from the other zone.
   optional Moment heard = 2;
   repeated OnLane rides = 3;
+  // The rides that left for the other zone before the map that counts now, as long as it has not said that it has them.
+  repeated uint64 on_their_way = 4;
+  // This one shows no ride any more that those did. Until they are here, the last one counts.
+  repeated Seen after = 5;
+  // Whether the other zone must answer even if no lane leads from one to the other.
+  bool asks = 6;
+}
+
+// A picture that another zone made.
+message Seen {
+  uint32 zone = 1;
+  Moment at = 2;
 }
 
 // A tick of one server. Each new server has a higher number.
@@ -54,6 +66,7 @@ message OnLane {
   float rear = 2;
   float front = 3;
   float speed = 4;
+  uint64 ride = 5;
 }
 
 // A ride that changes zone alone, in place of a handover: the ground of its place has gone to the other zone.

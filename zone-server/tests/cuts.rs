@@ -63,15 +63,20 @@ fn each_junction_is_whole_in_one_zone() {
 }
 
 #[test]
-fn a_lane_is_cut_where_it_goes_from_one_zone_to_the_other() {
+fn a_lane_is_cut_in_its_middle_whatever_the_map() {
     let lanes = grid(4, &[200.0]);
-    let cuts = Cuts::new(&lanes, quarters);
-    for (id, lane) in (0..).map(LaneId).zip(lanes.iter()) {
-        if let Part::Cut(from, along, to) = cuts.part(id) {
-            assert_eq!(quarters(lane.at(along - 1.0)), from);
-            assert_eq!(quarters(lane.at(along)), to);
+    let mut cut = BTreeSet::new();
+    for (east, north) in [(7.0, 3.0), (-150.0, 90.0), (210.0, -160.0)] {
+        let owner = |at: Vec3| ZoneId(u32::from(at.x >= east) + 2 * u32::from(at.y >= north));
+        let cuts = Cuts::new(&lanes, owner);
+        for (id, lane) in (0..).map(LaneId).zip(lanes.iter()) {
+            if let Part::Cut(_, along, _) = cuts.part(id) {
+                assert!((along - lane.length() / 2.0).abs() < 0.01);
+                cut.insert(id);
+            }
         }
     }
+    assert!(cut.len() > 16, "each map cuts others");
 }
 
 #[test]
