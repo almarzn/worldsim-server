@@ -19,7 +19,7 @@
 (*                                                                          *)
 (* Taken for granted, and checked in handover/: a handover arrives in the   *)
 (* end, and only once. So it is one step here, and its answer another.      *)
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
     Zones,
@@ -69,7 +69,7 @@ Init ==
     /\ map = [z \in Zones |-> 1] /\ server = [z \in Zones |-> 1]
     /\ waits = [z \in Zones |-> {}] /\ shut = [z \in Zones |-> {}] /\ gone = [z \in Zones |-> {}]
     /\ pictures = [z \in Zones |-> <<[map |-> 1, server |-> 1, shows |-> {}, gifts |-> {},
-                                      after |-> [y \in Zones |-> 0], needs |-> [y \in Zones |-> 0], hears |-> [y \in Zones |-> 1]]>>]
+                                      frees |-> {}, needs |-> [y \in Zones |-> 0], hears |-> [y \in Zones |-> 1]]>>]
     /\ seen = [z \in Zones |-> [y \in Zones |-> 1]]
     /\ needs = [z \in Zones |-> [y \in Zones |-> 0]]
     /\ open = [z \in Zones |-> Zones]
@@ -191,13 +191,13 @@ Show(z) ==
            now == [map |-> map[z], server |-> server[z],
                    shows |-> beyond \cup (IF ShowGone THEN left ELSE {}),
                    gifts |-> {[ride |-> g.ride, to |-> g.to] : g \in {g \in gone[z] : g.gift /\ g.taken = 0}},
-                   after |-> seen[z],
+                   \* The rides sent here that their zone need not show any more, as a picture of it made after it heard that is here.
+                   frees |-> UNION {{[ride |-> g.ride, of |-> y] : g \in {g \in gone[y] : g.to = z /\ g.taken # 0 /\ seen[z][y] >= g.taken}} : y \in Others(z)},
                    needs |-> needs[z],
                    hears |-> [y \in Zones |-> IF y = z THEN 0 ELSE IF seen[z][y] = 0 THEN last.hears[y] ELSE Newest(z, y).server]]
        IN
-       /\ \/ [now EXCEPT !.after = last.after, !.needs = last.needs] # last
+       /\ \/ [now EXCEPT !.needs = last.needs] # last
           \/ \E g \in gone[z] : g.taken > Len(pictures[z])
-          \/ \E y \in Others(z) : \E g \in gone[y] : g.to = z /\ g.taken > last.after[y] /\ seen[z][y] >= g.taken
        /\ pictures' = [pictures EXCEPT ![z] = Append(@, now)]
     /\ UNCHANGED <<at, by, cell, way, map, server, waits, shut, gone, seen, needs, open, crashes>>
 
@@ -209,14 +209,14 @@ See(z, y, n) ==
            now == [seen EXCEPT ![z][y] = n]
            \* Nobody goes by those before this one any more.
            drop == Below(Min({now[x][y] : x \in Others(y)}), 1)
-           kept == {g \in gone[z] : ~(g.to = y /\ g.taken # 0 /\ one.after[z] >= g.taken)}
+           kept == {g \in gone[z] : ~(g.to = y /\ g.taken # 0 /\ [ride |-> g.ride, of |-> z] \in one.frees)}
            shift(g) == [g EXCEPT !.taken = IF @ = 0 THEN 0 ELSE IF @ > drop THEN @ - drop ELSE 1]
        IN
        /\ InOrder => \A x \in Zones \ {y, z} : one.needs[x] <= seen[z][x]
        /\ seen' = [x \in Zones |-> [now[x] EXCEPT ![y] = Below(@, IF x = y THEN 0 ELSE drop)]]
        /\ pictures' = [x \in Zones |->
             LET list == IF x = y THEN SubSeq(pictures[y], drop + 1, Len(pictures[y])) ELSE pictures[x]
-            IN [i \in 1..Len(list) |-> [list[i] EXCEPT !.after[y] = Below(@, drop), !.needs[y] = Below(@, drop)]]]
+            IN [i \in 1..Len(list) |-> [list[i] EXCEPT !.needs[y] = Below(@, drop)]]]
        /\ gone' = [x \in Zones |-> IF x = z THEN kept ELSE IF x = y THEN {shift(g) : g \in gone[y]} ELSE gone[x]]
        /\ needs' = [x \in Zones |-> [needs[x] EXCEPT ![y] =
             Below(IF x = z /\ kept # gone[z] THEN n ELSE @, drop)]]
@@ -277,6 +277,9 @@ Apart == \A one, other \in All :
 NoneLost == crashes = 0 => \A r \in All : at[r] = "out" => cell[r] = Last
 
 GetsThere == \A r \in All : (at[r] = "on") ~> (at[r] = "out")
+
+\* It changes nothing which ride is which.
+Alike == Permutations(Rides)
 
 -----------------------------------------------------------------------------
 \* The scenes, each with the zone of either half.

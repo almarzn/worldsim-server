@@ -165,8 +165,14 @@ pub trait Traffic {
     fn let_go(&mut self) -> Vec<LetGo>;                     // those that go on in another zone
     fn take_in(&mut self, universe: &dyn Universe, saved: &Record) -> bool;
     fn zones(&self) -> Vec<ZoneId>;                         // those that share lanes with this one
-    fn show(&self, zone: ZoneId) -> Vec<OnLane>;            // the rides on the lanes that come from there
-    fn see(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>); // those on the lanes that go there
+    fn show(&self) -> Vec<(usize, OnLane)>;                 // the rides on the lanes that come from there
+    fn behind(&self, at: &OnLane) -> Option<ZoneId>;        // whose rides come up behind one there
+    fn see(&mut self, open: &BTreeSet<ZoneId>, rides: Vec<OnLane>); // those on the lanes that go there
+
+    // And without these, the map of the zones must not change.
+    fn redraw(&mut self, owner: &dyn Fn(Vec3) -> ZoneId);   // drives nothing yet where it has just got to
+    fn unsettled(&self) -> Vec<ZoneId>;                     // the zones that can have rides there
+    fn settle(&mut self);                                   // all of them have come: it drives there too
 }
 
 pub struct Ability {
@@ -337,7 +343,7 @@ With several zones, the clock of the store is that counter. Each renewal of a le
 
 - **Characters keep their number.** The map says how many each zone has, and those of a cell are given along with it. For those 10 s, no character appears and none leaves because there are too many: else some would appear on one side while as many disappear on the other.
 - **A parked ride goes with the ground of its place**, and takes the place along, even if its server dies meanwhile. Only in the first two ticks or so, before the store has heard of a ride that nobody ever drove, does the ride go with its server. If the ride of a place is away when the ground changes hands, a new one takes the place, and the one that is away disappears once it is left, as any ride far from its zone.
-- **A car of the traffic stays with its server**, wherever the ground goes.
+- **A car of the traffic goes with its junction**, see [When the map changes](#when-the-map-changes).
 
 **If the coordinator dies**, zones keep their map and the game goes on. It holds nothing that another one cannot find again: the map is in the store, and the loads come again each second. A second coordinator is always waiting. It leads once the lease of the first one is over, after 5 s. Even two at once would do no harm, since the store takes one map at a time.
 
@@ -578,7 +584,7 @@ One bus, three branches of subjects. The message type always comes second, so a 
 | `edge.handover.12.13` | A group changing zone, with all its members. For a player, also the connection and the last input. For a ride, also the ticks of its last pushes, the pushes that wait for an answer, and the ticks of the last answers. Or one character alone, with its seed, its saved mind, its body, the hits that it took and what modules asked of it. Or one ride of the traffic, with the number of the server that it left | Must be acknowledged, sent again otherwise |
 | `edge.hit.12.13` | A shot that landed across the border | Must be acknowledged, sent again otherwise |
 | `edge.push.12.13` | What a crash does to a ride of the other zone, see [Crashes](#crashes) | Must be acknowledged, sent again otherwise |
-| `edge.lanes.12.13` | The rides on the lanes that lead from zone 13 to zone 12, and the newest such message that zone 12 had from there, 20 times per second | Plain NATS: losing one is harmless |
+| `edge.lanes.12.13` | The rides of zone 12 on the lanes that lead there from another zone, those that it handed over and that nobody has shown yet, and the newest such message that it had from zone 13 and from the others, 20 times per second | Plain NATS: losing one is harmless |
 | `control.load.12` | The load of a zone | Plain NATS |
 
 - Slow modules only listen to `world`. They never see a zone number.
@@ -764,9 +770,9 @@ The model is `proofs/driving`. How a ride changes zone is in [Crossing a border]
 
 ### The traffic of several zones
 
-The model is `proofs/lane`, and `zone-server/src/shared_lanes.rs` is its code.
+The models are `proofs/lane`, and `proofs/lane-switch` for a map that changes. `zone-server/src/shared_lanes.rs` is their code.
 
-**Each junction is whole in one zone.** Rides take turns at a junction without blocking each other because one server sees all who ask. So the line between two zones does not cut the traffic. A lane that leads from a junction of one zone to one of another is cut somewhere in between, at least 30 m after its start and 15 m before its end, and as near the line as that allows. A junction belongs to the zone with most of its ends, together with all those that lanes shorter than 45 m tie to it. Every zone works out the same cuts, from the same lanes and the same layout.
+**Each junction is whole in one zone.** Rides take turns at a junction without blocking each other because one server sees all who ask. So the line between two zones does not cut the traffic. A lane that leads from one junction to another is cut in its middle, or 30 m after its start if that is farther. Lanes shorter than 45 m have no cut, and tie the junctions at their ends together. A junction, or several that are tied, goes with its halves of the lanes around to the zone that owns the middle of its ends. Every zone works out the same, from the same lanes and the same map.
 
 **A ride crosses once its front passes the cut.** Its zone takes it out of the world and hands it over as it does a character, with its seed, its place, its speed and its random numbers, so it goes on as it would have. The next zone drives it once the store has written it down. After a crash, a new server makes new rides, so a record only keeps a second copy from coming in.
 
@@ -780,12 +786,28 @@ The model is `proofs/lane`, and `zone-server/src/shared_lanes.rs` is its code.
 
 When a zone has no server, the rides that lead there wait, and those behind them queue.
 
-**Limits.**
+#### When the map changes
+
+**No cut ever moves, only junctions change hands.** Each lane has its cut at the same place under every map, even while one zone has both halves. So the rules above still hold after a change, and only the junctions that changed hands need more:
+
+1. Before the first tick of the new map, a zone hands over every ride whose front is on a part that it lost, all at once. A ride takes along its way, the turns that it was granted, how long it has waited, and its slide if it has just crashed. Turns beyond a cut that now leads to another zone are taken back.
+2. The zone that gets a junction moves nothing there until it has a picture made under the new map from each zone that had or has something there or next to it, and every ride that those pictures say is on its way.
+3. A ride that reaches a zone after that zone has lost the junction is handed on.
+
+With more than two zones, two more precautions are needed, and the model shows what goes wrong without each:
+
+- A zone shows the rides that it handed over to everyone behind them, not only to the zone where they go. Else a third zone would see an empty place meanwhile.
+- A zone stops showing such a ride because of a picture of the next zone. Its own next picture counts only for those who have that picture too. Until then, they go by the one before.
+
+On a good network, a ride is out of the world for 3 ticks when its junction changes hands, the same as when it crosses a cut.
+
+#### Limits of the traffic of several zones
 
 - A ride longer than 13 m has no room at a cut, so with several zones the traffic has none.
-- A ride brakes before a cut as if it had to stop at the end of that lane, because only the next zone can grant it the junction there.
-- Where many short lanes follow each other, a zone drives rides on the ground of another. It sees the people there only within 150 m of its own ground, and those farther away are run through without harm.
+- A ride brakes before a cut that leads to another zone as if it had to stop at the end of that lane, because only the next zone can grant it the junction there.
+- A zone drives some rides on the ground of another. It sees the people there only within 150 m of its own ground, and those farther away are run through without harm. On the lanes of Montpellier with zones of 1 km, 8% of the length is on the ground of another zone, and 217 lanes out of 95,115 go farther than 150 m from the ground of their zone.
 - Each zone makes `--traffic` rides when it starts, and nothing evens out their number later.
+- If a server dies within seconds of a new map, two rides can be at one place for a while, because the new server knows nothing of those that were on their way. They drive apart, and nobody gets stuck.
 
 ### Crashes
 
@@ -1048,6 +1070,7 @@ Nineteen designs are already checked:
 | Crash of two rides | One contact never pushes a ride twice, no ride is pushed alone, and every contact ends, even when messages are lost, repeated or late, or when a ride changes zone. The model has no clock: for it, a push that takes 1 s or more was dealt with. When the server that decides dies, two limits are accepted, and one more when the other server dies, see [Crashes](#crashes) | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
 | Pile-up | When several rides run into one ride of another zone, every push counts once, and none undoes another. A zone does not decide a crash that a push it knows of has ended | 2 rides that push: 2 crashes and 1 change of zone, or 2 crashes and 1 crash of the other server, or 3 crashes in one zone |
 | Traffic on a shared lane | Two rides are never at the same place on a lane that two zones share, even when each sees the rides of the other late, messages arrive in another order or not at all, and both servers die. A ride that enters the lane gets to its end, unless a server that drives it dies | 2 rides that cross, 1 that a new server places, 1 crash of each server |
+| Traffic when the map changes | Two rides are never at the same place on a lane while its halves go from one zone to another, even when each zone gets there at another moment and sees the others late. A ride gets to the end of the lane. If a server dies once everyone is done with the last map, or while the map changes, nobody gets stuck. In the second case two rides can be at one place, which is accepted | 2 rides that cross, 4 places, 1 change of map. With 2 zones: one half given, both exchanged, and 1 crash. With 3 zones: either half given |
 | Ride that crosses | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
 | Choosing a state | A transition leads where it says. Scores leave alone the states that its sequence goes through, and choose again there once it is over. A state that still runs does not start over. A finished state is replaced at the next step, unless something else leads elsewhere, a better state further up wins, or a sequence that crosses it is not over. A better state wins, unless a sequence keeps the active one. The character always does something if anything is open, and settles while nothing changes around it and no task ends | A tree with two groups that take the best score, one inside the other, and events. A tree with one group, events on two levels and two conditions. 11 sets of closed states, one event or condition at a time |
 | Interrupting a character | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits. It leads once, unless its sequence was cut or failed. A brief pause does not start it again. Once it has stopped, the character is not busy with it any more. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step |

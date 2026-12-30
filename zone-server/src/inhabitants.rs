@@ -335,7 +335,7 @@ impl Inhabitants {
     }
 
     /// The zone has another area from now on, with as many characters as it says.
-    pub(crate) fn redraw(&mut self, world: &World, body: Body, area: Area) {
+    pub(crate) fn redraw(&mut self, world: &World, body: Body, area: &Area) {
         self.suits = area.owns();
         self.own = area.characters;
         self.settles = self.lived + CEDES_FOR;

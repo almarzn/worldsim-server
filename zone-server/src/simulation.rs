@@ -263,7 +263,7 @@ impl Kernel for Simulation {
             traffic.redraw(area.owner.as_ref());
         }
         if let Some(inhabitants) = &mut self.inhabitants {
-            inhabitants.redraw(&self.world, self.body, area);
+            inhabitants.redraw(&self.world, self.body, &area);
         }
     }
 
