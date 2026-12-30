@@ -8,6 +8,7 @@ use async_nats::{
         self,
         context::CreateKeyValueError,
         kv::{Config, Entry, Operation, Store as Bucket},
+        stream::LastRawMessageErrorKind,
     },
 };
 use futures_util::StreamExt;
@@ -20,12 +21,15 @@ use tokio::{
 use worldsim_core::{EntityId, ZoneId};
 
 use crate::{
-    Answer, Epoch, LEASE_LASTS, Question, RENEW_EVERY, Record, Store, Verdict, load, save, take,
+    Answer, Drawn, Epoch, LEASE_LASTS, Question, RENEW_EVERY, Record, Store, Verdict, drawn, load,
+    save, take,
 };
 
 /// As for the bus: a dead machine is noticed, and another one is tried, before a server has to stop.
 const PING_EVERY: Duration = Duration::from_millis(500);
 const CONNECT_WITHIN: Duration = Duration::from_secs(1);
+/// Where the last map is, in the bucket of the world.
+const MAP: &str = "map";
 /// How many entities of a zone are loaded at the same time.
 const LOADS_AT_ONCE: usize = 256;
 /// How long the reading of a zone waits for the next record.
@@ -145,6 +149,21 @@ impl NatsStore {
 }
 
 impl NatsStore {
+    /// Draws the first map. It counts at once. Nothing happens if there is one. Waits for the server, so call it at
+    /// start-up only.
+    pub fn draw_first(&self, map: &[u8]) {
+        self.runtime.block_on(async {
+            while !matches!(self.buckets.drawn().await, Some(Some(_))) {
+                let value = drawn::encode(map, map).into();
+                if self.buckets.world.update(MAP, value, 0).await.is_err() {
+                    sleep(self.buckets.retry_after).await;
+                }
+            }
+        });
+    }
+}
+
+impl NatsStore {
     /// One more than any server got before, from 0 on. Some numbers may never be given. Waits for the server, so call it
     /// at start-up only.
     pub fn next_number(&self) -> u32 {
@@ -198,6 +217,10 @@ impl Store for NatsStore {
                     Question::Load { entity, zone } => {
                         answers.send(buckets.load(entity, zone).await).ok();
                     }
+                    Question::Draw { after, map, now } => {
+                        let done = buckets.draw(after, &map, now).await;
+                        answers.send(Answer::Drawn { done }).ok();
+                    }
                     Question::Find { entity } => {
                         let zone = buckets.find(entity).await;
                         answers.send(Answer::Found { entity, zone }).ok();
@@ -229,11 +252,46 @@ impl Buckets {
         self.leases.update(&key, value, revision).await.ok()?;
         // Only the server knows when it wrote it.
         let entry = self.leases.entry(key).await.ok()??;
-        let at = entry.created.unix_timestamp_nanos();
-        (entry.value.as_ref() == name.as_bytes()).then_some(Answer::Held {
-            number,
-            at: Duration::from_nanos(u64::try_from(at).ok()?),
-        })
+        let at = since_epoch(entry.created.unix_timestamp_nanos())?;
+        if entry.value.as_ref() != name.as_bytes() {
+            return None;
+        }
+        // A server that did not read the map did not renew: it could miss one that counts soon.
+        let drawn = self.drawn().await?;
+        Some(Answer::Held { number, at, drawn })
+    }
+
+    /// The last map. `None` if the server did not answer.
+    async fn drawn(&self) -> Option<Option<Drawn>> {
+        // Not `entry`: any copy of the store answers that, and one can be behind for as long as it is cut off.
+        let subject = format!("{}{MAP}", self.world.prefix);
+        let last = self.world.stream.get_last_raw_message_by_subject(&subject);
+        match last.await {
+            Ok(message) => {
+                let at = since_epoch(message.time.unix_timestamp_nanos())?;
+                Some(Some(drawn::decode(message.sequence, at, &message.payload)?))
+            }
+            Err(error) if error.kind() == LastRawMessageErrorKind::NoMessageFound => Some(None),
+            Err(_) => None,
+        }
+    }
+
+    /// Again and again, until the server answers. Whether it wrote it. `false` too if the answer to a write that worked
+    /// was lost.
+    async fn draw(&self, after: u64, map: &[u8], now: Duration) -> bool {
+        loop {
+            match self.drawn().await {
+                Some(Some(last)) if last.lets_draw(after, now) => {
+                    let value = drawn::encode(&last.map, map).into();
+                    if self.world.update(MAP, value, after).await.is_ok() {
+                        return true;
+                    }
+                }
+                Some(_) => return false,
+                None => {}
+            }
+            sleep(self.retry_after).await;
+        }
     }
 
     async fn take(&self, entity: EntityId, record: Record) -> Answer {
@@ -334,6 +392,10 @@ impl Buckets {
             }
         }
     }
+}
+
+fn since_epoch(nanoseconds: i128) -> Option<Duration> {
+    Some(Duration::from_nanos(u64::try_from(nanoseconds).ok()?))
 }
 
 /// The zone, the epoch, then the state.

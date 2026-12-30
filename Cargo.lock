@@ -2526,6 +2526,13 @@ dependencies = [
 [[package]]
 name = "worldsim-coordinator"
 version = "0.1.0"
+dependencies = [
+ "worldsim-bus",
+ "worldsim-core",
+ "worldsim-snapshots",
+ "worldsim-world-messages",
+ "worldsim-zones",
+]
 
 [[package]]
 name = "worldsim-core"

@@ -25,7 +25,7 @@ fn on_one_line(seed: u64, faults: Faults) -> (Game, [EntityId; 2]) {
 
 /// Each zone has a ride there, on whichever side of the border.
 fn standing_at(seed: u64, faults: Faults, places: [f32; 2]) -> (Game, [EntityId; 2]) {
-    let mut game = Game::at(seed, faults, places.map(beside), places.map(beside));
+    let mut game = Game::at(seed, faults, places.map(beside), places.map(beside), None);
     let rides = [WEST, EAST].map(|zone| game.ride_of(zone));
     assert!(rides[0] < rides[1], "the west decides");
     game.gets_in(0, rides[0]);
@@ -239,7 +239,7 @@ fn goes(from: &mut Simulation, to: &mut Simulation, who: EntityId, now: u64) {
 #[test]
 fn what_is_not_over_yet_goes_with_each_ride() {
     let zones = |x: f32, server: u32, driver: EntityId| {
-        let mut first = kernel_at(Tick(FIRST), flat(x, 0.0), server);
+        let mut first = kernel_at(Tick(FIRST), flat(x, 0.0), server, |_| true);
         let ride = first.walkers().next().expect("a ride").state;
         first.enter(&input(driver, FIRST, ride.id), ride.position);
         Kernel::step(
@@ -247,7 +247,7 @@ fn what_is_not_over_yet_goes_with_each_ride() {
             Tick(FIRST + 1),
             &[input(driver, FIRST, ride.id)],
         );
-        let next = kernel_at(Tick(FIRST), flat(x, 80.0), server + 10);
+        let next = kernel_at(Tick(FIRST), flat(x, 80.0), server + 10, |_| true);
         (first, next, ride)
     };
     let (mut west, mut north, ann) = zones(-30.0, 1, ANN);
@@ -289,16 +289,16 @@ fn what_is_not_over_yet_goes_with_each_ride() {
 /// They ran into each other in one zone. The next zone of one of them has a picture of the other from before that.
 #[test]
 fn a_crash_in_one_zone_is_over_in_the_next_one_too() {
-    let mut west = kernel_at(Tick(FIRST), flat(-30.0, 0.0), 1);
+    let mut west = kernel_at(Tick(FIRST), flat(-30.0, 0.0), 1, |_| true);
     let ann = west.walkers().next().expect("a ride").state;
     west.enter(&input(ANN, FIRST, ann.id), ann.position);
     Kernel::step(&mut west, Tick(FIRST + 1), &[input(ANN, FIRST, ann.id)]);
-    let mut north = kernel_at(Tick(FIRST), flat(-30.0, 80.0), 3);
+    let mut north = kernel_at(Tick(FIRST), flat(-30.0, 80.0), 3, |_| true);
     let bob = EntityId(FIRST_PARKED + (2 << 32));
     let mut record = west.ride(ann.id).expect("a ride");
     record.position.x += 3.5;
     record.home = None;
-    assert!(west.stand(bob, &record));
+    assert!(west.stand(bob, &record, false));
     Kernel::step(&mut west, Tick(FIRST + 2), &[input(ANN, FIRST + 1, ann.id)]);
     let state = |x: f32| EntityState {
         id: bob,
@@ -425,7 +425,7 @@ type Slides = ([f32; 2], [f32; 2]);
 /// one tick to the other servers, but for the pushes of the first ride, which take `late`. Gives where the rides come to rest.
 fn pile_up(rides: &[Slides], servers: &[usize], late: u64) -> Vec<Vec3> {
     let count = servers.iter().max().expect("a server") + 1;
-    let model = kernel_at(Tick(FIRST), flat(0.0, 0.0), 1);
+    let model = kernel_at(Tick(FIRST), flat(0.0, 0.0), 1, |_| true);
     let model = model.ride(model.walkers().next().expect("a ride").state.id);
     let model = model.expect("a ride");
     let empty = |_| Simulation::new(still_world(&[]), walker(), Tick(FIRST));
@@ -439,7 +439,7 @@ fn pile_up(rides: &[Slides], servers: &[usize], late: u64) -> Vec<Vec3> {
     for (number, (&([x, y], [east, north]), &server)) in rides.iter().zip(servers).enumerate() {
         let mut record = model.clone();
         (record.position, record.heading, record.home) = (flat(x, y), 0.0, None);
-        assert!(zones[server].stand(id(number), &record));
+        assert!(zones[server].stand(id(number), &record, false));
         let before = RideState {
             kind: KindId::default(),
             position: record.position,

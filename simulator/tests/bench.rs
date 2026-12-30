@@ -34,6 +34,7 @@ fn pattern(players: u32, seconds: u64) -> Recording {
         arrive_within: Duration::from_secs(2),
         stays: Duration::from_secs(8),
         radius: 40.0,
+        drift: 0.0,
         top_speed: 4.0,
         seed: 3,
     }
@@ -343,6 +344,18 @@ fn someone_near_who_is_never_drawn_is_missing() {
     assert!((6..=8).contains(&report.missing), "{report}");
     assert_eq!(report.missing, report.near);
     assert_eq!(watch(|_, real| Some(real)).missing, 0);
+}
+
+#[test]
+fn an_input_that_counts_late_fails() {
+    let mut judge = Judge::new(VISIBLE);
+    judge.answer(ms(90));
+    judge.answer(ms(800));
+    let late = judge.report(&Truth::default());
+    let mut moving = watch(|_, real| Some(real));
+    assert!(moving.passes(&Limits::default()));
+    moving.merge(&late);
+    assert!(!moving.passes(&Limits::default()), "{moving}");
 }
 
 #[test]

@@ -3,13 +3,16 @@
 use std::time::Duration;
 
 use worldsim_core::{EntityId, ZoneId};
-use worldsim_snapshots::{Answer, Epoch, LEASE_LASTS, Lease, Question, Record, STOP_AFTER, Store};
+use worldsim_snapshots::{
+    Answer, Drawn, Epoch, LEASE_LASTS, Lease, MAP_COUNTS_AFTER, Question, Record, STOP_AFTER, Store,
+};
 
 pub trait Bench {
     type Store: Store;
 
     /// One more program on the same store.
     fn store(&mut self) -> Self::Store;
+    fn draw_first(store: &mut Self::Store, map: &[u8]);
     /// The time since the start.
     fn now(&self) -> Duration;
     /// Lets a little time pass.
@@ -215,4 +218,63 @@ pub fn one_server_has_a_zone_until_it_stops<B: Bench>(bench: &mut B) {
         LEASE_LASTS + Duration::from_secs(1),
     );
     assert!(!has_it[first] && has_it[1 - first], "{has_it:?}");
+}
+
+/// The time on the clock of the store, and the last map if there is one.
+fn look<B: Bench>(bench: &mut B, store: &mut B::Store) -> Vec<(Duration, Option<Drawn>)> {
+    let hold = Question::Hold {
+        zone: WEST,
+        number: 1,
+    };
+    let answers = ask(bench, store, hold, 1).into_iter();
+    answers
+        .filter_map(|answer| {
+            if let Answer::Held { at, drawn, .. } = answer {
+                Some((at, drawn))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn maps_follow_each_other_one_at_a_time<B: Bench>(bench: &mut B) {
+    let mut store = bench.store();
+    assert!(matches!(look(bench, &mut store)[..], [(_, None)]));
+    B::draw_first(&mut store, b"first");
+    let mut late = bench.store();
+    B::draw_first(&mut late, b"another first");
+    let looked = look(bench, &mut store);
+    let [(now, Some(first))] = &looked[..] else {
+        return assert_eq!(looked, [], "no first map");
+    };
+    let maps = |drawn: &Drawn| (drawn.before.to_vec(), drawn.map.to_vec());
+    assert_eq!(maps(first), (b"first".to_vec(), b"first".to_vec()));
+    assert!(first.at <= *now);
+
+    let draw = |after, map: &str, now| Question::Draw {
+        after,
+        map: map.as_bytes().to_vec(),
+        now,
+    };
+    let no = [Answer::Drawn { done: false }];
+    let yes = [Answer::Drawn { done: true }];
+    let counts = first.counts_from();
+    assert_eq!(counts, first.at + MAP_COUNTS_AFTER);
+    let soon = counts.saturating_sub(Duration::from_millis(1));
+    let asked = draw(first.number, "too soon", soon);
+    assert_eq!(ask(bench, &mut store, asked, 1), no);
+    let asked = draw(first.number + 9, "after another", counts);
+    assert_eq!(ask(bench, &mut store, asked, 1), no);
+    let asked = draw(first.number, "second", counts);
+    assert_eq!(ask(bench, &mut store, asked, 1), yes);
+    // Someone who has not seen it yet.
+    let asked = draw(first.number, "late", counts);
+    assert_eq!(ask(bench, &mut late, asked, 1), no);
+    let looked = look(bench, &mut store);
+    let [(now, Some(second))] = &looked[..] else {
+        return assert_eq!(looked, [], "no second map");
+    };
+    assert_eq!(maps(second), (b"first".to_vec(), b"second".to_vec()));
+    assert!(second.number > first.number && second.at >= first.at && second.at <= *now);
 }

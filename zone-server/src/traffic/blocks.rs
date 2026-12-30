@@ -44,7 +44,7 @@ impl Blocks {
     /// Places up to `count` rides of `universe` on `lanes`, near `start` first. Fewer fit than on a road.
     pub fn new(universe: &dyn Universe, lanes: Lanes, count: usize, start: Vec3) -> Self {
         let mut spoken_for = vec![false; lanes.len()];
-        let riders = place::riders(universe, &lanes, count, start, |own| {
+        let riders = place::riders(universe, &lanes, count, start, |own, _, _| {
             let around = || iter::once(own).chain(after(&lanes, own));
             let free = around().all(|id| !spoken_for[id.0 as usize]);
             if free {

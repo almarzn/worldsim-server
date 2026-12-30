@@ -229,6 +229,11 @@ impl Client {
         Some(number)
     }
 
+    /// The last input sent. [`View::applied`] says later which ones a zone has applied.
+    pub fn sent(&self) -> Sequence {
+        self.sequence
+    }
+
     pub fn view(&self) -> &View {
         &self.view
     }

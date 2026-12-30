@@ -12,7 +12,7 @@ mod crashes;
 #[path = "common/grid.rs"]
 mod grid;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use common::{still_world, walker};
 use grid::{Roads, flat, lane};
@@ -23,7 +23,7 @@ use worldsim_core::{
 use worldsim_navigation::Lanes;
 use worldsim_snapshots::{Epoch, MemorySnapshots, MemoryStore, Question, Record, Store};
 use worldsim_world_messages::Timestamp;
-use worldsim_zone_server::{Border, FIRST_PARKED, Input, Kernel, Simulation, Walker};
+use worldsim_zone_server::{Area, Border, FIRST_PARKED, Input, Kernel, Simulation, Walker};
 use worldsim_zones::ZoneLayout;
 
 const WEST: ZoneId = ZoneId(0);
@@ -40,12 +40,19 @@ const BAD: Faults = Faults {
     longest_delay: 4,
 };
 
-/// The line goes from south to north through the origin.
-struct Halves;
+/// The line goes from south to north.
+#[derive(Clone, Copy)]
+struct Halves {
+    line: f32,
+}
+
+const MAP: Halves = Halves { line: 0.0 };
+/// The place of the ride of the west is in the east.
+const MOVED: Halves = Halves { line: -100.0 };
 
 impl ZoneLayout for Halves {
     fn owner(&self, position: Vec3) -> ZoneId {
-        if position.x < 0.0 { WEST } else { EAST }
+        if position.x < self.line { WEST } else { EAST }
     }
 
     fn neighbors(&self, zone: ZoneId) -> Vec<ZoneId> {
@@ -125,6 +132,8 @@ struct Game {
     /// How much each blow took from a player.
     harms: Vec<u8>,
     starts: [Vec3; 2],
+    /// Without one, a ride can have its place on the ground of the other zone, and stays there.
+    map: Option<Halves>,
 }
 
 /// Where the loop of a zone starts. The ride of the east is not in the way of the one of the west.
@@ -137,17 +146,22 @@ fn start_of(zone: ZoneId) -> Vec3 {
 }
 
 fn kernel(loaded: Tick, zone: ZoneId, server: u32) -> Simulation {
-    kernel_at(loaded, start_of(zone), server)
+    kernel_at(loaded, start_of(zone), server, |_| true)
 }
 
-fn kernel_at(loaded: Tick, start: Vec3, server: u32) -> Simulation {
+fn kernel_at(
+    loaded: Tick,
+    start: Vec3,
+    server: u32,
+    owns: impl Fn(Vec3) -> bool + Send + Sync + 'static,
+) -> Simulation {
     let mut world = still_world(&[]);
     world.start = start;
     world.lanes = loop_from(start);
     Simulation::new(world, walker(), loaded)
         .numbered(server)
         .inhabited(Box::new(Roads), 0)
-        .with_rides(1)
+        .with_rides_where(1, owns)
 }
 
 /// The lanes of [`kernel_at`].
@@ -176,10 +190,16 @@ fn loop_from(start: Vec3) -> Lanes {
 impl Game {
     /// Each zone has one ride, 30 m from the line. The two players stand where they are told.
     fn new(seed: u64, faults: Faults, places: [Vec3; 2]) -> Self {
-        Self::at(seed, faults, places, [WEST, EAST].map(start_of))
+        Self::at(seed, faults, places, [WEST, EAST].map(start_of), MAP)
     }
 
-    fn at(seed: u64, faults: Faults, places: [Vec3; 2], starts: [Vec3; 2]) -> Self {
+    fn at(
+        seed: u64,
+        faults: Faults,
+        places: [Vec3; 2],
+        starts: [Vec3; 2],
+        map: impl Into<Option<Halves>>,
+    ) -> Self {
         let mut game = Self {
             now: FIRST,
             bus: MemoryNetwork::new(seed, faults, Timestamp(0)),
@@ -189,6 +209,7 @@ impl Game {
             clients: [ANN, BOB].map(Client::new),
             harms: Vec::new(),
             starts,
+            map: map.into(),
         };
         let mut store = game.snapshots.store();
         let mut nowhere = kernel(Tick(FIRST), WEST, 0);
@@ -199,7 +220,7 @@ impl Game {
                 .traveller(input.entity)
                 .expect("it has just entered");
             let record = Record {
-                zone: Halves.owner(place),
+                zone: MAP.owner(place),
                 epoch: Epoch::FIRST,
                 state: traveller.encode(),
             };
@@ -217,11 +238,35 @@ impl Game {
         self.servers += 1;
         let bus = self.bus.zone(Place::Zone(zone));
         let store = self.snapshots.store();
-        let border = Border::new(zone, Box::new(Halves), Vec3::default(), bus, store);
+        let border = Border::new(
+            zone,
+            Box::new(self.map.unwrap_or(MAP)),
+            Vec3::default(),
+            bus,
+            store,
+        );
         let start = self.starts[zone.0 as usize];
-        let kernel = kernel_at(Tick(self.now), start, self.servers);
-        assert_eq!(kernel.parked(), 1);
+        let map = self.map;
+        let owns = move |place| map.is_none_or(|map| map.owner(place) == zone);
+        let kernel = kernel_at(Tick(self.now), start, self.servers, owns);
+        // One in each zone, but for a zone whose loop is in the other one.
+        assert_eq!(kernel.parked(), usize::from(owns(start)));
         self.zones[zone.0 as usize] = Some((border, kernel));
+    }
+
+    fn redraw(&mut self, map: Halves) {
+        self.map = Some(map);
+        for (zone, running) in [WEST, EAST].into_iter().zip(&mut self.zones) {
+            if let Some((border, kernel)) = running {
+                border.redraw(Box::new(map), Tick(self.now + 1));
+                kernel.redraw(Area {
+                    zone,
+                    owner: Arc::new(move |at| map.owner(at)),
+                    start: Some(self.starts[zone.0 as usize]),
+                    characters: 0,
+                });
+            }
+        }
     }
 
     fn dies(&mut self, zone: ZoneId) {
@@ -402,6 +447,129 @@ fn a_driver_crosses_with_its_ride_and_feels_nothing() {
     }
 }
 
+/// The gateways hear of it at every tick but the one or two that a handover takes.
+#[test]
+fn a_ride_goes_with_the_ground_of_its_place() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let (_, home) = game.has(ride);
+    for (map, zone) in [(MOVED, EAST), (MAP, WEST), (MOVED, EAST)] {
+        game.redraw(map);
+        let mut away = 0;
+        for _ in 0..TICKS_PER_SECOND {
+            game.tick();
+            match game.get(ride) {
+                Some((_, state)) => assert_eq!(state, home),
+                None => away += 1,
+            }
+        }
+        assert!((1..=3).contains(&away), "gone for {away} ticks");
+        assert_eq!(game.has(ride).0, zone);
+    }
+    // It has its place there now, even once that server is another one.
+    game.gets_in(0, ride);
+    assert_eq!(game.has(ANN).0, EAST);
+    game.drives_to(0, 20.0);
+    game.gets_out(0);
+    game.wait(60);
+    game.dies(EAST);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.has(ride).1.position, home.position);
+}
+
+/// At the end, one ride stands at each place, whatever became of the ones before. A server that dies can take a place
+/// with it, if its ride was away.
+#[test]
+fn a_ride_that_arrives_after_yet_another_map_keeps_its_place() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let (_, home) = game.has(ride);
+    game.redraw(MOVED);
+    // The other zone gets it only once the map has changed again.
+    let leaves = (0..10).any(|_| {
+        game.tick();
+        game.get(ride).is_none()
+    });
+    assert!(leaves);
+    game.redraw(MAP);
+    game.wait(TICKS_PER_SECOND);
+    assert_eq!(game.has(ride), (WEST, home));
+    // Whoever takes it away leaves it, and it goes home.
+    game.gets_in(0, ride);
+    game.drives_to(0, -20.0);
+    game.gets_out(0);
+    game.wait(125 * TICKS_PER_SECOND);
+    assert_eq!(game.has(ride).1.position, home.position);
+}
+
+#[test]
+fn a_ride_does_not_leave_without_whoever_sits_in_it() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    game.gets_in(0, ride);
+    game.redraw(MOVED);
+    for _ in 0..TICKS_PER_SECOND {
+        game.tick();
+        let zones = [ANN, ride].map(|id| game.get(id).map(|(zone, _)| zone));
+        assert_eq!(zones[0], zones[1]);
+    }
+    assert_eq!([game.has(ANN).0, game.has(ride).0], [EAST; 2]);
+    assert_eq!(game.has(ANN).1.aboard, Some(ride));
+}
+
+#[test]
+fn each_place_has_one_ride_however_often_the_ground_changes_hands() {
+    let places = |game: &Game| -> Vec<Vec3> {
+        let rides = game.all().into_iter();
+        let mut places: Vec<Vec3> = rides
+            .filter(|(id, _)| id.0 >= FIRST_PARKED)
+            .map(|(_, (_, walker))| walker.state.position)
+            .collect();
+        places.sort_by(|a, b| a.x.total_cmp(&b.x));
+        places
+    };
+    for seed in 0..12 {
+        let mut game = Game::new(seed, BAD, [beside(-30.0), beside(-60.0)]);
+        let first = places(&game);
+        assert_eq!(first.len(), 2);
+        let ride = game.ride_of(WEST);
+        for turn in 0..6 {
+            // Ann sometimes drives it away from its place, over one line or the other.
+            if (seed + turn) % 3 == 0 {
+                game.clients[0].board = Some(ride);
+                game.clients[0].way = if turn % 2 == 0 { 1.0 } else { -1.0 };
+            } else {
+                game.clients[0].board = None;
+                game.clients[0].way = 0.0;
+            }
+            game.wait((seed * 7 + turn * 13) % 100);
+            game.redraw(if turn % 2 == 0 { MOVED } else { MAP });
+            game.wait((seed + turn) % 12);
+            match (seed + turn * 5) % 7 {
+                _ if seed % 2 == 1 => {}
+                0 => game.dies(WEST),
+                1 => game.dies(EAST),
+                2 => {
+                    game.dies(WEST);
+                    game.dies(EAST);
+                }
+                _ => {}
+            }
+            game.wait(10 * TICKS_PER_SECOND);
+        }
+        game.clients[0].board = None;
+        game.clients[0].way = 0.0;
+        // An abandoned one goes after 2 min. Then a new one can stand where it was in the way, and crash into the one
+        // that a new server stood there. Both go home once more, and one of the two takes the place.
+        game.wait(400 * TICKS_PER_SECOND);
+        let mut last = places(&game);
+        if seed % 2 == 0 && last.len() == 1 {
+            last.insert(0, first[0]);
+        }
+        assert_eq!(last, first, "seed {seed}");
+    }
+}
+
 #[test]
 fn a_ride_never_gets_lost_on_a_bad_bus() {
     for seed in 0..20 {
@@ -560,7 +728,7 @@ fn a_ride_loaded_at_the_place_of_another_does_not_take_it() {
     for order in [[0, 1], [1, 0]] {
         let mut new = rides();
         for one in order {
-            assert!(new.stand(ids[one], [&first, &second][one]));
+            assert!(new.stand(ids[one], [&first, &second][one], false));
         }
         for now in 0..125 * TICKS_PER_SECOND {
             Kernel::step(&mut new, Tick(FIRST + 1 + now), &[]);
@@ -738,14 +906,54 @@ fn two_zones_never_park_at_the_same_place() {
         world.lanes = grid::grid(4, &[40.0]);
         let kernel = Simulation::new(world, walker(), Tick(FIRST))
             .inhabited(Box::new(Roads), 0)
-            .with_rides_where(10, |place| Halves.owner(place) == zone);
+            .with_rides_where(10, move |place| MAP.owner(place) == zone);
         assert_eq!(kernel.parked(), 10);
         let places = kernel.walkers().map(|walker| walker.state.position);
         places.collect::<Vec<_>>()
     };
     for (zone, places) in [WEST, EAST].map(|zone| (zone, parked(zone))) {
         for place in places {
-            assert_eq!(Halves.owner(place), zone, "{place:?}");
+            assert_eq!(MAP.owner(place), zone, "{place:?}");
         }
     }
+}
+
+fn rides_at(game: &Game, place: Vec3) -> usize {
+    let all = game.all().into_iter();
+    all.filter(|(id, (_, walker))| id.0 >= FIRST_PARKED && walker.state.position == place)
+        .count()
+}
+
+/// Until the store has heard of the ride, only its server knows its place: that takes a few ticks after a map.
+#[test]
+fn a_ride_goes_with_its_place_when_its_server_dies_while_the_ground_changes_hands() {
+    for ticks in 2..10 {
+        let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+        let home = game.has(game.ride_of(WEST)).1.position;
+        game.redraw(MOVED);
+        game.wait(ticks);
+        game.dies(WEST);
+        game.wait(400 * TICKS_PER_SECOND);
+        assert_eq!(rides_at(&game, home), 1, "dead after {ticks} ticks");
+    }
+}
+
+#[test]
+fn a_ride_goes_with_its_place_when_no_server_has_its_zone_as_the_map_changes() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let home = game.has(ride).1.position;
+    // The store knows it once it has changed zone.
+    for map in [MOVED, MAP] {
+        game.redraw(map);
+        game.wait(100);
+    }
+    game.zones[0] = None;
+    game.wait(40);
+    game.redraw(MOVED);
+    game.wait(60);
+    game.start(WEST);
+    game.wait(400 * TICKS_PER_SECOND);
+    assert_eq!(rides_at(&game, home), 1);
+    assert_eq!(game.has(ride).0, EAST);
 }

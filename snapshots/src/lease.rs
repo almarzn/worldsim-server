@@ -70,7 +70,7 @@ impl Lease {
     pub fn hear(&mut self, now: Duration, answer: &Answer) -> Option<(Duration, Duration)> {
         let asked_at = self.asked_at?;
         match *answer {
-            Answer::Held { number, at } if number == self.number => {
+            Answer::Held { number, at, .. } if number == self.number => {
                 self.answered = true;
                 self.since = Some(asked_at);
                 let wrong = now.saturating_sub(asked_at) / 2;
@@ -91,7 +91,8 @@ impl Lease {
             | Answer::Loaded { .. }
             | Answer::NotLoaded { .. }
             | Answer::Found { .. }
-            | Answer::AllLoaded => None,
+            | Answer::AllLoaded
+            | Answer::Drawn { .. } => None,
         }
     }
 

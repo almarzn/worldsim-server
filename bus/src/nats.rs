@@ -498,6 +498,7 @@ impl NatsZoneBus {
                 };
                 match kind {
                     "state" => return Some(ZoneNews::Passing(Passing::Ghosts(edge))),
+                    "lanes" => return Some(ZoneNews::Passing(Passing::Lanes(edge))),
                     "handover" => MustArrive::Handover(edge),
                     "hit" => MustArrive::Hit(edge),
                     "push" => MustArrive::Push(edge),
@@ -525,7 +526,7 @@ impl ZoneBus for NatsZoneBus {
         check_size(message.payload())?;
         let subject = message.subject();
         let payload = match message {
-            Passing::Ghosts(edge) => edge.payload,
+            Passing::Ghosts(edge) | Passing::Lanes(edge) => edge.payload,
             Passing::Load { payload, .. } => payload,
         };
         // A full queue loses the message, which is harmless.

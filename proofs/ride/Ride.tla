@@ -8,6 +8,8 @@
 (* says that the handover arrived. So a crash can part them, and never      *)
 (* double them. No record says who drives: after a crash the ride stands    *)
 (* there, and its driver is on foot.                                        *)
+(* When the zone gives away the ground on which the ride has its place, the *)
+(* ride goes to the next zone alone, in a handover without a driver.        *)
 (*                                                                          *)
 (* What must hold:                                                          *)
 (*  - OneRide: at most one zone has the ride, and only once.                *)
@@ -111,15 +113,24 @@ Cross(z, to, p) ==
     /\ ride' = IF ride[z] = p /\ TakeAlong THEN [ride EXCEPT ![z] = None] ELSE ride
     /\ UNCHANGED <<taken, loading, store, record, removed, crashes>>
 
+\* Its ground went to another zone. As with a driver, it waits for its first record.
+CrossAlone(z, to) ==
+    /\ moves < MaxMoves /\ moves' = moves + 1
+    /\ z # to /\ ride[z] = Nobody /\ record.epoch > 0
+    /\ LET m == [player |-> Nobody, to |-> to, epoch |-> 0, drives |-> TRUE, ride |-> record.epoch + 1]
+       IN sending' = [sending EXCEPT ![z] = @ \cup {m}] /\ net' = net \cup {m}
+    /\ ride' = [ride EXCEPT ![z] = None]
+    /\ UNCHANGED <<here, taken, loading, store, record, removed, crashes>>
+
 \* The two halves of a handover.
 RideIsNew(m) == m.drives /\ (CheckRide => m.ride > record.epoch)
-DriverIsNew(m) == m.epoch > store[m.player].epoch
+DriverIsNew(m) == m.player \in Players /\ m.epoch > store[m.player].epoch
 
 \* The ride is not in the world before the store has answered for its driver.
 TakeRide(m) ==
     /\ m \in net /\ ~loading[m.to] /\ RideIsNew(m) /\ m \notin taken[m.to]
     /\ record' = [zone |-> m.to, epoch |-> m.ride, marker |-> FALSE, driver |-> AtTheWheel(m.player)]
-    /\ IF DriverIsNew(m) \/ m.player \notin here[m.to]
+    /\ IF m.player \in Players /\ (DriverIsNew(m) \/ m.player \notin here[m.to])
        THEN taken' = [taken EXCEPT ![m.to] = @ \cup {m}] /\ UNCHANGED ride
        ELSE ride' = [ride EXCEPT ![m.to] = Nobody] /\ UNCHANGED taken
     /\ UNCHANGED <<here, sending, loading, store, removed, net, moves, crashes>>
@@ -141,7 +152,7 @@ RefuseDriver(z, m) ==
     /\ UNCHANGED <<here, sending, loading, store, record, removed, net, moves, crashes>>
 
 HearThatItArrived(z, m) ==
-    /\ m \in sending[z] /\ ~DriverIsNew(m)
+    /\ m \in sending[z] /\ ~DriverIsNew(m) /\ (m.player = Nobody => m.ride <= record.epoch)
     /\ sending' = [sending EXCEPT ![z] = @ \ {m}]
     /\ UNCHANGED <<here, ride, taken, loading, store, record, removed, net, moves, crashes>>
 
@@ -181,7 +192,7 @@ Next ==
     \/ \E z \in Zones :
         \/ GetOut(z) \/ Write(z) \/ TakeOut(z) \/ Crash(z) \/ LoadRide(z) \/ EndLoading(z)
         \/ \E p \in Players : GetIn(z, p) \/ LoadPlayer(z, p)
-        \/ \E to \in Zones, p \in Players : Cross(z, to, p)
+        \/ \E to \in Zones : CrossAlone(z, to) \/ \E p \in Players : Cross(z, to, p)
         \/ \E m \in sending[z] : HearThatItArrived(z, m)
         \/ \E m \in taken[z] : RefuseDriver(z, m)
     \/ \E m \in net : TakeRide(m) \/ TakeDriver(m)

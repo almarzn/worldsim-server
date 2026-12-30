@@ -216,19 +216,58 @@ impl Handover {
     }
 }
 
+/// A ride that changes zone alone.
+#[derive(Clone, Debug)]
+pub(crate) struct Moving {
+    pub(crate) ride: EntityId,
+    pub(crate) epoch: Epoch,
+    /// The last tick at which the zone before showed it.
+    pub(crate) frozen_at: Tick,
+    pub(crate) record: RideRecord,
+}
+
+impl Moving {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        proto::Moving {
+            entity: self.ride.0,
+            epoch: self.epoch.0,
+            frozen_at: self.frozen_at.0,
+            ride: Some(self.record.to_proto()),
+        }
+        .encode_to_vec()
+    }
+
+    /// `None` also for any other handover.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let from = proto::Moving::decode(bytes).ok()?;
+        Some(Self {
+            ride: EntityId(from.entity),
+            epoch: Epoch(from.epoch),
+            frozen_at: Tick(from.frozen_at),
+            record: RideRecord::from_proto(from.ride?)?,
+        })
+    }
+}
+
 impl RideRecord {
     pub(crate) fn encode(&self) -> Vec<u8> {
+        self.to_proto().encode_to_vec()
+    }
+
+    fn to_proto(&self) -> proto::Ride {
         proto::Ride {
             seed: self.seed,
             at: Some(to_place(self.position, self.heading, self.lean)),
             home: self.home.as_ref().map(state_to_place),
         }
-        .encode_to_vec()
     }
 
     /// `None` for bytes that say nothing that makes sense, and for those of a ride that is no more, which are empty.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        let from = proto::Ride::decode(bytes).ok()?;
+        Self::from_proto(proto::Ride::decode(bytes).ok()?)
+    }
+
+    fn from_proto(from: proto::Ride) -> Option<Self> {
         let at = from_place(from.at?)?;
         Some(Self {
             seed: from.seed,

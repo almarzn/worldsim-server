@@ -15,6 +15,8 @@ pub struct Pattern {
     pub stays: Duration,
     /// How far they go from where they appeared, in meters.
     pub radius: f32,
+    /// How fast the whole crowd goes east, in meters per second.
+    pub drift: f32,
     /// What a wish of length 1 gives, in meters per second.
     pub top_speed: f32,
     pub seed: u64,
@@ -61,7 +63,10 @@ impl Pattern {
             }
             let angle = random.share() * TAU;
             let distance = random.share().sqrt() * self.radius;
-            let (to_east, to_north) = (distance * angle.cos(), distance * angle.sin());
+            let (to_east, to_north) = (
+                distance * angle.cos() + self.drift * now.as_secs_f32(),
+                distance * angle.sin(),
+            );
             let far = (to_east - east).hypot(to_north - north).max(0.1);
             let pace = 0.4 + 0.6 * random.share();
             let wish = Wish::new(

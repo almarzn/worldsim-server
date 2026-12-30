@@ -5,14 +5,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use worldsim_bus::{Edge, MustArrive, ZoneBus};
 use worldsim_core::{EntityId, Tick, ZoneId};
 use worldsim_snapshots::{Answer, Epoch, Question, Record, Store};
 
-use crate::{Drives, FIRST_PARKED, Kernel, RideRecord, border::SAVE_EVERY};
+use worldsim_world_messages::{Delivery, Ticket};
+
+use crate::{
+    Drives, FIRST_PARKED, Kernel, RideRecord,
+    border::SAVE_EVERY,
+    ground::{Ground, MOST_LEAVING},
+    traveller::Moving,
+};
 
 pub(crate) struct Keeper {
     zone: ZoneId,
     kept: BTreeMap<EntityId, Kept>,
+    /// The rides that left alone, until the next zone says that they arrived.
+    leaving: BTreeMap<Ticket, EntityId>,
+    /// Those that came alone. Their neighbor still showed each one at this tick, so it appears after it.
+    arriving: BTreeMap<EntityId, (RideRecord, Tick)>,
 }
 
 struct Kept {
@@ -37,6 +49,8 @@ enum Asked {
         epoch: Epoch,
         state: Vec<u8>,
     },
+    /// It comes alone.
+    ArriveAlone(Moving, Delivery),
     Save(Vec<u8>),
     Load,
 }
@@ -69,6 +83,8 @@ impl Keeper {
         Self {
             zone,
             kept: BTreeMap::new(),
+            leaving: BTreeMap::new(),
+            arriving: BTreeMap::new(),
         }
     }
 
@@ -116,6 +132,98 @@ impl Keeper {
         Arrival::Asked
     }
 
+    /// Before the tick `next`: puts those that came alone in the world.
+    pub(crate) fn before(&mut self, kernel: &mut impl Kernel, next: Tick) {
+        let due = |_: &EntityId, (_, shown): &mut (RideRecord, Tick)| *shown < next;
+        for (ride, (record, _)) in self.arriving.extract_if(.., due) {
+            kernel.stand(ride, &record, true);
+            let known = kernel.ride(ride).is_some();
+            if known && let Some(kept) = self.kept.get_mut(&ride) {
+                kept.in_world = true;
+            } else {
+                // The universe knows no such ride. Its record stays, for a server that does.
+                self.kept.remove(&ride);
+            }
+        }
+    }
+
+    /// `CrossAlone` of the model: hands over the rides whose places are on the ground of other zones, a few in each tick.
+    pub(crate) fn part(
+        &mut self,
+        bus: &mut impl ZoneBus,
+        kernel: &mut impl Kernel,
+        ground: &Ground,
+    ) {
+        let tick = kernel.tick();
+        let mut left = 0;
+        for ride in kernel.strays() {
+            // The store hears of it first. From then on, no crash can lose it.
+            let kept = self.kept.entry(ride).or_insert_with(|| Kept {
+                in_world: true,
+                ..Kept::unknown()
+            });
+            if kept.asked.is_some() || kept.epoch == Epoch::default() || left == MOST_LEAVING {
+                continue;
+            }
+            let epoch = kept.epoch.next();
+            let Some(record) = kernel.part(ride) else {
+                continue;
+            };
+            let to = ground.owner(record.position);
+            let moving = Moving {
+                ride,
+                epoch,
+                frozen_at: tick,
+                record,
+            };
+            let message = MustArrive::Handover(Edge {
+                from: self.zone,
+                to,
+                payload: moving.encode(),
+            });
+            self.kept.remove(&ride);
+            // Only a message too large for any bus is refused.
+            if let Ok(ticket) = bus.send_until_acknowledged(message) {
+                self.leaving.insert(ticket, ride);
+            }
+            left += 1;
+        }
+    }
+
+    /// Whether the ticket was one of a ride alone.
+    pub(crate) fn acknowledged(&mut self, ticket: Ticket) -> bool {
+        self.leaving.remove(&ticket).is_some()
+    }
+
+    /// `TakeRide` of the model, without a driver. One that is not taken now comes again.
+    pub(crate) fn receive(
+        &mut self,
+        (bus, store): (&mut impl ZoneBus, &mut impl Store),
+        moving: Moving,
+        delivery: Delivery,
+    ) {
+        if !is_ride(moving.ride) {
+            return;
+        }
+        let kept = self.kept.entry(moving.ride).or_insert_with(Kept::unknown);
+        if kept.asked.is_some() {
+            return;
+        }
+        if kept.epoch >= moving.epoch {
+            bus.acknowledge(delivery);
+            return;
+        }
+        store.ask(Question::Take {
+            entity: moving.ride,
+            record: Record {
+                zone: self.zone,
+                epoch: moving.epoch,
+                state: moving.record.encode(),
+            },
+        });
+        kept.asked = Some(Asked::ArriveAlone(moving, delivery));
+    }
+
     /// Whether the ride came into the world, after its driver was let in or refused.
     pub(crate) fn came(&mut self, kernel: &impl Kernel, ride: EntityId) {
         if kernel.ride(ride).is_none() {
@@ -130,7 +238,7 @@ impl Keeper {
     pub(crate) fn hear(
         &mut self,
         answer: Answer,
-        store: &mut impl Store,
+        (bus, store): (&mut impl ZoneBus, &mut impl Store),
         kernel: &mut impl Kernel,
     ) -> Option<Settled> {
         match answer {
@@ -159,6 +267,19 @@ impl Keeper {
                             taken: true,
                         })
                     }
+                    Asked::ArriveAlone(moving, delivery) => {
+                        // An old copy, from before this zone lost it.
+                        kernel.remove(entity);
+                        *kept = Kept {
+                            epoch: moving.epoch,
+                            saved: moving.record.encode(),
+                            ..Kept::unknown()
+                        };
+                        let arriving = (moving.record, moving.frozen_at);
+                        self.arriving.insert(entity, arriving);
+                        bus.acknowledge(delivery);
+                        None
+                    }
                     Asked::Save(_) | Asked::Load => None,
                 }
             }
@@ -176,6 +297,10 @@ impl Keeper {
                     // The answer to an earlier question was lost, by this server or by the one before it.
                     kept.asked = Some(Asked::Load);
                     store.ask(Question::Load { entity, zone });
+                }
+                if let Some(Asked::ArriveAlone(_, delivery)) = asked {
+                    bus.acknowledge(delivery);
+                    return None;
                 }
                 match asked {
                     Some(Asked::Arrive { driver, .. }) => Some(Settled {
@@ -212,6 +337,7 @@ impl Keeper {
             Answer::Held { .. }
             | Answer::NotHeld { .. }
             | Answer::Found { .. }
+            | Answer::Drawn { .. }
             | Answer::AllLoaded => None,
         }
     }
@@ -219,9 +345,11 @@ impl Keeper {
     fn load(&mut self, kernel: &mut impl Kernel, ride: EntityId, record: Record) {
         self.forget(ride);
         // Its place is where it is now, if it is still in the world. Otherwise the record says it. An empty one is a ride
-        // that is no more, and one that a later version wrote stays in the store.
+        // that is no more, and one that a later version wrote stays in the store. One that stands in its place has it, even on
+        // ground that went to another zone since: it goes there with its place.
         if kernel.ride(ride).is_none()
-            && !RideRecord::decode(&record.state).is_some_and(|state| kernel.stand(ride, &state))
+            && !RideRecord::decode(&record.state)
+                .is_some_and(|state| kernel.stand(ride, &state, state.stands_at_home()))
         {
             return;
         }

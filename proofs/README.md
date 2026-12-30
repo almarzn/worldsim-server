@@ -18,13 +18,15 @@ It needs Java 11 or later and downloads the TLA+ checker once. The slowest model
 | `reaction/` | A sequence goes to its end unless something new happens. A condition leads at once when it starts to hold, unless one before it did so or waits, and only once. A condition whose sequence was cut or failed leads again. A brief pause does not start it again, and once it has stopped, the character is not busy with it any more. After an event, a sequence never goes round for ever. A state that failed leaves room for the next best one, then comes back | 2 conditions, 1 event, a sequence of up to 3 states, a failure that lasts 3 steps, a move at any step. The states are side by side |
 | `ai-save/` | A character is saved, changes server and comes back after a crash. None of its tasks starts or ends twice, and none is skipped. Its AI goes on like that of a twin who only paused since the save. When the tasks of its active states have changed, both start again from the top, which counts as a new start | 4 ticks, 2 saves, 1 move, 1 crash. With a change of AI: 3 ticks |
 | `memory/` | What a character learns can arrive late, twice or in any order: it remembers the same things, and a rumor never replaces something surer | 3 subjects, 3 traces, room for 2 |
-| `layout-switch/` | All zones switch to the new map at the same tick, or all keep the old one. Nobody waits forever, even if the coordinator dies | 4 zones |
+| `layout-switch/` | Two servers that run never use different maps at one tick. Every map that the store took counts in the end, and nobody waits forever, whether the coordinator dies or there are two | 3 zones, 2 new maps, 11 steps of time |
 | `gateway/` | A player's connection follows its entity. No input is applied twice or out of order, an old connection never takes control back, the screen never goes back, and control returns once failures stop | Any number of zones, 2 crossings, 1 crash, 2 connections, 1 shot |
 | `connection/` | A player who changes gateway is never put out by a connection of its own, even when the clock of a gateway is wrong. A connection known to have had the entity never takes it back from the device of another player | One device: 3 connections and 1 crash, or 2 connections, 1 crash, 1 departure of the entity and 1 forgotten session. Two devices: 2 connections, on one gateway or two |
 | `driving/` | A player moves a ride at once, and the zone corrects it afterwards. A motion from before a correction never undoes it, even after a crash. Once the player stops, both have the ride at the same place | 3 motions, 3 decisions of the zone, crashes included |
 | `crash/` | Two rides of two zones run into each other. One contact never pushes a ride twice, no ride is pushed alone, and every contact ends. A crash of either server breaks this in ways that the design accepts. The model has no clock: for it, a push that takes 1 s or more was dealt with | 2 contacts, 1 change of zone, and 1 crash of either server or rides that part by themselves |
 | `pile-up/` | Several rides run into one ride of another zone. Every push counts once and none undoes another, no zone decides a crash that a push it knows of has ended, and every contact ends | 2 rides that push, in one zone or two: 2 contacts and 1 change of zone, or 2 contacts and 1 crash of the other server. In one zone: 3 contacts |
-| `ride/` | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included. One that was taken out of the world stays out | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
+| `ride/` | A ride changes zone with its driver. It is never there twice, it is always where its driver is, and it is never lost, crashes included. One that was taken out of the world stays out. A ride that stands in its place can change zone alone | 3 zones, 2 players who take turns, 3 crossings, 2 crashes |
+| `lane/` | A lane of the traffic goes from one zone to the next. Two rides are never at the same place on it, even when each zone sees the rides of the other late, and a ride that enters it leaves it at the other end unless a server that drives it dies | 2 rides that cross, 1 that a new server places, each 2 places long, 5 places on the lane, 1 crash of each server |
+| `lane-switch/` | The map of the zones changes while rides drive along a lane, so its halves change hands. Two rides are never at the same place, a zone knows every ride where it drives, and each ride gets to its end, unless a server dies within seconds of the change: then they can be at one place, and still nobody gets stuck | 2 rides that cross, 1 that a new server places, each 2 places long, 4 places on the lane, 1 change of map or a change and back, 2 or 3 zones, 1 crash |
 | `intention/` | A module ends up with one outcome for each intention, and nobody carries that intention out twice or after the module gave up. Whatever a zone says about it is true, even late | 3 zones, 2 moves, 1 crash, 1 restart |
 | `stream-memory/` | A module without a database dies and starts again. It knows every intention that the bus held, before it sends another. It takes silence for an answer only when the bus held none | 2 intentions, 2 restarts |
 | `case-level/` | How bad a case is outlives the module that decided it, even when the cause is too old to be read again | A new instance reads 4 steps back, notes every 2 steps, an outage of 2 steps, 3 restarts, 14 steps |
@@ -128,7 +130,11 @@ Each variant removes one precaution:
 | `broken-latest-wins` | Of two traces about one subject, the surer stays | A rumor erases what was just seen |
 | `broken-no-tie-break` | Equally sure traces are settled by time, then content | The first to arrive wins |
 | `broken-drop-last` | Without room, the least sure subject goes | The last to arrive goes |
-| `broken-message-only` | The verdict is a stored key, written once | Two zones run different maps |
+| `broken-goes-on` | A server that has not read the map for a while stops | It misses a map that counts, and two zones run different maps |
+| `broken-counts-from-the-answer` | That while starts when the server asked | The same, after an answer that took long |
+| `broken-coordinator-dates` | The store dates a map when it takes it | A map that arrives late counts before the servers have read it |
+| `broken-two-at-once` | No new map while the last one does not count yet | A server that read the first map and then the third one does not know when the second one counts |
+| `broken-too-soon` | A map counts only once every server that runs has read it | Two zones run different maps |
 | `broken-no-packet-number` | The zone ignores a packet that is not newer | A repeated packet is applied twice |
 | `broken-forget-input` | A handover carries the last input | The next zone applies a packet again |
 | `broken-accept-old-packet` | After a crash, a packet sent before is ignored | The new server applies it again |
@@ -202,6 +208,12 @@ Each variant removes one precaution:
 | `broken-no-guess` | A zone goes by where its own pushes left the ride | It decides a crash that is over |
 | `broken-others-go-on` | A zone without a guess waits for the next picture | It decides a crash that is over |
 | `broken-keeps-guess` | A guess goes when a ride comes that pushed the same one elsewhere | The ride that comes hits it again |
+| `broken-until-answer` | A zone keeps a ride that it handed over in the way until a picture shows what became of it | The next ride goes to the place where the first one still is |
+| `broken-blind` | Without pictures of the next zone, it goes by the last one | The same |
+| `broken-old-picture` | It ignores a picture older than the one it has | The same |
+| `broken-too-near` | A new server places no ride just after the cut | A ride that crosses at that moment is at the same place |
+| `broken-unheard` | A new server lets no ride cross before the next zone says that it hears it | A ride of the server before it can still arrive, at the same place |
+| `broken-take-at-once` | A new server takes no ride before it hears the zone that hands it over | The same, when both servers die |
 
 "Lost" has a precise meaning here. Until something fails, a server always holds the entity. After a failure, the entity always comes back, unless it is a passer-by: a new one takes its place. The model also covers one that comes back from the store, which the code does not do.
 

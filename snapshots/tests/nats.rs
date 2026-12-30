@@ -94,6 +94,10 @@ impl Bench for Server {
         NatsStore::connect(&[&self.address], options).unwrap()
     }
 
+    fn draw_first(store: &mut NatsStore, map: &[u8]) {
+        store.draw_first(map);
+    }
+
     fn now(&self) -> Duration {
         self.started.elapsed()
     }
@@ -126,6 +130,11 @@ fn what_is_loaded_gets_a_new_epoch() {
 #[test]
 fn a_new_server_loads_its_zone_and_no_other() {
     contract::a_new_server_loads_its_zone_and_no_other(&mut Server::start("zones"));
+}
+
+#[test]
+fn maps_follow_each_other_one_at_a_time() {
+    contract::maps_follow_each_other_one_at_a_time(&mut Server::start("maps"));
 }
 
 #[test]

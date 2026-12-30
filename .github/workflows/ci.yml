@@ -26,7 +26,7 @@ jobs:
       - run: sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
       - run: mise run check
 
-  # Each folder of proofs/ is one model, checked in a job of its own. The slowest one is cut into
+  # Each folder of proofs/ is one model, checked in a job of its own. The slowest ones are cut into
   # several: one for each design, and one for all the other files.
   models:
     runs-on: ubuntu-latest
@@ -39,7 +39,7 @@ jobs:
           cd proofs
           for folder in */; do
             folder=${folder%/}
-            if [ "$folder" = state-tree ]; then
+            if [ "$folder" = state-tree ] || [ "$folder" = lane-switch ]; then
               for design in "$folder"/design*.cfg; do echo "$folder ${design%.cfg}"; done
               echo "$folder $folder/[!d]*"
             else

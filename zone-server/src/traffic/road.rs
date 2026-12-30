@@ -1,5 +1,6 @@
 //! Who is on which lane, and which lanes start side by side.
 
+use worldsim_core::OnLane;
 use worldsim_navigation::{Lane, LaneId, Lanes};
 
 use super::rider::Rider;
@@ -9,22 +10,39 @@ const APART: f32 = 2.5;
 /// How finely that is looked for, in meters.
 const STEP: f32 = 0.5;
 
+/// The number of a ride that another zone drives.
+pub(super) const ABROAD: usize = usize::MAX;
+
 /// The part of a ride that is on one lane, in meters from the start of that lane. Either end can be off the lane.
 #[derive(Clone, Copy)]
 pub(super) struct Occupant {
     pub(super) lane: LaneId,
     pub(super) front: f32,
     pub(super) rear: f32,
-    /// Its number among the riders.
+    /// Its number among the riders, or [`ABROAD`].
     pub(super) rider: usize,
+    pub(super) speed: f32,
 }
 
 /// Every ride on every lane that it touches, at the start of a tick.
 pub(super) struct Road(Vec<Occupant>);
 
 impl Road {
-    pub(super) fn new(lanes: &Lanes, riders: &[Rider]) -> Self {
-        let mut all = Vec::new();
+    /// `abroad` are the rides that other zones drive.
+    pub(super) fn new<'a>(
+        lanes: &Lanes,
+        riders: &[Rider],
+        abroad: impl Iterator<Item = &'a OnLane>,
+    ) -> Self {
+        let mut all: Vec<Occupant> = abroad
+            .map(|one| Occupant {
+                lane: LaneId(one.lane),
+                front: one.front,
+                rear: one.rear,
+                rider: ABROAD,
+                speed: one.speed,
+            })
+            .collect();
         for (number, rider) in riders.iter().enumerate() {
             let mut start = 0.0;
             for &lane in &rider.route {
@@ -33,6 +51,7 @@ impl Road {
                     front: rider.front - start,
                     rear: rider.front - rider.ride.length - start,
                     rider: number,
+                    speed: rider.pace(),
                 });
                 start += lanes.lane(lane).length();
                 if rider.front <= start {

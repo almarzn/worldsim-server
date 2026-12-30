@@ -17,7 +17,9 @@ use common::{Block, Random, geometry, walker, world};
 use worldsim_core::{EntityId, Shots, Tick, Vec3, Wish, ZoneId};
 use worldsim_navigation::{Agent, Ball, Lanes, Navmesh, Way, World as Prepared};
 use worldsim_urban_rules::Urban;
-use worldsim_zone_server::{Input, LoadError, Pace, Simulation, Walker, World, load_world};
+use worldsim_zone_server::{
+    Input, LoadError, Pace, Simulation, Walker, World, load_world, start_in,
+};
 use worldsim_zones::{FixedGrid, ZoneLayout};
 
 const LOADED: Tick = Tick(1000);
@@ -457,21 +459,24 @@ fn entities_appear_on_the_ground_of_their_own_zone() {
     let four = FixedGrid::new(-600.0, -600.0, 600.0, two, two).expect("a grid");
     let start = world.start;
     for number in 0..4 {
-        let place = world.start_in(&four, ZoneId(number)).expect("a place");
+        let place = start_in(&world.lanes, world.start, &four, ZoneId(number)).expect("a place");
         assert_eq!(four.owner(place), ZoneId(number));
         assert!((place.x - start.x).hypot(place.y - start.y) < 60.0);
     }
     // Nothing of the world is in the west.
     let far = FixedGrid::new(-1200.0, -300.0, 900.0, two, NonZeroU16::MIN).expect("a grid");
-    assert_eq!(world.start_in(&far, ZoneId(0)), None);
-    assert_eq!(world.start_in(&far, ZoneId(1)), Some(start));
+    assert_eq!(start_in(&world.lanes, world.start, &far, ZoneId(0)), None);
+    assert_eq!(
+        start_in(&world.lanes, world.start, &far, ZoneId(1)),
+        Some(start)
+    );
     // A zone that has one end of a lane, and no middle of any.
     let longest = world
         .lanes
         .iter()
         .max_by(|a, b| a.length().total_cmp(&b.length()));
     let end = longest.expect("a lane").at(0.0);
-    assert!(world.start_in(&Around(end), ZoneId(1)).is_some());
+    assert!(start_in(&world.lanes, world.start, &Around(end), ZoneId(1)).is_some());
 }
 
 #[test]

@@ -8,7 +8,8 @@ use worldsim_core::{
 };
 
 use crate::{
-    Body, Passer, World,
+    Area, Body, Owns, Passer, World,
+    ground::CEDES_FOR,
     harm::Life,
     notice::Noteworthy,
     places::{self, Places},
@@ -218,7 +219,12 @@ pub(crate) struct Inhabitants {
     /// How many this zone makes. Those that come from its neighbors are on top.
     own: usize,
     /// Where this zone makes them.
-    suits: Suits,
+    suits: Owns,
+    /// With no player to be near to, the next ones appear around this place.
+    start: Vec3,
+    /// Since a new map, others may still come from the zones around, or go there. Until then, in ticks lived through,
+    /// nobody comes on top nor goes for being one too many.
+    settles: u64,
     /// The slot of each one: its index in `residents`.
     slots: BTreeMap<EntityId, usize>,
     /// Those that wait to search for a way, first come first served.
@@ -243,7 +249,11 @@ pub(crate) struct Inhabitants {
     said: Vec<Said>,
 }
 
-type Suits = Box<dyn Fn(Vec3) -> bool + Send>;
+/// Near the start, and from where one can walk to where entities appear.
+fn anchor(world: &World, body: Body, start: Vec3) -> Option<Vec3> {
+    let mut nobody = places::Taken::new(body, std::iter::empty());
+    Places::new(body, start).free(world, body, &mut nobody)
+}
 
 /// A place picked at random around `middle`, that `suits`, where the body fits and which can be walked to from `anchor`.
 fn place(
@@ -271,22 +281,18 @@ impl Inhabitants {
     pub(crate) fn new(
         universe: Box<dyn Universe>,
         (first, count): (u64, usize),
-        suits: Suits,
+        suits: Owns,
         world: &World,
         body: Body,
     ) -> Self {
         let mut residents: Vec<Resident> = Vec::new();
-        // Near the start, and from where one can walk to where entities appear.
-        let anchor = Places::new(body).free(
-            world,
-            body,
-            &mut places::Taken::new(body, std::iter::empty()),
-        );
+        let start = world.start;
+        let anchor = anchor(world, body, start);
         if let Some(anchor) = anchor {
             for index in 0..count as u64 {
                 let mut random = Random::new(PLACE, index);
                 let Some(position) = (0..PLACE_TRIES)
-                    .find_map(|_| place(world, body, anchor, world.start, &suits, &mut random))
+                    .find_map(|_| place(world, body, anchor, start, suits.as_ref(), &mut random))
                 else {
                     continue;
                 };
@@ -311,6 +317,8 @@ impl Inhabitants {
             own: residents.len(),
             residents,
             suits,
+            start,
+            settles: 0,
             slots,
             queue: VecDeque::new(),
             down: VecDeque::new(),
@@ -323,6 +331,21 @@ impl Inhabitants {
             first,
             lived: 0,
             said: Vec::new(),
+        }
+    }
+
+    /// The zone has another area from now on, with as many characters as it says.
+    pub(crate) fn redraw(&mut self, world: &World, body: Body, area: &Area) {
+        self.suits = area.owns();
+        self.own = area.characters;
+        self.settles = self.lived + CEDES_FOR;
+        match area.start {
+            None => self.own = 0,
+            Some(start) if start != self.start || self.anchor.is_none() => {
+                self.start = start;
+                self.anchor = anchor(world, body, start);
+            }
+            Some(_) => {}
         }
     }
 
@@ -491,7 +514,11 @@ impl Inhabitants {
                 .map(|resident| resident.pose.position);
             room.count(staying);
         }
-        let mut extra = (self.residents.len() - self.gone.len()).saturating_sub(self.own);
+        let mut extra = if self.lived < self.settles {
+            0
+        } else {
+            (self.residents.len() - self.gone.len()).saturating_sub(self.own)
+        };
         for (slot, resident) in self.residents.iter_mut().enumerate() {
             let turn = (self.lived + slot as u64).is_multiple_of(COUNT_EVERY);
             // Whoever is out lies there until its time has come.
@@ -559,7 +586,10 @@ impl Inhabitants {
                 self.leave(slot);
             }
         } else if self.len() < self.own
-            && let Some(&(slot, since)) = self.gone.front()
+            && self.lived >= self.settles
+            // Its area may have grown, and then no slot waits.
+            && let (slot, since) = (self.gone.front().copied())
+                .unwrap_or((self.residents.len(), self.settles))
             && let Some(position) = self.spot(world, body, anchor, RETURN_TRIES, self.lived - since)
         {
             self.gone.pop_front();
@@ -580,7 +610,7 @@ impl Inhabitants {
         (0..tries).find_map(|_| {
             let middle = room
                 .and_then(|room| room.someone(&mut self.spots))
-                .unwrap_or(world.start);
+                .unwrap_or(self.start);
             let suits = |spot| {
                 (self.suits)(spot)
                     && room.is_none_or(|room| {

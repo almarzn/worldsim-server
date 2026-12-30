@@ -200,7 +200,7 @@ impl<B: ZoneBus> ZoneTraffic<B> {
                         self.heard.acknowledged.add(milliseconds(took));
                     }
                 }
-                ZoneNews::Passing(Passing::Load { .. }) => {}
+                ZoneNews::Passing(Passing::Lanes(_) | Passing::Load { .. }) => {}
             }
         }
     }
