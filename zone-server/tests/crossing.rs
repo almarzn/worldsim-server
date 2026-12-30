@@ -686,6 +686,10 @@ fn a_handover_of_a_dead_server_that_comes_late_changes_nothing() {
     pair.run(&mut [], 10);
 
     let (mut new, mut east) = (pair.zone(ZONES[1]), pair.zone(ZONES[2]));
+    // The player is on ground of the new server, which would hand it over at once otherwise.
+    for (border, _) in [&mut new, &mut east] {
+        border.redraw(Box::new(Strips { east: 100 }), Tick(pair.now));
+    }
     pair.run(&mut [&mut new], 5);
     assert!(new.1.has_player(WALKER), "the new server has the player");
     let late = MustArrive::Handover(Edge {
