@@ -24,6 +24,8 @@ pub(super) struct Junctions {
     /// For each lane, how many rides hold it, if it is a turn.
     held: Vec<u32>,
     kept: Vec<Kept>,
+    /// For each lane, whether it leads to another zone. What comes after it is not for this one to grant.
+    leaves: Vec<bool>,
 }
 
 /// A way through one junction or more, up to a stretch with room.
@@ -35,10 +37,12 @@ struct Way {
 }
 
 impl Junctions {
-    pub(super) fn new(lanes: usize) -> Self {
+    pub(super) fn new(leaves: Vec<bool>) -> Self {
+        let lanes = leaves.len();
         Self {
             held: vec![0; lanes],
             kept: vec![Kept::default(); lanes],
+            leaves,
         }
     }
 
@@ -63,6 +67,7 @@ impl Junctions {
                 let rider = &riders[number];
                 !rider.held
                     && rider.clear < rider.route.len()
+                    && !self.leave(rider, (0, rider.clear))
                     && rider.start_of(lanes, rider.clear) - rider.front <= driving::asks_from(rider)
             })
             .collect();
@@ -143,6 +148,7 @@ impl Junctions {
                 }
                 end += 1;
             }
+            let leaves = self.leave(rider, (first, end));
             if self.room(lanes, road, rider, number, (first, end)) {
                 return Some(Way {
                     turns,
@@ -150,7 +156,16 @@ impl Junctions {
                     last: end - 1,
                 });
             }
+            if leaves {
+                return None;
+            }
         }
+    }
+
+    /// Whether one of these lanes of the route leads to another zone.
+    fn leave(&self, rider: &Rider, (first, end): (usize, usize)) -> bool {
+        let mut lanes = rider.route.iter().take(end).skip(first);
+        lanes.any(|lane| self.leaves[lane.0 as usize])
     }
 
     /// Whether a ride ahead on these lanes of the route has no grant to go past them.
@@ -176,9 +191,11 @@ impl Junctions {
             // Nobody gets past one that waits, so the nearest one tells.
             booked
                 || road.next(lane, past, number).is_some_and(|one| {
-                    let other = &riders[one.rider];
-                    let stops = other.route[other.clear - 1];
-                    stretch().any(|&id| id == stops)
+                    // One of another zone is past every turn that this one grants.
+                    riders.get(one.rider).is_some_and(|other| {
+                        let stops = other.route[other.clear - 1];
+                        stretch().any(|&id| id == stops)
+                    })
                 })
         })
     }

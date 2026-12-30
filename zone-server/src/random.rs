@@ -9,6 +9,15 @@ impl Random {
         Self(Self(purpose ^ user).next())
     }
 
+    /// To go on elsewhere with [`Self::from_state`].
+    pub(crate) fn state(&self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn from_state(state: u64) -> Self {
+        Self(state)
+    }
+
     pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;

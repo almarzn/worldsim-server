@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use worldsim_core::{EntityId, EntityState, Errand, Tick, Universe, Vec3};
+use worldsim_core::{
+    EntityId, EntityState, Errand, LetGo, OnLane, Record, Tick, Universe, Vec3, ZoneId,
+};
 
 use crate::{Blow, Drives, Input, Passer, Push, RideRecord, Said, Traveller, Walker};
 
@@ -56,6 +58,24 @@ pub trait Kernel {
 
     /// Puts a character where it was, from the next tick on, on top of those that live here.
     fn take_in(&mut self, character: EntityId, passer: Passer);
+
+    /// Whether this ride of the traffic is here.
+    fn has_in_traffic(&self, ride: EntityId) -> bool;
+
+    /// The zones that share lanes with this one.
+    fn lane_zones(&self) -> Vec<ZoneId>;
+
+    /// [`worldsim_core::Traffic::show`].
+    fn show_lanes(&self, zone: ZoneId) -> Vec<OnLane>;
+
+    /// [`worldsim_core::Traffic::see`].
+    fn see_lanes(&mut self, zone: ZoneId, open: bool, rides: Vec<OnLane>);
+
+    /// Takes out the rides of the traffic that go on in another zone.
+    fn leave_lanes(&mut self) -> Vec<(EntityId, LetGo)>;
+
+    /// Puts one that left another zone on its lane, from the next tick on. One that makes no sense here does not come.
+    fn take_ride_in(&mut self, ride: EntityId, saved: &Record);
 
     /// Sends a character on an errand. False if there is no such character, or if it refuses.
     fn ask(&mut self, character: EntityId, errand: &Errand) -> bool;

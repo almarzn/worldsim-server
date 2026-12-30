@@ -20,9 +20,9 @@ use worldsim_network::{Datagrams, MAX_DATAGRAM, ask_for_room, send_at_once};
 use worldsim_urban_rules::Urban;
 use worldsim_world_messages::{Filter, InvalidName, Name, Timestamp};
 use worldsim_zone_server::{
-    Body, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world, start_in,
+    Body, Cuts, Figures, Link, Pace, Server, Simulation, World, asked_since, load_world, start_in,
 };
-use worldsim_zones::WorldMap;
+use worldsim_zones::{WorldMap, ZoneLayout};
 
 mod post;
 
@@ -200,10 +200,12 @@ fn populate(
         let town = Box::new(town.patrolled(options.patrol));
         let some = |count| if nobody { 0 } else { count };
         let mine = zone.map(|(zone, _, map)| owns(map, zone));
+        let cuts =
+            zone.map(|(zone, _, map)| (zone, Cuts::new(&lanes, |place| map.cells.owner(place))));
         let owns = move |place| mine.as_ref().is_none_or(|owns| owns(place));
         simulation = simulation
             .inhabited_where(town, some(characters), owns.clone())
-            .with_traffic(lanes, some(options.traffic))
+            .with_traffic_in(lanes, some(options.traffic), cuts)
             .with_rides_where(some(options.rides), owns)
             .with_room(options.room);
     }

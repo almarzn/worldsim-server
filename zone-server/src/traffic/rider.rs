@@ -2,10 +2,10 @@
 
 use std::collections::VecDeque;
 
-use worldsim_core::{Lean, Ride, RideState, Vec3};
+use worldsim_core::{Lean, OnLane, Record, Ride, RideState, Universe, Vec3};
 use worldsim_navigation::{LaneId, Lanes};
 
-use super::{TICK, driving::Decision, grants::Junctions};
+use super::{TICK, driving::Decision, grants::Junctions, makes_sense};
 use crate::random::Random;
 
 /// The most lanes of a route.
@@ -13,6 +13,8 @@ pub(super) const MOST_LANES: usize = 32;
 
 pub(super) struct Rider {
     pub(super) ride: Ride,
+    /// What the universe made it from.
+    pub(super) seed: u64,
     /// The first one is the one its rear is on.
     pub(super) route: VecDeque<LaneId>,
     /// How many lanes of the route it may drive on. The next one is a turn, or not chosen yet.
@@ -28,14 +30,15 @@ pub(super) struct Rider {
     pub(super) booked: Option<usize>,
     /// It stays where it is, whatever happens.
     pub(super) held: bool,
-    random: Random,
+    pub(super) random: Random,
 }
 
 impl Rider {
     /// Stands with its front `front` meters along `lane`, which is not a turn.
-    pub(super) fn new(ride: Ride, lane: LaneId, front: f32, random: Random) -> Self {
+    pub(super) fn new((seed, ride): (u64, Ride), lane: LaneId, front: f32, random: Random) -> Self {
         Self {
             ride,
+            seed,
             route: VecDeque::from([lane]),
             clear: 1,
             front,
@@ -45,6 +48,40 @@ impl Rider {
             booked: None,
             held: false,
             random,
+        }
+    }
+
+    /// What it needs to go on elsewhere. It waits for no turn, and its rear has left all of them.
+    pub(super) fn save(&self) -> Record {
+        Record::default()
+            .with(1, &self.seed)
+            .with(2, &u64::from(self.route[0].0))
+            .with(3, &self.front)
+            .with(4, &self.speed)
+            .with(5, &self.random.state())
+    }
+
+    /// `None` for a record that makes no sense. Whoever calls it checks the lane.
+    pub(super) fn resume(universe: &dyn Universe, saved: &Record) -> Option<Self> {
+        let seed = saved.get(1)?;
+        let ride = universe.ride(seed).filter(makes_sense)?;
+        let lane = LaneId(u32::try_from(saved.get::<u64>(2)?).ok()?);
+        let (front, pace): (f32, f32) = (saved.get(3)?, saved.get(4)?);
+        let fine = front.is_finite() && (0.0..=ride.top_speed).contains(&pace);
+        let random = Random::from_state(saved.get(5)?);
+        fine.then(|| Self {
+            speed: pace,
+            ..Self::new((seed, ride), lane, front, random)
+        })
+    }
+
+    /// Where it is on the lane that its rear is on.
+    pub(super) fn on_first(&self) -> OnLane {
+        OnLane {
+            lane: self.route[0].0,
+            rear: self.front - self.ride.length,
+            front: self.front,
+            speed: self.speed,
         }
     }
 

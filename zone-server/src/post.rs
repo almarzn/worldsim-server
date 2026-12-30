@@ -215,7 +215,7 @@ impl Held {
         let mut post = Post {
             zone: self.zone,
             lease: self.lease,
-            border: Border::new(self.zone, cells, door, bus, self.store),
+            border: Border::new(self.zone, cells, door, bus, self.store).numbered(self.number),
             atlas,
             map,
             lanes: Arc::new(lanes),

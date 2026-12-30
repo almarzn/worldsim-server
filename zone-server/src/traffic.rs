@@ -3,6 +3,7 @@
 //! Lanes that join must join through the turns of a junction: nothing else keeps two rides apart there.
 
 mod blocks;
+mod cuts;
 mod driving;
 mod following;
 mod grants;
@@ -16,6 +17,7 @@ use worldsim_core::TICKS_PER_SECOND;
 use crate::inhabitants::FIRST_CHARACTER;
 
 pub use blocks::Blocks;
+pub use cuts::{Cuts, Part};
 pub use following::Following;
 pub(crate) use place::makes_sense;
 
