@@ -730,3 +730,85 @@ fn a_player_whose_arrival_is_saved_without_an_answer_is_loaded() {
     assert!(east.1.has_player(WALKER));
     assert!(!middle.1.has_player(WALKER));
 }
+
+/// A player stands on ground that goes to another zone, further than 16 m but less than 75 m from the new line.
+/// It says nothing for so many ticks before the map changes, and after. `then` is what happens as it changes.
+fn stands_on_ground_given_away(
+    [quiet, still]: [u64; 2],
+    then: impl Fn(&mut Pair, &mut Zone, Strips),
+) {
+    let mut pair = Pair::new();
+    let mut middle = pair.zone(ZONES[1]);
+    let mut east = pair.zone(ZONES[2]);
+    let step = |pair: &mut Pair, zones: [&mut Zone; 2], way: Option<f32>| {
+        pair.now += 1;
+        let time = u32::try_from(pair.now).expect("a short test");
+        pair.snapshots.advance(TICK * time);
+        pair.bus.advance(Timestamp(0));
+        for (border, kernel) in zones {
+            let input = way.map(|way| Input {
+                entity: WALKER,
+                connection: 1,
+                sequence: time,
+                seen: Tick(pair.now - 1),
+                wish: Wish::new(way, 0.0).expect("a wish"),
+                shots: Shots::NONE,
+                board: None,
+                motion: None,
+            });
+            let mut inputs: Vec<Input> = input.into_iter().collect();
+            border.before(kernel, Tick(pair.now), &mut inputs);
+            kernel.step(Tick(pair.now), &inputs);
+            border.after(kernel);
+        }
+    };
+    let at = |zone: &Zone| {
+        let mut walkers = zone.1.walkers();
+        let walker = walkers.find(|walker| walker.state.id == WALKER)?;
+        Some(walker.state.position.x)
+    };
+    while at(&middle).is_none_or(|x| x < 35.0) {
+        step(&mut pair, [&mut middle, &mut east], Some(1.0));
+    }
+    // Long enough for a save.
+    for _ in 0..100 {
+        step(&mut pair, [&mut middle, &mut east], Some(0.0));
+    }
+    for _ in 0..quiet {
+        step(&mut pair, [&mut middle, &mut east], None);
+    }
+    let map = Strips { east: -60 };
+    let next = Tick(pair.now + 1);
+    middle.0.redraw(Box::new(map), next);
+    east.0.redraw(Box::new(map), next);
+    then(&mut pair, &mut middle, map);
+    for _ in 0..still {
+        step(&mut pair, [&mut middle, &mut east], None);
+    }
+    for _ in 0..200 {
+        step(&mut pair, [&mut middle, &mut east], Some(0.0));
+    }
+    assert_eq!(
+        at(&middle),
+        None,
+        "still in the zone that gave its ground away"
+    );
+    assert!(at(&east).is_some());
+}
+
+#[test]
+fn a_new_server_sends_players_on_after_their_ground() {
+    stands_on_ground_given_away([0; 2], |_, _, _| {});
+    stands_on_ground_given_away([0; 2], |pair, middle, map| {
+        let bus = pair.bus.zone(Place::Zone(ZONES[1]));
+        let store = pair.snapshots.store();
+        let border = Border::new(ZONES[1], Box::new(map), Vec3::default(), bus, store);
+        *middle = (border, open_ground(Tick(pair.now)));
+    });
+}
+
+#[test]
+fn a_player_who_wakes_late_goes_after_its_ground() {
+    // It falls asleep after 10 s, and the zone forgets the ground that it had after as long.
+    stands_on_ground_given_away([15 * TICKS_PER_SECOND; 2], |_, _, _| {});
+}

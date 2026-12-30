@@ -916,3 +916,43 @@ fn two_zones_never_park_at_the_same_place() {
         }
     }
 }
+
+fn rides_at(game: &Game, place: Vec3) -> usize {
+    let all = game.all().into_iter();
+    all.filter(|(id, (_, walker))| id.0 >= FIRST_PARKED && walker.state.position == place)
+        .count()
+}
+
+/// Until the store has heard of the ride, only its server knows its place: that takes a few ticks after a map.
+#[test]
+fn a_ride_goes_with_its_place_when_its_server_dies_while_the_ground_changes_hands() {
+    for ticks in 2..10 {
+        let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+        let home = game.has(game.ride_of(WEST)).1.position;
+        game.redraw(MOVED);
+        game.wait(ticks);
+        game.dies(WEST);
+        game.wait(400 * TICKS_PER_SECOND);
+        assert_eq!(rides_at(&game, home), 1, "dead after {ticks} ticks");
+    }
+}
+
+#[test]
+fn a_ride_goes_with_its_place_when_no_server_has_its_zone_as_the_map_changes() {
+    let mut game = Game::new(1, Faults::NONE, [beside(-30.0), beside(-120.0)]);
+    let ride = game.ride_of(WEST);
+    let home = game.has(ride).1.position;
+    // The store knows it once it has changed zone.
+    for map in [MOVED, MAP] {
+        game.redraw(map);
+        game.wait(100);
+    }
+    game.zones[0] = None;
+    game.wait(40);
+    game.redraw(MOVED);
+    game.wait(60);
+    game.start(WEST);
+    game.wait(400 * TICKS_PER_SECOND);
+    assert_eq!(rides_at(&game, home), 1);
+    assert_eq!(game.has(ride).0, EAST);
+}

@@ -31,9 +31,9 @@ impl Atlas {
         new
     }
 
-    /// The last map, whether it counts or not.
-    pub fn last(&self) -> &Arc<[u8]> {
-        &self.last.map
+    /// The map that does not count yet, if there is one. A server that has just taken a zone can start with one.
+    pub fn next(&self) -> Option<&Arc<[u8]>> {
+        (!self.turned && self.last.map != self.last.before).then_some(&self.last.map)
     }
 
     /// Before the tick `next`: the map that counts from now on, if it is another one. Each one is given once.
@@ -41,8 +41,9 @@ impl Atlas {
         if self.turned || next < counts_from(&self.last) {
             return None;
         }
+        let map = self.next().cloned();
         self.turned = true;
-        (self.last.map != self.last.before).then(|| self.last.map.clone())
+        map
     }
 }
 

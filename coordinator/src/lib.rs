@@ -152,8 +152,12 @@ impl<B: ZoneBus, S: Store> Coordinator<B, S> {
         if now.saturating_sub(since) < LASTS {
             return;
         }
-        let map =
-            WorldMap::decode(&drawn.map).and_then(|map| plan::plan(&map, &loads, self.limits));
+        // The next try, if there is no better map now.
+        self.uneven = None;
+        let Some(map) = WorldMap::decode(&drawn.map) else {
+            return;
+        };
+        let map = plan::plan(&map, &loads, self.limits);
         if let Some(map) = map {
             self.store.ask(Question::Draw {
                 after: drawn.number,
@@ -161,7 +165,6 @@ impl<B: ZoneBus, S: Store> Coordinator<B, S> {
                 now: *time,
             });
             self.drawing = true;
-            self.uneven = None;
         }
     }
 }

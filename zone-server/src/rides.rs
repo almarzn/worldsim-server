@@ -137,6 +137,12 @@ impl From<&Drives> for RideRecord {
 }
 
 impl RideRecord {
+    pub(crate) fn stands_at_home(&self) -> bool {
+        self.home.is_some_and(|home| {
+            (home.position, home.heading, home.lean) == (self.position, self.heading, self.lean)
+        })
+    }
+
     fn new(seed: u64, at: &RideState, home: Option<RideState>) -> Self {
         Self {
             seed,

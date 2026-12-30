@@ -33,7 +33,10 @@ fn options(mut arguments: impl Iterator<Item = String>) -> Option<(String, Limit
     let mut limits = Limits::default();
     while let Some(name) = arguments.next() {
         match name.as_str() {
-            "--least" => limits.least = arguments.next()?.parse().ok()?,
+            "--least" => {
+                let least = arguments.next()?.parse().ok();
+                limits.least = least.filter(|least: &f32| least.is_finite() && *least >= 0.0)?;
+            }
             _ => return None,
         }
     }

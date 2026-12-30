@@ -345,10 +345,11 @@ impl Keeper {
     fn load(&mut self, kernel: &mut impl Kernel, ride: EntityId, record: Record) {
         self.forget(ride);
         // Its place is where it is now, if it is still in the world. Otherwise the record says it. An empty one is a ride
-        // that is no more, and one that a later version wrote stays in the store.
+        // that is no more, and one that a later version wrote stays in the store. One that stands in its place has it, even on
+        // ground that went to another zone since: it goes there with its place.
         if kernel.ride(ride).is_none()
             && !RideRecord::decode(&record.state)
-                .is_some_and(|state| kernel.stand(ride, &state, false))
+                .is_some_and(|state| kernel.stand(ride, &state, state.stands_at_home()))
         {
             return;
         }

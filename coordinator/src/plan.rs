@@ -1,6 +1,9 @@
 //! Which cells change hands, from what each zone has to do.
 
-use std::collections::BTreeMap;
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 use worldsim_core::ZoneId;
 use worldsim_zones::{Load, People, WorldMap};
@@ -13,6 +16,11 @@ const SHOWN: f32 = 0.75;
 /// What a cell of border costs where nobody is, so that borders are short.
 const BORDER: f32 = 0.01;
 
+/// How much less overload makes a new map worth it, in shares of one zone. A zone with 1.25 times its share has 1 of it.
+const WORTH: f32 = 0.25;
+/// How often the plan starts over, for the few cells that others made worth more. The first round moves nearly all.
+const ROUNDS: usize = 8;
+
 /// When a new map is worth it, and how much it changes. All in players.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -20,7 +28,7 @@ pub struct Limits {
     pub above: f32,
     /// It has at least this much to do. A server with less has time to spare.
     pub least: f32,
-    /// What one zone gives away in one map, so that all have left it before the next one.
+    /// What one zone gives away in one map, so that all have left it before the next one. More if a single cell has more.
     pub most: f32,
 }
 
@@ -52,6 +60,8 @@ pub fn cost_of(load: &Load) -> f32 {
 struct Shares {
     zones: BTreeMap<ZoneId, f32>,
     share: f32,
+    /// The one with the least to do. `None` without any zone.
+    idlest: Option<ZoneId>,
 }
 
 impl Shares {
@@ -62,17 +72,33 @@ impl Shares {
             .collect();
         #[expect(clippy::cast_precision_loss, reason = "a few hundred zones")]
         let share = zones.values().sum::<f32>() / zones.len().max(1) as f32;
-        Self { zones, share }
+        let mut shares = Self {
+            zones,
+            share,
+            idlest: None,
+        };
+        shares.find_idlest();
+        shares
     }
 
     fn busiest(&self) -> f32 {
         self.zones.values().copied().fold(0.0, f32::max)
     }
 
-    fn idlest(&self) -> Option<ZoneId> {
+    fn total(&self) -> f32 {
+        self.zones.values().map(|&load| self.overload(load)).sum()
+    }
+
+    fn find_idlest(&mut self) {
         let zones = self.zones.iter();
-        let (&zone, _) = zones.min_by(|a, b| a.1.total_cmp(b.1))?;
-        Some(zone)
+        let idlest = zones.min_by(|a, b| a.1.total_cmp(b.1));
+        self.idlest = idlest.map(|(&zone, _)| zone);
+    }
+
+    fn give(&mut self, from: ZoneId, to: ZoneId, cost: f32) {
+        *self.zones.entry(from).or_default() -= cost;
+        *self.zones.entry(to).or_default() += cost;
+        self.find_idlest();
     }
 
     /// How bad it is that one zone has this much to do. Twice as far above its share is four times as bad, so the
@@ -104,17 +130,44 @@ struct Gift {
     gain: f32,
 }
 
+impl Ord for Gift {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // The same plan for the same loads: the cell decides between equals.
+        let gain = self.gain.total_cmp(&other.gain);
+        gain.then(other.cell.cmp(&self.cell))
+            .then(other.to.cmp(&self.to))
+    }
+}
+
+impl PartialOrd for Gift {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Gift {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Gift {}
+
 /// The map after `map`. One cell at a time goes to a zone beside it, or to the one with the least to do, as long as that
-/// lowers the total cost: the best one first. `None` if it would not help the busiest zone.
+/// lowers the total cost: about the best one first. `None` if it would hardly help.
 ///
 /// So a zone can get a place far from its ground, such as a part of a crowd that no other zone touches. The cost of
 /// borders makes it grow from there.
 pub fn plan(map: &WorldMap, loads: &BTreeMap<ZoneId, Load>, limits: Limits) -> Option<WorldMap> {
     let mut map = map.clone();
-    let mut shares = Shares::new(loads);
-    let busiest = shares.busiest();
+    let mut loads = loads.clone();
+    // A server of another world may be on the same bus.
+    let known = map.cells.zones().len();
+    loads.retain(|zone, _| usize::try_from(zone.0).is_ok_and(|zone| zone < known));
+    let mut shares = Shares::new(&loads);
+    let before = shares.total();
     let mut people = vec![People::default(); map.cells.len()];
-    for (&zone, load) in loads {
+    for (&zone, load) in &loads {
         for (&cell, &here) in &load.people {
             // Those less than 75 m past a line stay with their zone, whoever has the ground.
             let cell = usize::try_from(cell).ok()?;
@@ -124,30 +177,42 @@ pub fn plan(map: &WorldMap, loads: &BTreeMap<ZoneId, Load>, limits: Limits) -> O
         }
     }
     let mut given: BTreeMap<ZoneId, f32> = BTreeMap::new();
-    // Each step lowers the cost, so this ends anyway.
-    for _ in 0..map.cells.len() {
-        let idlest = shares.idlest()?;
-        let gifts = (0..map.cells.len()).filter_map(|cell| {
+    for _ in 0..ROUNDS {
+        let gift = |cell: usize, map: &WorldMap, shares: &Shares, given: &BTreeMap<ZoneId, f32>| {
             let from = map.cells.owner_of(cell)?;
-            let here = cost(people[cell]);
-            let left = limits.most - given.get(&from).copied().unwrap_or(0.0);
-            if here > left {
+            let already = given.get(&from).copied().unwrap_or(0.0);
+            // A cell with more than that goes alone: it can never go in smaller parts.
+            if already > 0.0 && already + cost(people[cell]) > limits.most {
                 return None;
             }
-            best(&map, &shares, &people, (cell, from), idlest)
-        });
-        let Some(Gift { cell, to, .. }) = gifts.max_by(|a, b| a.gain.total_cmp(&b.gain)) else {
-            break;
+            best(map, shares, &people, (cell, from), shares.idlest?)
         };
-        let from = map.cells.owner_of(cell)?;
-        let here = cost(people[cell]);
-        *given.entry(from).or_default() += here;
-        *shares.zones.entry(from).or_default() -= here;
-        *shares.zones.entry(to).or_default() += here;
-        map.give(cell, to, people[cell].characters);
+        let all = (0..map.cells.len()).filter_map(|cell| gift(cell, &map, &shares, &given));
+        let mut gifts: BinaryHeap<Gift> = all.collect();
+        if gifts.is_empty() {
+            break;
+        }
+        while let Some(old) = gifts.pop() {
+            // Each gift makes most of the others worth less, so the first one that is still worth as much is the best.
+            let Some(now) = gift(old.cell, &map, &shares, &given) else {
+                continue;
+            };
+            if now.gain < old.gain {
+                gifts.push(now);
+                continue;
+            }
+            let Gift { cell, to, .. } = now;
+            let from = map.cells.owner_of(cell)?;
+            let here = cost(people[cell]);
+            *given.entry(from).or_default() += here;
+            shares.give(from, to, here);
+            map.give(cell, to, people[cell].characters);
+            // Those beside it may be worth more now.
+            let beside = map.cells.beside(cell);
+            gifts.extend(beside.filter_map(|cell| gift(cell, &map, &shares, &given)));
+        }
     }
-    let worth = (shares.share * 0.05).min(limits.most / 2.0);
-    (busiest - shares.busiest() >= worth).then_some(map)
+    (before - shares.total() >= shares.share * WORTH).then_some(map)
 }
 
 /// The best zone to give this cell to, if that is better than to keep it.

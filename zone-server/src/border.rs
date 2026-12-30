@@ -90,6 +90,9 @@ struct Here {
     outside: Option<Outside>,
     /// The hits that it took from other zones.
     taken: Taken,
+    /// It has just come back into the world, asleep before or read by a new server. If the ground under it went to another
+    /// zone meanwhile, it goes there at once: nobody remembers which ground this zone had.
+    is_back: bool,
 }
 
 enum Outside {
@@ -236,6 +239,7 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
                         .is_none_or(|since| input.seen >= since);
                     if back && let Some(Outside::Asleep(traveller)) = here.outside.take() {
                         kernel.admit(id, traveller.awake(next), None);
+                        here.is_back = true;
                     }
                     back
                 }
@@ -558,7 +562,8 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             Outside::New | Outside::Asleep(_) => 0,
         };
         kernel.remove(entity);
-        let here = Here::new(record.epoch, record.state, connection, outside);
+        let mut here = Here::new(record.epoch, record.state, connection, outside);
+        here.is_back = true;
         self.put(entity, here);
     }
 
@@ -737,8 +742,12 @@ impl<B: ZoneBus, S: Store> Border<B, S> {
             let crosses = match kernel.wants(id) {
                 Some(Wanted::Here) => None,
                 Some(Wanted::Elsewhere(ride)) => self.shown_by.get(&ride).map(|&(_, zone)| zone),
+                None if here.is_back && !self.ground.owns(state.position) => {
+                    Some(self.ground.owner(state.position))
+                }
                 None => self.ground.goes_to(state.position, tick),
             };
+            here.is_back &= crosses.is_some();
             if let Some(to) = crosses
                 && left < MOST_LEAVING
             {
@@ -876,6 +885,7 @@ impl Here {
             saved,
             connection,
             outside: Some(outside),
+            is_back: false,
         }
     }
 }

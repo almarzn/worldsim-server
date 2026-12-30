@@ -25,6 +25,10 @@ const STORE: NatsStoreOptions = NatsStoreOptions {
 /// A server starts with the time of the store once it knows it to half a tick, or after a few answers from a slow store.
 const CLOSE: Duration = Duration::from_millis(25);
 const MOST_TIMES: usize = 4;
+/// Many more than there are servers in the largest world.
+const MOST_ZONES: u32 = 10_000;
+/// In bytes. The store has two maps in one record, and NATS takes 1 MB.
+const LARGEST_MAP: usize = 400_000;
 /// Ticks between two loads that a zone tells: 1 s.
 const TELL_EVERY: u32 = 20;
 
@@ -69,9 +73,22 @@ impl Layout {
         (whole && layout.map(0, 0).is_some()).then_some(layout)
     }
 
+    /// How the world is split, in words. Two servers with other words cannot run the same world.
+    fn split(&self, zones: u32) -> String {
+        let grid = self.columns.saturating_mul(self.rows);
+        if usize::try_from(zones).is_ok_and(|zones| zones <= grid) {
+            self.text.clone()
+        } else {
+            format!("{} in {zones} zones", self.text)
+        }
+    }
+
     /// The first map, with `characters` in each zone of the grid, and at least `zones` zones.
     fn map(&self, zones: u32, characters: u32) -> Option<WorldMap> {
         let grid = u32::try_from(self.columns.checked_mul(self.rows)?).ok()?;
+        if zones.max(grid) > MOST_ZONES {
+            return None;
+        }
         let size = (
             self.columns.checked_mul(self.side)?,
             self.rows.checked_mul(self.side)?,
@@ -130,9 +147,13 @@ impl Held {
     ) -> Result<(Self, Duration), Box<dyn Error + Send + Sync>> {
         let map = layout.map(zones, characters);
         let map = map.ok_or("the zones do not fit in a map")?;
+        let first = map.encode();
+        if first.len() > LARGEST_MAP {
+            return Err("the map of the zones is too large for the store".into());
+        }
         let mut store = NatsStore::connect(&[address], STORE)?;
-        store.check_split(&layout.text)?;
-        store.draw_first(&map.encode());
+        store.check_split(&layout.split(zones))?;
+        store.draw_first(&first);
         let number = store.next_number();
         let mut lease = Lease::new(map.cells.zones().collect());
         report("waits for a zone without a server");
@@ -203,7 +224,8 @@ impl Held {
             busy: Duration::ZERO,
             ticks: 0,
         };
-        post.hear_of(&self.drawn);
+        post.atlas.hear(&self.drawn);
+        post.work_out_next();
         post
     }
 }
@@ -272,13 +294,19 @@ impl Post {
     }
 
     fn hear_of(&mut self, drawn: &Drawn) {
-        if !self.atlas.hear(drawn) {
-            return;
+        if self.atlas.hear(drawn) {
+            self.work_out_next();
         }
+    }
+
+    fn work_out_next(&mut self) {
+        let Some(bytes) = self.atlas.next().cloned() else {
+            return;
+        };
         let (told, next) = mpsc::channel();
         self.next = Some(next);
         let (zone, door) = (self.zone, self.door);
-        let (bytes, lanes) = (self.atlas.last().clone(), self.lanes.clone());
+        let lanes = self.lanes.clone();
         thread::spawn(move || {
             let map = WorldMap::decode(&bytes).map(Arc::new);
             let next = map.map(|map| {
@@ -300,7 +328,7 @@ impl Post {
         if self.atlas.turn(tick).is_none() {
             return Ok(());
         }
-        // It was asked for seconds ago.
+        // It was asked for seconds ago, unless the server has just taken the zone. Then nobody plays here yet.
         let next = self.next.take().and_then(|next| next.recv().ok());
         let (map, area) = next.flatten().ok_or(UnknownMap)?;
         report(&format!("changes map at tick {}", tick.0));

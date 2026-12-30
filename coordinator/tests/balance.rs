@@ -249,3 +249,36 @@ fn another_coordinator_goes_on_when_one_dies() {
         }
     }
 }
+
+#[test]
+fn a_crowd_that_cannot_be_shared_does_not_hold_up_the_others() {
+    let mut game = Game::new(4);
+    // All in one cell of zone 3, then a crowd of zone 0.
+    game.players = crowd(1000, (950.0, 950.0), 30.0);
+    game.players.extend(crowd(900, (-900.0, -900.0), 450.0));
+    game.run(200);
+    let costs = game.costs();
+    assert!(costs[..3].iter().all(|&cost| cost < 550.0), "{costs:?}");
+}
+
+#[test]
+fn a_very_full_cell_can_go_too() {
+    let mut game = Game::new(4);
+    game.players = crowd(600, (950.0, 950.0), 30.0);
+    game.players.extend(crowd(600, (1250.0, 950.0), 30.0));
+    game.run(200);
+    let costs = game.costs();
+    assert!(costs.iter().all(|&cost| cost < 700.0), "{costs:?}");
+}
+
+#[test]
+fn a_zone_that_the_map_does_not_have_changes_nothing() {
+    let mut game = Game::new(4);
+    game.players = crowd(2000, (900.0, 900.0), 500.0);
+    for zone in [4, 5].map(ZoneId) {
+        game.zones.insert(zone, game.bus.zone(Place::Zone(zone)));
+    }
+    game.run(300);
+    let costs = game.costs();
+    assert!(busiest(&costs) < 1.3, "{costs:?}");
+}
